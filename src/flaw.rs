@@ -275,6 +275,12 @@ fn entry_for_description(text: &str) -> Option<&'static FlawEntry> {
         .find(|e| e.text == text)
 }
 
+/// Whether a flaw's words need `feature` — a hoverslam's timing flaws
+/// are the ones that require `Feature::Hoverslam`.
+pub fn flaw_requires(flaw: &Flaw, feature: Feature) -> bool {
+    entry_for_description(&flaw.description).is_some_and(|e| e.requires.contains(&feature))
+}
+
 /// The phase a pool entry with this exact text carries, if any pool has it.
 pub fn phase_for_description(text: &str) -> Option<FlawPhase> {
     entry_for_description(text).map(|e| e.phase)
@@ -374,7 +380,7 @@ pub fn generate_flaws_targeted(
 /// the consequence is redrawn until the pool has such words for it (a
 /// hoverslam has no pad-abort words), then the entry is picked among
 /// those alone.
-fn generate_targeted_flaw(
+pub fn generate_targeted_flaw(
     domain: FlawDomain, id: FlawId, stage_groups: usize, features: &[Feature], feature: Feature,
     rng: &mut StdRng, cfg: &FlawsConfig,
 ) -> Flaw {

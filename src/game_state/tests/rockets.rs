@@ -2,6 +2,7 @@
 //! and the chemical-then-ion asteroid mission.
 
 use super::*;
+use crate::rocket_project::RocketDesignStatus;
 
 #[test]
 fn test_flaw_scoping_by_stage_usage() {
@@ -376,6 +377,92 @@ fn test_hybrid_ion_chemical_to_asteroid_surface() {
 /// 22_FLAWS.md §3.8: a modification rolls once per change — a stage
 /// added, removed, re-engined or recounted is a change, a resize half
 /// of one — rather than a flat chance per modification.
+/// A modification's rework keeps the flaws the design had — found or
+/// not — and adds only what the modification itself rolled; it used to
+/// draw the whole list afresh and forget everything found so far.
+#[test]
+fn a_modification_keeps_the_flaws_it_had() {
+    let mut gs = GameState::new("Test".into(), 3);
+    let (design, engine_projects) = super::make_three_stage_design();
+    gs.player_company.engine_projects = engine_projects;
+    let mut rp = RocketProject::new(RocketProjectId(1), design, &gs.balance);
+    rp.status = RocketDesignStatus::Testing { work_completed: 0.0 };
+    rp.flaws_drawn = true;
+    rp.teams_assigned = 3;
+    // The found flaw must stay found: no revision fixing it meanwhile.
+    rp.auto_revise = false;
+    let mut rng: rand::rngs::StdRng = rand::SeedableRng::seed_from_u64(1);
+    let mut ids = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(100);
+    rp.flaws = crate::flaw::generate_flaws(
+        crate::flaw::FlawDomain::Rocket, 6, 3, &crate::flaw::rocket_features(&rp.design), &mut rng, &mut ids, &gs.balance.flaws,
+    );
+    assert!(rp.flaws.len() >= 3, "fixture premise: a few flaws, {}", rp.flaws.len());
+    rp.flaws[0].discovered = true;
+    let before: Vec<crate::flaw::FlawId> = rp.flaws.iter().map(|f| f.id).collect();
+    gs.player_company.rocket_projects.push(rp);
+    gs.player_company.next_flaw_id = crate::id::IdAllocator::starting_at(200);
+
+    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    groups[0][0].propellant_mass_kg *= 1.05;
+    gs.apply_rocket_modification(RocketProjectId(1), groups).expect("modified");
+    for _ in 0..400 {
+        gs.advance_day();
+        if matches!(gs.player_company.rocket_projects[0].status, RocketDesignStatus::Testing { .. }) {
+            break;
+        }
+    }
+    let rp = &gs.player_company.rocket_projects[0];
+    assert!(matches!(rp.status, RocketDesignStatus::Testing { .. }), "the rework finished: {:?}", rp.status);
+    let after: Vec<crate::flaw::FlawId> = rp.flaws.iter().map(|f| f.id).collect();
+    assert!(before.iter().all(|id| after.contains(id)), "kept every flaw it had: {before:?} vs {after:?}");
+    assert!(after.len() <= before.len() + 1, "a half-weight resize rolls at most one new flaw: {after:?}");
+    assert!(rp.flaws[0].discovered, "and remembers what it found");
+}
+
+/// A modification that turns the design into a hoverslam lander draws
+/// the hoverslam's extra landing flaws on completion, on top of what it
+/// carries — and no more than the verdict asks for.
+#[test]
+fn a_modification_into_a_hoverslam_draws_its_landing_flaws() {
+    use crate::stage::{LandingBurn, Legs};
+    let mut gs = GameState::new("Test".into(), 3);
+    let (design, engine_projects) = super::make_three_stage_design();
+    gs.player_company.engine_projects = engine_projects;
+    let mut rp = RocketProject::new(RocketProjectId(1), design, &gs.balance);
+    rp.status = RocketDesignStatus::Testing { work_completed: 0.0 };
+    rp.flaws_drawn = true;
+    rp.teams_assigned = 3;
+    gs.player_company.rocket_projects.push(rp);
+
+    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    // The fixture's 100 kN gas-generator top stage, weighted to ~3.7 t:
+    // 60 kN at the 60 % floor is ~14 m/s² over lunar gravity — a
+    // hoverslam (the engine itself follows its project, so the mass is
+    // what the test may set).
+    groups[2][0].structural_mass_kg = 3_500.0;
+    groups[2][0].landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
+    groups[2][0].legs = Some(Legs { mass_kg: 20.0 });
+    let probe = crate::rocket::RocketDesign { id: RocketDesignId(9), name: "probe".into(), stage_groups: groups.clone() };
+    let wanted = match crate::edl::design_landing_verdict(&probe, &gs.balance.edl) {
+        Some(crate::edl::LandingVerdict::Hoverslam { extra_flaws, .. }) => extra_flaws,
+        other => panic!("fixture premise: a hoverslam, got {other:?}"),
+    };
+    assert!(wanted >= 1, "{wanted}");
+    gs.apply_rocket_modification(RocketProjectId(1), groups).expect("modified");
+    for _ in 0..400 {
+        gs.advance_day();
+        if matches!(gs.player_company.rocket_projects[0].status, RocketDesignStatus::Testing { .. }) {
+            break;
+        }
+    }
+    let rp = &gs.player_company.rocket_projects[0];
+    let slam: Vec<&crate::flaw::Flaw> = rp.flaws.iter()
+        .filter(|f| crate::flaw::flaw_requires(f, crate::flaw::Feature::Hoverslam))
+        .collect();
+    assert_eq!(slam.len() as u32, wanted, "{:?}", rp.flaws.iter().map(|f| &f.description).collect::<Vec<_>>());
+    assert!(slam.iter().all(|f| f.phase == crate::flaw::FlawPhase::Landing && f.stage_group == Some(2)));
+}
+
 #[test]
 fn modification_flaw_rolls_scale_with_the_changes_made() {
     let (design, engine_projects) = make_three_stage_design();

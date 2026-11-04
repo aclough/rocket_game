@@ -330,6 +330,12 @@ pub struct DesignProject<D: Designable> {
     /// Cumulative engineering salary spent on this project (NRE).
     #[serde(default)]
     pub nre_cost: f64,
+    /// Whether the design has drawn its flaws: set when its design work
+    /// first completes. A rework after a modification keeps what it has
+    /// (the modification rolled its own, per change) rather than drawing
+    /// afresh — which used to forget every flaw found so far.
+    #[serde(default)]
+    pub flaws_drawn: bool,
     /// Improvements discovered during testing. Pending ones need a
     /// revision to actualize.
     #[serde(default)]
@@ -424,6 +430,7 @@ impl<D: Designable> DesignProject<D> {
             teams_assigned: 0,
             complexity,
             nre_cost: 0.0,
+            flaws_drawn: false,
             improvements: Vec::new(),
             next_improvement_id: crate::id::IdAllocator::default(),
             cumulative_testing_work: 0.0,
@@ -503,11 +510,30 @@ impl<D: Designable> DesignProject<D> {
                 *work_completed += work;
                 if *work_completed >= *work_required {
                     let complexity = self.design.flaw_complexity(&self.spec, self.complexity);
-                    self.flaws = flaw::generate_flaws_targeted(
-                        self.design.flaw_domain(), complexity, self.design.flaw_stage_groups(),
-                        &self.design.flaw_features(), &self.design.flaw_targeted(balance_cfg),
-                        rng, next_flaw_id, &balance_cfg.flaws,
-                    );
+                    let features = self.design.flaw_features();
+                    let targeted = self.design.flaw_targeted(balance_cfg);
+                    if !self.flaws_drawn {
+                        self.flaws = flaw::generate_flaws_targeted(
+                            self.design.flaw_domain(), complexity, self.design.flaw_stage_groups(),
+                            &features, &targeted, rng, next_flaw_id, &balance_cfg.flaws,
+                        );
+                        self.flaws_drawn = true;
+                    } else {
+                        // A rework: the modification rolled its own flaws
+                        // per change; what is drawn here is only the
+                        // targeted hardware's — a hoverslam's extra landing
+                        // flaws — beyond what the design already carries.
+                        for (feature, wanted) in targeted {
+                            let have = self.flaws.iter().filter(|f| flaw::flaw_requires(f, feature)).count() as u32;
+                            for _ in have..wanted {
+                                let id = next_flaw_id.mint();
+                                self.flaws.push(flaw::generate_targeted_flaw(
+                                    self.design.flaw_domain(), id, self.design.flaw_stage_groups(), &features, feature,
+                                    rng, &balance_cfg.flaws,
+                                ));
+                            }
+                        }
+                    }
                     self.status = DesignStatus::Testing { work_completed: 0.0 };
                     events.push(WorkEvent::DesignComplete);
                 }

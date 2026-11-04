@@ -225,7 +225,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
             revision: 0,
             teams_assigned: 0,
             complexity,
-            nre_cost: 0.0,
+            nre_cost: 0.0, flaws_drawn: false,
             improvements: Vec::new(),
             next_improvement_id: crate::id::IdAllocator::default(),
             cumulative_testing_work: 0.0,

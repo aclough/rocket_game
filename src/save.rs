@@ -58,7 +58,7 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v5: kerosene and hypergolic expanders no longer exist; projects of
 /// those families become gas generators (21_2_ENGINE_CYCLES.md step 4).
-pub const SAVE_VERSION: u32 = 9;
+pub const SAVE_VERSION: u32 = 10;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -461,6 +461,20 @@ fn migrate_project_to_v2(project: &mut serde_json::Value) {
 /// Version-gated migrations that need the typed state; shape changes
 /// belong in `migrate_json`. `from` is the version the file was written at.
 fn migrate(state: &mut GameState, from: u32) {
+    if from < 10 {
+        // v9 -> v10: a project past its design work has drawn its flaws
+        // (`DesignProject::flaws_drawn`), so a later rework keeps them.
+        let companies = std::iter::once(&mut state.player_company)
+            .chain(state.competitors.iter_mut().map(|c| &mut c.company));
+        for company in companies {
+            let past_design = |s: &crate::project::DesignStatus| !matches!(
+                s, crate::project::DesignStatus::Proposed { .. } | crate::project::DesignStatus::InDesign { .. },
+            );
+            for p in &mut company.engine_projects { p.flaws_drawn = past_design(&p.status); }
+            for p in &mut company.rocket_projects { p.flaws_drawn = past_design(&p.status); }
+            for p in &mut company.reactor_projects { p.flaws_drawn = past_design(&p.status); }
+        }
+    }
     if from < 6 {
         for_each_flaw(state, |flaw, is_rocket, groups, seed| {
             let mut rng = seed.world_query(crate::seed::WorldQuery::FlawPhase(flaw.id));
