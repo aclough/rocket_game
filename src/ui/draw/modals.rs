@@ -523,26 +523,26 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                     .find(|rp| rp.project_id == r.rocket_project_id)
                     .map(|rp| &rp.design)
             });
-            let capacity_to = |dest: &str| -> Option<f64> {
-                carrier_design.map(|d| app.game.payload_capability(d, "earth_surface", dest))
+            let capacity_to = |mission: &contract::Mission| -> Option<f64> {
+                carrier_design.map(|d| app.game.mission_capability(d, "earth_surface", mission))
             };
-            let over = |mass: f64, dest: &str| capacity_to(dest).is_some_and(|cap| mass > cap);
+            let over = |mass: f64, mission: &contract::Mission| capacity_to(mission).is_some_and(|cap| mass > cap);
             let red = Style::default().fg(Color::Red);
 
             // Compute manifest summary: destination + total payload mass.
-            let mut destination: Option<String> = None;
+            let mut destination: Option<contract::Mission> = None;
             let mut destination_conflict = false;
             for (i, p) in contract_picks.iter().enumerate() {
                 if !p { continue; }
-                let dest = &contracts[i].destination;
+                let dest = contracts[i].mission();
                 match &destination {
-                    None => destination = Some(dest.clone()),
-                    Some(d) if d == dest => {}
+                    None => destination = Some(dest),
+                    Some(d) if *d == dest => {}
                     Some(_) => destination_conflict = true,
                 }
             }
             let destination_for_summary = destination.clone()
-                .unwrap_or_else(|| "leo".to_string());
+                .unwrap_or_else(|| contract::Mission::to("leo"));
 
             let mut payload_mass = 0.0;
             for (i, p) in contract_picks.iter().enumerate() {
@@ -576,7 +576,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 Line::from(format!("  Carrier: {}", carrier_name)),
                 Line::from(format!(
                     "  Destination: {}{}",
-                    contract::destination_display_name(&destination_for_summary),
+                    destination_for_summary.describe(),
                     if destination_conflict { "  ▲ contracts disagree" } else { "" },
                 )),
                 capacity_line,
@@ -592,7 +592,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                     let check = if contract_picks[i] { "[✓]" } else { "[ ]" };
                     // The manifest with this contract aboard, to its orbit.
                     let with_it = if contract_picks[i] { payload_mass } else { payload_mass + c.payload_kg };
-                    let style = if over(with_it, &c.destination) {
+                    let style = if over(with_it, &c.mission()) {
                         if *cursor == row { red.add_modifier(Modifier::BOLD) } else { red }
                     } else {
                         selected_style(*cursor == row)

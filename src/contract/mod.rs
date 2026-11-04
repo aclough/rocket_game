@@ -76,6 +76,64 @@ pub struct Contract {
     /// The player's sealed bid, revisable until `bid_deadline`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub player_bid: Option<f64>,
+    /// A mission that comes back (25_2_EDL_CORE.md §2.4): out to `via`,
+    /// a dwell there, then on to `destination`. `None` for a delivery.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub itinerary: Option<Itinerary>,
+}
+
+/// A stop on the way: the vehicle goes to `via`, holds `dwell_days`
+/// (zero delta-v; endurance flaws and the power budget keep ticking),
+/// then flies on to the contract's destination.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Itinerary {
+    pub via: crate::location::LocationId,
+    pub dwell_days: u32,
+}
+
+/// Where a flight is going and the way there: a destination alone, or
+/// via a stop with a dwell. What the planner, the launch and the
+/// capability checks are asked about, so a return contract is judged
+/// on the whole trip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mission {
+    pub destination: String,
+    pub itinerary: Option<Itinerary>,
+}
+
+impl Mission {
+    /// A plain delivery to `destination`.
+    pub fn to(destination: &str) -> Self {
+        Mission { destination: destination.to_string(), itinerary: None }
+    }
+
+    /// A memo key: the destination alone for a delivery, the stop and
+    /// its dwell folded in for a return.
+    pub fn key(&self) -> String {
+        match &self.itinerary {
+            None => self.destination.clone(),
+            Some(it) => format!("{}<{}:{}", self.destination, it.via.name(), it.dwell_days),
+        }
+    }
+
+    /// As the player reads it: "Low Earth Orbit", or "Low Earth Orbit,
+    /// 30 days, back to Earth Surface".
+    pub fn describe(&self) -> String {
+        match &self.itinerary {
+            None => destination_display_name(&self.destination).to_string(),
+            Some(it) => format!(
+                "{}, {} days, back to {}",
+                it.via.location().display_name, it.dwell_days, destination_display_name(&self.destination),
+            ),
+        }
+    }
+}
+
+impl Contract {
+    /// The trip this contract is for.
+    pub fn mission(&self) -> Mission {
+        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone() }
+    }
 }
 
 impl Contract {
@@ -163,7 +221,7 @@ pub mod test_support {
             campaign_id: None,
             bid_deadline: Some(GameDate { year: 2001, month: 6, day: 1 }),
             budget_ceiling: 24_000_000.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         }
     }
 }

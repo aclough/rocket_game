@@ -268,16 +268,16 @@ pub fn ascent_events(groups: &[usize], atmosphere: bool) -> Vec<FlightEvent> {
 /// the design. Everything here rolls on the pad as one timeline; a
 /// group that first fires on a later leg rolls then.
 pub fn ascent_groups(design: &RocketDesign, destination: &str, payload_kg: f64, from: &str) -> Vec<usize> {
+    let route = crate::flight::plan_mission_route(design, payload_kg, from, &crate::contract::Mission::to(destination));
+    ascent_groups_for_route(design, route.as_ref().map_or(&[], |r| r.legs.as_slice()), payload_kg, from)
+}
+
+/// `ascent_groups` for a route already planned: the groups the first
+/// leg's burn fires.
+pub fn ascent_groups_for_route(design: &RocketDesign, legs: &[crate::flight::FlightLeg], payload_kg: f64, from: &str) -> Vec<usize> {
     let fallback = || if design.stage_groups.is_empty() { Vec::new() } else { vec![0] };
-    let Some((path, _)) = crate::location::DELTA_V_MAP
-        .shortest_path_for_rocket(from, destination, design, payload_kg)
-    else { return fallback() };
-    if path.len() < 2 {
-        return fallback();
-    }
+    let Some(first) = legs.first() else { return fallback() };
     let mut probe = design.instantiate(crate::rocket::RocketId(0), payload_kg);
-    let route = crate::flight::build_route_for_rocket(&path, design, &probe, payload_kg);
-    let Some(first) = route.first() else { return fallback() };
     let burn = probe.burn_sequential(design, first.delta_v_cost, from);
     let mut groups = burn.groups_burned;
     groups.sort_unstable();
@@ -625,13 +625,30 @@ pub fn simulate_launch(
     flight_cfg: &crate::balance_config::FlightConfig,
     nozzle_cfg: &crate::balance_config::NozzleConfig,
 ) -> LaunchSimResult {
-    let from = "earth_surface";
-    let required_dv = crate::location::DELTA_V_MAP
-        .shortest_path_for_rocket(from, destination, design, payload_kg)
-        .map(|(_, dv)| dv)
-        .unwrap_or(f64::INFINITY);
+    simulate_launch_mission(
+        design, &crate::contract::Mission::to(destination), payload_kg, stage_engine_flaws, rocket_flaws, rng,
+        flight_cfg, nozzle_cfg,
+    )
+}
 
-    let groups = ascent_groups(design, destination, payload_kg, from);
+/// `simulate_launch` for a whole mission: a return is judged against
+/// the trip out, the hold and the trip home (25_2_EDL_CORE.md §2.4).
+#[allow(clippy::too_many_arguments)] // ditto
+pub fn simulate_launch_mission(
+    design: &RocketDesign,
+    mission: &crate::contract::Mission,
+    payload_kg: f64,
+    stage_engine_flaws: &[StageEngineFlaws],
+    rocket_flaws: &[crate::flaw::Flaw],
+    rng: &mut StdRng,
+    flight_cfg: &crate::balance_config::FlightConfig,
+    nozzle_cfg: &crate::balance_config::NozzleConfig,
+) -> LaunchSimResult {
+    let from = "earth_surface";
+    let route = crate::flight::plan_mission_route(design, payload_kg, from, mission);
+    let required_dv = route.as_ref().map_or(f64::INFINITY, |r| r.planner_dv);
+
+    let groups = ascent_groups_for_route(design, route.as_ref().map_or(&[], |r| r.legs.as_slice()), payload_kg, from);
     let ambient = crate::location::DELTA_V_MAP.surface_properties(from)
         .filter(|p| p.has_atmosphere)
         .map_or(0.0, |p| p.ambient_pressure_pa);

@@ -198,7 +198,7 @@ fn test_spacecraft_has_remaining_dv_after_leo_launch() {
         rocket_flaws: Vec::new(),
         events_reached: Vec::new(),
         stage_engine_flaws: Vec::new(),
-        reactor_flaws_rolled: false,
+        reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
     };
 
     gs.active_flights.push(flight);

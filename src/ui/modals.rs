@@ -397,10 +397,32 @@ impl App {
                         // payloads were detached on a previous flight.
                         let payload_mass: f64 = sc.payloads.iter().map(|p| p.mass_kg()).sum();
                         let rocket_mass = payload_mass + sc.design.total_mass_kg();
-                        let destinations = reachable_destinations_multistage(
+                        let mut destinations = reachable_destinations_multistage(
                             sc.location.name(), remaining_dv, rocket_mass,
                             Some(&sc.rocket), Some(&sc.design),
                         );
+                        // A surface is reachable on delta-v alone; say
+                        // here how the stage would come down there, so
+                        // "no landing burn" is read before the flight,
+                        // not in the crash report (25_2_EDL_CORE.md §2.3).
+                        for (id, display, _) in destinations.iter_mut() {
+                            if crate::location::DELTA_V_MAP.surface_properties(id).is_none() {
+                                continue;
+                            }
+                            let bal = &self.game.balance;
+                            let mut notes: Vec<String> = Vec::new();
+                            if let Some(entry) = self.game.entry_verdict_for(&sc.design, sc.location.name(), id, payload_mass) {
+                                if !matches!(entry, crate::edl::EntryVerdict::Ok { .. }) {
+                                    notes.push(format!("▲ {}", entry.summary()));
+                                }
+                            }
+                            if let Some(v) = crate::edl::landing_verdict(&sc.design, payload_mass, id, &bal.edl, &bal.bodies) {
+                                notes.push(if v.can_land() { v.summary() } else { format!("▲ {}", v.summary()) });
+                            }
+                            if !notes.is_empty() {
+                                *display = format!("{} — {}", display, notes.join(", "));
+                            }
+                        }
                         if destinations.is_empty() {
                             self.status_message = Some("No reachable destinations for this spacecraft".into());
                             return;
@@ -776,7 +798,7 @@ pub(super) mod help_tests {
             campaign_id: None,
             bid_deadline: Some(crate::calendar::GameDate::new(2001, 6, 1)),
             budget_ceiling: 20_000_000.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         });
 
         // A spacecraft in orbit for the fly/dock/undock keys.

@@ -16,7 +16,7 @@ fn push_contract(gs: &mut GameState, id: u64, destination: &str) -> usize {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     });
     gs.player_company.active_contracts.len() - 1
 }
@@ -25,7 +25,7 @@ fn push_contract(gs: &mut GameState, id: u64, destination: &str) -> usize {
 fn test_build_launch_payloads_empty_is_leo_test_mass() {
     let mut gs = GameState::new("Test".into(), 1);
     let (dest, payloads) = gs.build_launch_payloads(&[], &[]).unwrap();
-    assert_eq!(dest, "leo");
+    assert_eq!(dest.destination, "leo");
     assert_eq!(payloads.len(), 1);
     assert!(matches!(payloads[0], Payload::TestMass { .. }));
 }
@@ -36,7 +36,7 @@ fn test_build_launch_payloads_shared_destination() {
     let a = push_contract(&mut gs, 1, "gto");
     let b = push_contract(&mut gs, 2, "gto");
     let (dest, payloads) = gs.build_launch_payloads(&[a, b], &[]).unwrap();
-    assert_eq!(dest, "gto");
+    assert_eq!(dest.destination, "gto");
     assert_eq!(payloads.len(), 2);
     assert!(payloads.iter().all(|p| matches!(p, Payload::ContractDelivery { .. })));
 }
@@ -85,7 +85,7 @@ fn test_build_launch_payloads_validates_before_consuming() {
 
     // With only the real pick it succeeds and consumes it.
     let (dest, payloads) = gs.build_launch_payloads(&[], &[real]).unwrap();
-    assert_eq!(dest, "leo");
+    assert_eq!(dest.destination, "leo");
     assert_eq!(payloads.len(), 1);
     assert!(matches!(payloads[0], Payload::Spacecraft { .. }));
     assert!(gs.player_company.manufacturing.inventory.rockets.is_empty());
@@ -167,11 +167,11 @@ fn a_payload_loss_at_deploy_forfeits_the_contract() {
         id: crate::contract::ContractId(7), name: "Smallsat".into(), destination: "leo".into(),
         payload_kg: 10.0, payment: 10_000_000.0, deadline: GameDate::new(2005, 1, 1),
         status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
-        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None,
+        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
     });
     let money = gs.player_company.money;
     let (dest, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
-    let (_, record) = gs.launch_rocket(item, &dest, payloads, false).expect("launched");
+    let (_, record) = gs.launch_mission(item, &dest, payloads, false).expect("launched");
     assert!(record.is_none(), "the ascent itself is clean: {record:?}");
 
     let mut all_events = Vec::new();
@@ -208,7 +208,7 @@ fn landing_flaws_roll_on_the_way_down() {
         id: crate::contract::ContractId(id), name: "Lander".into(), destination: "lunar_surface".into(),
         payload_kg: 10.0, payment: 10_000_000.0, deadline: GameDate::new(2005, 1, 1),
         status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
-        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None,
+        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
     };
     // `landing`: the top stage's landing burn, its engine's thrust and
     // cycle. The fixture's 100 kN gas-generator upper engine cannot be
@@ -234,8 +234,8 @@ fn landing_flaws_roll_on_the_way_down() {
         }
         gs.player_company.active_contracts.push(contract(7));
         let (dest, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
-        assert_eq!(dest, "lunar_surface");
-        let (_, record) = gs.launch_rocket(item, &dest, payloads, false).expect("launched");
+        assert_eq!(dest.destination, "lunar_surface");
+        let (_, record) = gs.launch_mission(item, &dest, payloads, false).expect("launched");
         assert!(record.is_none(), "the ascent itself is clean: {record:?}");
         let mut all_events = Vec::new();
         for _ in 0..120 {
@@ -275,7 +275,7 @@ fn landing_flaws_roll_on_the_way_down() {
         top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
         gs.player_company.active_contracts.push(contract(7));
         let (dest, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
-        gs.launch_rocket(item, &dest, payloads, false).expect("launched");
+        gs.launch_mission(item, &dest, payloads, false).expect("launched");
         (gs, ())
     };
     for _ in 0..120 {
@@ -377,6 +377,78 @@ fn an_earth_return_needs_a_shield_rated_for_it() {
     let (gs3, _) = run(Some(EntryRating::MarsOrbit));
     let last = gs3.player_company.landing_history.last().expect("a landing record");
     assert!(matches!(&last.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("burned through")), "{:?}", last.outcome);
+}
+
+/// A return contract flies out, holds, comes home and is paid on
+/// landing (25_2_EDL_CORE.md §2.4): the manifest carries the itinerary,
+/// the flight reads Holding then Returning, the capsule splashes down
+/// and the payment arrives then, not at the stop. Two contracts with
+/// different itineraries cannot share a manifest.
+#[test]
+fn a_return_contract_pays_on_landing() {
+    use crate::contract::Itinerary;
+    use crate::launch::LandingOutcome;
+    use crate::stage::{EntryRating, HeatShield, Recovery, RecoveryKind};
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, Vec::new());
+    {
+        let design = &mut gs.player_company.rocket_projects[0].design;
+        for stage in design.stage_groups.iter_mut().flatten() {
+            let panel = crate::power::solar_panel_for_stage_demand(stage);
+            stage.power_sources.push(panel);
+        }
+        let capsule = &mut design.stage_groups[2][0];
+        capsule.heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+        capsule.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+        capsule.fit_edl(10.0, &gs.balance.edl, &gs.balance.bodies);
+    }
+    let foundry = |id: u64, dwell: u32| Contract {
+        id: crate::contract::ContractId(id), name: "Foundry".into(), destination: "earth_surface".into(),
+        payload_kg: 10.0, payment: 12_000_000.0, deadline: GameDate::new(2005, 1, 1),
+        status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
+        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None,
+        itinerary: Some(Itinerary { via: crate::location::LocationId::of("leo"), dwell_days: dwell }),
+    };
+    gs.player_company.active_contracts.push(foundry(7, 5));
+    gs.player_company.active_contracts.push(foundry(8, 9));
+    assert!(matches!(
+        gs.build_launch_payloads(&[0, 1], &[]),
+        Err(crate::game_state::ManifestError::ConflictingDestinations { .. })
+    ), "different dwells are different missions");
+    gs.player_company.active_contracts.pop();
+
+    let (mission, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
+    assert_eq!(mission.destination, "earth_surface");
+    assert_eq!(mission.itinerary.as_ref().map(|i| i.dwell_days), Some(5));
+    let (_, record) = gs.launch_mission(item, &mission, payloads, false).expect("launched");
+    assert!(record.is_none(), "the ascent itself is clean: {record:?}");
+    let flight = &gs.active_flights[0];
+    assert_eq!(flight.route.len(), 3, "{:?}", flight.route);
+    assert!(flight.route[1].is_hold());
+
+    let money = gs.player_company.money;
+    let mut phases = Vec::new();
+    let mut paid_on = None;
+    for _ in 0..60 {
+        let events = gs.advance_day();
+        if events.iter().any(|e| matches!(e, GameEvent::PaymentReceived { .. })) {
+            paid_on = Some(gs.date);
+        }
+        if let Some(f) = gs.active_flights.first() {
+            phases.push(f.current_phase());
+        }
+        if gs.active_flights.is_empty() {
+            break;
+        }
+    }
+    assert!(gs.active_flights.is_empty(), "the flight should have ended");
+    assert!(phases.contains(&Some(crate::flight::FlightPhase::Holding)), "{phases:?}");
+    let last = gs.player_company.landing_history.last().expect("a landing record");
+    assert_eq!(last.outcome, LandingOutcome::Landed, "{:?}", last.outcome);
+    assert_eq!(last.destination, "earth_surface");
+    assert!(paid_on.is_some(), "paid on landing");
+    assert!(gs.player_company.money > money + 11_000_000.0, "the full payment arrived");
+    assert!(gs.player_company.active_contracts.is_empty());
 }
 
 /// A capsule comes home under parachutes: behind an LEO-rated shield,

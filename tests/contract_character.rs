@@ -198,7 +198,7 @@ fn expiry_applies_market_severity_end_to_end() {
             campaign_id: None,
             bid_deadline: None,
             budget_ceiling: 0.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         });
         // A tick works under the date the clock reads now and rolls over only
         // at the end, so a contract due *today* is not yet overdue when
@@ -232,7 +232,7 @@ fn expiry_applies_market_severity_end_to_end() {
             campaign_id: None,
             bid_deadline: None,
             budget_ceiling: 0.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         });
         // A tick works under the date the clock reads now and rolls over only
         // at the end, so a contract due *today* is not yet overdue when

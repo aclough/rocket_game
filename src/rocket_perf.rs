@@ -18,15 +18,25 @@ const PAYLOAD_SEARCH_CEILING_KG: f64 = 1_000_000.0;
 ///
 /// Uses binary search over payload mass.
 pub fn max_payload_to(design: &RocketDesign, from: &str, to: &str) -> f64 {
+    max_payload_where(design, |payload| DELTA_V_MAP.shortest_path_for_rocket(from, to, design, payload).is_some())
+}
+
+/// `max_payload_to` for a whole mission: the heaviest payload the whole
+/// trip — out, the hold, and home — can still be planned for
+/// (25_2_EDL_CORE.md §2.4).
+pub fn max_payload_for_mission(design: &RocketDesign, from: &str, mission: &crate::contract::Mission) -> f64 {
+    max_payload_where(design, |payload| crate::flight::plan_mission_route(design, payload, from, mission).is_some())
+}
+
+/// The payload search behind `max_payload_to`: the heaviest payload for
+/// which `reachable` holds, by doubling then bisection.
+fn max_payload_where(design: &RocketDesign, reachable: impl Fn(f64) -> bool) -> f64 {
     // Ask the planner about every candidate payload rather than pricing the
     // route once at zero payload and then comparing vacuum delta-v against
     // that frozen number. The route's cost and the vehicle's usable delta-v
     // both move with payload — drag scales with mass, and gravity losses
     // scale with how sluggishly the stack leaves the pad — so a fixed
     // threshold credited heavy rockets with delta-v they never had.
-    let reachable = |payload: f64| {
-        DELTA_V_MAP.shortest_path_for_rocket(from, to, design, payload).is_some()
-    };
     if !reachable(0.0) {
         return 0.0;
     }

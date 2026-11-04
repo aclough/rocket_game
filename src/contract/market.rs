@@ -426,7 +426,7 @@ fn generate_single_contract(
         campaign_id: None,
         bid_deadline: Some(current_date.add_days(markets_cfg.bid_window_days)),
         budget_ceiling: payment * market.budget_tolerance,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     })
 }
 

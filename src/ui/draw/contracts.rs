@@ -137,6 +137,15 @@ pub(super) fn hint_line_for(
 /// One row of the contracts table. `selected` only controls the
 /// marker — the *style* carries selection (see `contract_style`), so
 /// the two signals never contend for the same channel.
+/// The destination column: the destination's short name, or for a
+/// return the stop and the way back ("LEO↩EARTH").
+fn mission_short_name(c: &Contract) -> String {
+    match &c.itinerary {
+        None => contract::destination_short_name(&c.destination).to_string(),
+        Some(it) => format!("{}↩{}", it.via.location().short_name, contract::destination_short_name(&c.destination)),
+    }
+}
+
 pub(super) fn contract_row(
     c: &Contract,
     cols: &ContractCols,
@@ -148,7 +157,7 @@ pub(super) fn contract_row(
         "{}{:<name$} {:<dest$} {:>payload$} {:>value$}",
         if selected { "▶ " } else { "  " },
         fit(&c.name, cols.name),
-        fit(contract::destination_short_name(&c.destination), ContractCols::DEST),
+        fit(&mission_short_name(c), ContractCols::DEST),
         format!("{:.0} kg", c.payload_kg),
         // Solicitation: the price is the player's to name, so the
         // reference payment and budget ceiling stay hidden.
@@ -226,7 +235,7 @@ pub(super) fn contract_style(
 /// accepted contract or an outstanding bid reads as `NeedsBuild` — build
 /// another and the row goes white.
 pub(super) fn check_contract_readiness(game: &GameState, contract: &Contract) -> ContractReadiness {
-    let capable = game.capable_projects_for(&contract.destination, contract.payload_kg);
+    let capable = game.capable_projects_for_mission(&contract.mission(), contract.payload_kg);
     if capable.is_empty() {
         return ContractReadiness::Impossible;
     }

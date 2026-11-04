@@ -415,12 +415,19 @@ impl GameState {
     pub fn player_capable_cost(
         &mut self, destination: &str, payload_kg: f64,
     ) -> (Vec<RocketProjectId>, Option<f64>) {
+        self.player_capable_cost_for(&crate::contract::Mission::to(destination), payload_kg)
+    }
+
+    /// `player_capable_cost` for a whole mission (25_2_EDL_CORE.md §2.4).
+    pub fn player_capable_cost_for(
+        &mut self, mission: &crate::contract::Mission, payload_kg: f64,
+    ) -> (Vec<RocketProjectId>, Option<f64>) {
         let mut capable_projects: Vec<RocketProjectId> = Vec::new();
         let mut best_cost: Option<f64> = None;
         for rp in &self.player_company.rocket_projects {
-            // `project_can_serve` is shared with the contract list's
+            // `mission_can_serve` is shared with the contract list's
             // colours, so a white row and a placed bid now agree.
-            if !self.project_can_serve(rp, destination, payload_kg) {
+            if !self.mission_can_serve(rp, mission, payload_kg) {
                 continue;
             }
             capable_projects.push(rp.project_id);
@@ -447,10 +454,10 @@ impl GameState {
         let Some(c) = self.available_contracts.get(index) else {
             return BidBasis::default();
         };
-        let (destination, payload_kg, market_id) = (c.destination.clone(), c.payload_kg, c.market_id);
+        let (mission, payload_kg, market_id) = (c.mission(), c.payload_kg, c.market_id);
         let margin = self.player_company.bid_rules.get(&market_id)
             .map_or(BidRule::default().margin, |r| r.margin);
-        let (capable, _) = self.player_capable_cost(&destination, payload_kg);
+        let (capable, _) = self.player_capable_cost_for(&mission, payload_kg);
 
         // Cheapest capable design; built ones by their record, unbuilt
         // ones by estimate, so a first bid still has a number to stand on.
@@ -499,7 +506,7 @@ impl GameState {
                 if !c.is_solicitation() || c.player_bid.is_some() {
                     continue;
                 }
-                (c.market_id, c.destination.clone(), c.payload_kg)
+                (c.market_id, c.mission(), c.payload_kg)
             };
             let Some(rule) = self.player_company.bid_rules.get(&market_id) else {
                 continue;
@@ -512,7 +519,7 @@ impl GameState {
             // Capable designs (Testing only), and the cheapest real
             // marginal cost among those that have been built before.
             // No cost history → no cost basis → no bid.
-            let (capable_projects, best_cost) = self.player_capable_cost(&dest, payload_kg);
+            let (capable_projects, best_cost) = self.player_capable_cost_for(&dest, payload_kg);
             let Some(cost) = best_cost else { continue };
 
             // Readiness gate: free stock must cover this new bid. Shared

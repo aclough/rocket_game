@@ -633,3 +633,43 @@ and nothing else splashes down and is paid; at Mars its parachutes
 cannot open; a Mars-rated aeroshell with a supersonic canopy, a
 landing burn and legs sets down from a 200 km orbit; 100 seeds
 byte-identical; the capability probe unchanged.
+
+**Step 5 — return itineraries.** `Contract.itinerary: Option<Itinerary
+{ via: LocationId, dwell_days }>` and `contract::Mission { destination,
+itinerary }` (`Contract::mission()`, `Mission::to(dest)`, `key()`,
+`describe()`): what the planner, the launch and the capability checks
+are now asked about. `flight::plan_mission_route(design, payload, from,
+&Mission) -> MissionRoute { legs, planner_dv }` builds a delivery as
+before (same path, same figure, so the oracle holds) or a return as the
+path to the stop, `FlightLeg::hold(via, days)` (from == to, zero
+delta-v), and the path home planned on the vehicle's state after the
+trip out (`shortest_path_for_rocket_state`). `launch_mission` /
+`simulate_launch_mission` / `ascent_groups_for_route` take the mission;
+`launch_rocket` and `simulate_launch` are the plain wrappers.
+`build_launch_payloads` returns the `Mission` and refuses two contracts
+whose missions differ. `GameState::{mission_capability,
+mission_survives, mission_can_serve, capable_projects_for_mission}` and
+`player_capable_cost_for` judge the whole trip
+(`rocket_perf::max_payload_for_mission` searches it); the contract
+list's colours, the bid engine, the bid basis and the manifest's red
+all go through them; the contracts tab's destination column reads
+"LEO↩EARTH". Landings moved out of the arrival into `come_down`, run
+from `tick_flight` whenever a leg ends on a surface — a stop on an
+asteroid counts as much as the arrival — with records on
+`Flight.landings` and a wrecked cargo on `Flight.payload_lost`, drained
+into the history and the `Landed`/`LandingFailed` events each day; a
+crash there ends the flight as a landing. An aerobraked leg can now
+start with lower stages still attached: whatever is active makes the
+targeting burn and separates before the air, as a service module does
+(`tick_flight` drops the groups below the shield when the leg
+completes) — without that the fixture's full second stage made the
+planner fly the way home propulsively. `FlightPhase::{Holding,
+Returning}` on the Launches tab. Not done: `mission_survives` judges
+each segment's power on its own and leaves the dwell's drain to the
+flight; the hold leg's own endurance and power ticks run as on any
+leg. Checks: a shielded capsule's return route is three legs with the
+home leg aerobraked at 7 800 m/s and costed at the planner's LEO figure
+plus 150; unshielded there is no route home; a return contract via LEO
+with a five-day dwell is launched from the manifest, reads Holding,
+splashes down and is paid then; two dwells are two missions; 100 seeds
+byte-identical; the capability probe unchanged.

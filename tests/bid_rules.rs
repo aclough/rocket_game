@@ -292,7 +292,7 @@ fn accepted_unflown_contract_reserves_stock() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     });
     inject_contract(&mut gs, 1, "Rideshare A", MARKET_SMALLSAT);
 

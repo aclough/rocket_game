@@ -36,11 +36,15 @@ pub fn shielded_top_stage(design: &RocketDesign) -> bool {
     design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.heat_shield.is_some()))
 }
 
-/// The entry speed an aerobraked leg `from → to` would start at, when
-/// `group` of `design` flies it: the shielded top group alone can
-/// aerobrake (25_2_EDL_CORE.md §2.3). `None` for a burn.
-pub fn aerobrake_leg(design: &RocketDesign, group: usize, from: &str, to: &str) -> Option<f64> {
-    if group + 1 != design.stage_groups.len() || !shielded_top_stage(design) {
+/// The entry speed an aerobraked leg `from → to` would start at for a
+/// design whose top group carries a heat shield (25_2_EDL_CORE.md
+/// §2.3). Whatever is active makes the targeting burn; the stages
+/// below the shield separate before the air and are lost (the flight
+/// drops them when the leg completes), as a service module is. `None`
+/// for a burn. `_group` is the active group, kept for the call sites
+/// that know it.
+pub fn aerobrake_leg(design: &RocketDesign, _group: usize, from: &str, to: &str) -> Option<f64> {
+    if !shielded_top_stage(design) {
         return None;
     }
     DELTA_V_MAP.aerobrake_entry_speed(from, to)
@@ -477,7 +481,7 @@ mod tests {
             rating: EntryRating::LeoReturn, areal_density_kg_m2: 30.0, mass_kg: 100.0, rated_heat_j_m2: 1.0e8,
         });
         assert_eq!(aerobrake_leg(&design, 1, "leo", "earth_surface"), Some(7_800.0));
-        assert_eq!(aerobrake_leg(&design, 0, "leo", "earth_surface"), None, "the booster is still attached");
+        assert_eq!(aerobrake_leg(&design, 0, "leo", "earth_surface"), Some(7_800.0), "a service module below makes the burn and separates");
         assert_eq!(aerobrake_leg(&design, 1, "leo", "gto"), None);
 
         let leg = |from: &str, to: &str, aerobraked: bool, speed: Option<f64>| FlightLeg {

@@ -563,7 +563,7 @@ mod tests {
             campaign_id: None,
             bid_deadline: Some(game.date.add_days(5)),
             budget_ceiling: 5.0e7,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         });
         game.place_bid(idx, 2.0e7);
         let t = texts(&game);

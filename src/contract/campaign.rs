@@ -192,6 +192,6 @@ pub fn campaign_contract(
         // bidding.
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     }
 }

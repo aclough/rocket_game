@@ -339,11 +339,11 @@ impl BasicPolicy {
     /// answer: a capable Testing design with cost history and at least
     /// one capable vehicle free beyond accepted work.
     fn bid_campaign_blocks(&mut self, game: &mut GameState) {
-        let soliciting: Vec<(crate::contract::CampaignId, String, f64)> =
+        let soliciting: Vec<(crate::contract::CampaignId, crate::contract::Mission, f64)> =
             game.active_campaigns.iter()
                 .filter_map(|c| match c.status {
                     crate::contract::CampaignStatus::Soliciting { player_bid: None, .. } =>
-                        Some((c.id, c.destination.clone(), c.payload_kg)),
+                        Some((c.id, crate::contract::Mission::to(&c.destination), c.payload_kg)),
                     _ => None,
                 })
                 .collect();
@@ -351,7 +351,7 @@ impl BasicPolicy {
             return;
         }
         for (id, dest, payload_kg) in soliciting {
-            let (capable_projects, best_cost) = game.player_capable_cost(&dest, payload_kg);
+            let (capable_projects, best_cost) = game.player_capable_cost_for(&dest, payload_kg);
             let Some(cost) = best_cost else { continue };
             // The same readiness gate the player's standing rules use.
             if game.free_capable_stock(&capable_projects) == 0 {
@@ -604,7 +604,7 @@ impl BasicPolicy {
             let Ok((dest, payloads)) = game.build_launch_payloads(&[], &[]) else {
                 return;
             };
-            game.launch_rocket(rocket_item_id, &dest, payloads, false);
+            game.launch_mission(rocket_item_id, &dest, payloads, false);
             return;
         }
 
@@ -649,7 +649,7 @@ impl BasicPolicy {
                         if let Ok((dest, payloads)) =
                             game.build_launch_payloads(&[], &[])
                         {
-                            game.launch_rocket(rocket_item_id, &dest, payloads, false);
+                            game.launch_mission(rocket_item_id, &dest, payloads, false);
                         }
                     }
                     return;
@@ -661,14 +661,13 @@ impl BasicPolicy {
             }
         };
 
-        let destination = game.player_company.active_contracts[active_index]
-            .destination.clone();
+        let mission = game.player_company.active_contracts[active_index].mission();
         let Ok((dest, payloads)) = game.build_launch_payloads(&[active_index], &[])
         else {
             return;
         };
-        debug_assert_eq!(dest, destination);
-        game.launch_rocket(rocket_item_id, &dest, payloads, false);
+        debug_assert_eq!(dest, mission);
+        game.launch_mission(rocket_item_id, &dest, payloads, false);
     }
 }
 

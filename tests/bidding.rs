@@ -260,7 +260,7 @@ fn accept_refuses_solicitations_and_bid_refuses_prepriced() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     });
     let pre_priced_idx = gs.available_contracts.len() - 1;
 

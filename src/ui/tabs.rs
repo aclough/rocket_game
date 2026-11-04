@@ -55,7 +55,7 @@ impl App {
             self.exit_modal();
             return;
         }
-        match self.game.launch_rocket(rocket_item_id, &destination, payloads, persist) {
+        match self.game.launch_mission(rocket_item_id, &destination, payloads, persist) {
             Some((_events, Some(record))) => {
                 self.input_mode = InputMode::LaunchResult { record };
             }
@@ -712,7 +712,7 @@ mod market_discovery_render_tests {
         let contract = |id: u64, name: &str, kg: f64| Contract {
             id: ContractId(id), name: name.into(), destination: "leo".into(), payload_kg: kg,
             payment: 5_000_000.0, deadline: game.date.add_days(90), status: ContractStatus::Accepted,
-            market_id: MARKET_SMALLSAT, campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None,
+            market_id: MARKET_SMALLSAT, campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
         };
         game.player_company.active_contracts.push(contract(1, "Featherweight to LEO", 100.0));
         game.player_company.active_contracts.push(contract(2, "Anvil to LEO", cap * 3.0));
@@ -1098,7 +1098,7 @@ mod contract_table_render_tests {
             campaign_id: None,
             bid_deadline: Some(game.date.add_days(5)),
             budget_ceiling: 50_000_000.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         });
         let expected = game.bid_basis(0).suggested.expect("a capable design suggests a price");
 
@@ -1145,7 +1145,7 @@ mod contract_table_render_tests {
             campaign_id: None,
             bid_deadline: None,
             budget_ceiling: 0.0,
-            player_bid: None,
+            player_bid: None, itinerary: None,
         }).collect()
     }
 

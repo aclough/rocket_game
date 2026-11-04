@@ -52,7 +52,7 @@ fn inject_geo_solicitation(
         campaign_id: None,
         bid_deadline: Some(bid_close),
         budget_ceiling: ceiling,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     });
     gs.available_contracts.len() - 1
 }

@@ -103,6 +103,54 @@ impl FlightLeg {
     pub fn total_days(&self) -> u32 {
         self.burn_days + self.coast_days
     }
+
+    /// A dwell: the vehicle stays where it is for `days`, burning
+    /// nothing (25_2_EDL_CORE.md §2.4).
+    pub fn hold(at: LocationId, days: u32) -> FlightLeg {
+        FlightLeg {
+            from: at, to: at, delta_v_cost: 0.0, burn_days: 0, coast_days: days,
+            aerobraked: false, entry_speed_m_s: None,
+        }
+    }
+
+    pub fn is_hold(&self) -> bool {
+        self.from == self.to
+    }
+}
+
+/// The legs of a mission and what the planner charged for them.
+#[derive(Debug, Clone)]
+pub struct MissionRoute {
+    pub legs: Vec<FlightLeg>,
+    /// The planner's cost of the path(s), what the launch is judged
+    /// against.
+    pub planner_dv: f64,
+}
+
+/// The route of `mission` for `design` carrying `payload_kg` from
+/// `from`: the planner's path to the destination, or — for a return —
+/// the path to the stop, a hold there, and the path home flown on
+/// whatever the vehicle has left (25_2_EDL_CORE.md §2.4). `None` when
+/// a segment cannot be flown.
+pub fn plan_mission_route(
+    design: &RocketDesign, payload_kg: f64, from: &str, mission: &crate::contract::Mission,
+) -> Option<MissionRoute> {
+    let probe = design.instantiate(crate::rocket::RocketId(0), payload_kg);
+    let Some(it) = &mission.itinerary else {
+        let (path, dv) = DELTA_V_MAP.shortest_path_for_rocket(from, &mission.destination, design, payload_kg)?;
+        return Some(MissionRoute { legs: build_route_for_rocket(&path, design, &probe, payload_kg), planner_dv: dv });
+    };
+    let via = it.via.name();
+    let (path_out, dv_out) = DELTA_V_MAP.shortest_path_for_rocket(from, via, design, payload_kg)?;
+    let mut legs = build_route_for_rocket(&path_out, design, &probe, payload_kg);
+    let mut sim = probe;
+    for leg in &legs {
+        sim.burn_sequential(design, leg.delta_v_cost, leg.from.name());
+    }
+    legs.push(FlightLeg::hold(it.via, it.dwell_days));
+    let (path_home, dv_home) = DELTA_V_MAP.shortest_path_for_rocket_state(via, &mission.destination, design, &sim)?;
+    legs.extend(build_route_for_rocket(&path_home, design, &sim, payload_kg));
+    Some(MissionRoute { legs, planner_dv: dv_out + dv_home })
 }
 
 /// Which company owns and operates a flight. `Player` is the serde
@@ -170,6 +218,14 @@ pub struct Flight {
     /// than when a stage's engine happens to fire.
     #[serde(default)]
     pub reactor_flaws_rolled: bool,
+    /// Landings made on the way — a stop on a surface, or the arrival —
+    /// not yet taken into the company's history (25_2_EDL_CORE.md §2.4).
+    #[serde(default)]
+    pub landings: Vec<crate::launch::LandingRecord>,
+    /// The customer's cargo was wrecked at a touchdown on the way: the
+    /// words of the flaw. Settled when the flight ends.
+    #[serde(default)]
+    pub payload_lost: Option<String>,
 }
 
 /// Accept both shapes of `Flight::launch_partial`: the pre-M5 `bool` and
@@ -206,6 +262,10 @@ pub enum FlightPhase {
     Coasting,
     /// Final-approach burn into the very last leg of a multi-leg route.
     Arriving,
+    /// Dwelling at a stop on the way (25_2_EDL_CORE.md §2.4).
+    Holding,
+    /// Past the stop, on the way back.
+    Returning,
 }
 
 impl FlightPhase {
@@ -214,6 +274,8 @@ impl FlightPhase {
             FlightPhase::Burning => "Burning",
             FlightPhase::Coasting => "Coasting",
             FlightPhase::Arriving => "Arriving",
+            FlightPhase::Holding => "Holding",
+            FlightPhase::Returning => "Returning",
         }
     }
 }
@@ -244,6 +306,12 @@ impl Flight {
     /// Returns None if the flight has completed all legs.
     pub fn current_phase(&self) -> Option<FlightPhase> {
         let leg = self.route.get(self.current_leg)?;
+        if leg.is_hold() {
+            return Some(FlightPhase::Holding);
+        }
+        if self.route[..self.current_leg].iter().any(|l| l.is_hold()) {
+            return Some(FlightPhase::Returning);
+        }
         let elapsed = leg.total_days().saturating_sub(self.leg_days_remaining);
         let in_burn = elapsed < leg.burn_days;
         let is_final_leg = self.current_leg + 1 == self.route.len();
@@ -536,6 +604,68 @@ mod tests {
         );
     }
 
+    /// A return mission is three parts: the way out, a hold at the stop,
+    /// the way home on what is left — flown as an aerobrake behind the
+    /// capsule's shield; a delivery is the plain path and its cost
+    /// (25_2_EDL_CORE.md §2.4). The phases read Holding at the stop and
+    /// Returning after it.
+    #[test]
+    fn a_return_mission_goes_out_holds_and_comes_home() {
+        use crate::contract::{Itinerary, Mission};
+        use crate::stage::{EntryRating, HeatShield, Stage, StageId};
+        let e1 = crate::test_util::kerolox_engine(1, 1_000_000.0, 500.0, 280.0);
+        let e2 = crate::test_util::kerolox_engine(2, 200_000.0, 100.0, 340.0);
+        let mut design = RocketDesign {
+            id: crate::rocket::RocketDesignId(1), name: "Capsule".into(),
+            stage_groups: vec![
+                vec![Stage {
+                    id: StageId(1), name: "S1".into(), engine: e1, engine_count: 1,
+                    propellant_mass_kg: 50_000.0, structural_mass_kg: 3_000.0, fairing: None,
+                    material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
+                    landing: None, heat_shield: None, legs: None, recovery: None,
+                }],
+                vec![Stage {
+                    id: StageId(2), name: "S2".into(), engine: e2, engine_count: 1,
+                    propellant_mass_kg: 10_000.0, structural_mass_kg: 500.0, fairing: None,
+                    material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
+                    landing: None, heat_shield: None, legs: None, recovery: None,
+                }],
+            ],
+        };
+        let delivery = plan_mission_route(&design, 100.0, "earth_surface", &Mission::to("leo")).expect("a path to LEO");
+        assert_eq!(delivery.legs.len(), 1);
+        let (_, dv) = DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &design, 100.0).unwrap();
+        assert_eq!(delivery.planner_dv, dv, "a delivery is the planner's own figure");
+
+        let foundry = Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::of("leo"), dwell_days: 30 }) };
+        assert!(plan_mission_route(&design, 100.0, "earth_surface", &foundry).is_none(), "no shield: the way home is 7 800 m/s it cannot pay");
+        design.stage_groups[1][0].heat_shield = Some(HeatShield {
+            rating: EntryRating::LeoReturn, areal_density_kg_m2: 30.0, mass_kg: 150.0, rated_heat_j_m2: 1.0e8,
+        });
+        let route = plan_mission_route(&design, 100.0, "earth_surface", &foundry).expect("shielded, it can come home");
+        let (_, dv) = DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &design, 100.0).unwrap();
+        assert_eq!(route.legs.len(), 3, "{:?}", route.legs);
+        assert_eq!((route.legs[0].from.name(), route.legs[0].to.name()), ("earth_surface", "leo"));
+        assert!(route.legs[1].is_hold());
+        assert_eq!(route.legs[1].coast_days, 30);
+        assert_eq!((route.legs[2].from.name(), route.legs[2].to.name()), ("leo", "earth_surface"));
+        assert!(route.legs[2].aerobraked);
+        assert_eq!(route.legs[2].entry_speed_m_s, Some(7_800.0));
+        assert!((route.planner_dv - (dv + crate::edl::AEROBRAKE_DELTA_V_M_S)).abs() < 1e-6);
+
+        let mut flight = make_two_leg_flight();
+        flight.route = route.legs.clone();
+        flight.current_leg = 1;
+        flight.leg_days_remaining = 10;
+        assert_eq!(flight.current_phase(), Some(FlightPhase::Holding));
+        flight.current_leg = 2;
+        flight.leg_days_remaining = 0;
+        assert_eq!(flight.current_phase(), Some(FlightPhase::Returning));
+        flight.current_leg = 0;
+        flight.leg_days_remaining = 0;
+        assert_ne!(flight.current_phase(), Some(FlightPhase::Returning), "not before the stop");
+    }
+
     #[test]
     fn test_build_route_leo() {
         // Earth surface -> LEO is a single leg
@@ -607,7 +737,7 @@ mod tests {
             rocket_flaws: Vec::new(),
             events_reached: Vec::new(),
             stage_engine_flaws: Vec::new(),
-            reactor_flaws_rolled: false,
+            reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
         };
         // On leg 0 with 1 day remaining + leg 1 has 0+1=1 day
         assert_eq!(flight.eta_days(), 2);
@@ -751,7 +881,7 @@ mod tests {
             rocket_flaws: Vec::new(),
             events_reached: Vec::new(),
             stage_engine_flaws: Vec::new(),
-            reactor_flaws_rolled: false,
+            reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
         }
     }
 

@@ -80,7 +80,7 @@ pub fn inject_contract(gs: &mut GameState, id: u64, name: &str, market_id: Marke
         campaign_id: None,
         bid_deadline: Some(gs.date.add_days(5)),
         budget_ceiling: 50_000_000.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     });
     gs.available_contracts.len() - 1
 }

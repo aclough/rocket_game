@@ -539,6 +539,28 @@ impl GameState {
         })
     }
 
+    /// `payload_capability` for a whole mission: a return is searched on
+    /// the trip out, the hold and the trip home (25_2_EDL_CORE.md §2.4).
+    pub fn mission_capability(&self, design: &RocketDesign, from: &str, mission: &crate::contract::Mission) -> f64 {
+        if mission.itinerary.is_none() {
+            return self.payload_capability(design, from, &mission.destination);
+        }
+        let key = (design.fingerprint(), from.to_string(), mission.key());
+        memo(&self.payload_capability_cache, key, || {
+            crate::rocket_perf::max_payload_for_mission(design, from, mission)
+        })
+    }
+
+    /// `survives_trip` for a whole mission: each segment on its own (the
+    /// dwell's own drain is left to the flight).
+    pub fn mission_survives(&self, design: &RocketDesign, from: &str, mission: &crate::contract::Mission, payload_kg: f64) -> bool {
+        match &mission.itinerary {
+            None => self.survives_trip(design, from, &mission.destination, payload_kg),
+            Some(it) => self.survives_trip(design, from, it.via.name(), payload_kg)
+                && self.survives_trip(design, it.via.name(), &mission.destination, payload_kg),
+        }
+    }
+
     /// Memoized `survives_trip`.
     pub fn survives_trip(
         &self, design: &RocketDesign, from: &str, to: &str, payload_kg: f64,
@@ -633,7 +655,16 @@ impl GameState {
         &self, project: &crate::rocket_project::RocketProject,
         destination: &str, payload_kg: f64,
     ) -> bool {
+        self.mission_can_serve(project, &crate::contract::Mission::to(destination), payload_kg)
+    }
+
+    /// `project_can_serve` for a whole mission (25_2_EDL_CORE.md §2.4).
+    pub fn mission_can_serve(
+        &self, project: &crate::rocket_project::RocketProject,
+        mission: &crate::contract::Mission, payload_kg: f64,
+    ) -> bool {
         use crate::rocket_project::RocketDesignStatus;
+        let destination = mission.destination.as_str();
         if matches!(project.status, RocketDesignStatus::InDesign { .. }) {
             return false;
         }
@@ -644,7 +675,7 @@ impl GameState {
         if project.retired {
             return false;
         }
-        let cap = self.payload_capability(&project.design, "earth_surface", destination);
+        let cap = self.mission_capability(&project.design, "earth_surface", mission);
         if payload_kg > cap * self.balance.markets.bid_payload_margin {
             return false;
         }
@@ -661,15 +692,22 @@ impl GameState {
         {
             return false;
         }
-        self.survives_trip(&project.design, "earth_surface", destination, payload_kg)
+        self.mission_survives(&project.design, "earth_surface", mission, payload_kg)
     }
 
     /// Every project that can serve this delivery.
     pub fn capable_projects_for(
         &self, destination: &str, payload_kg: f64,
     ) -> Vec<RocketProjectId> {
+        self.capable_projects_for_mission(&crate::contract::Mission::to(destination), payload_kg)
+    }
+
+    /// `capable_projects_for` for a whole mission.
+    pub fn capable_projects_for_mission(
+        &self, mission: &crate::contract::Mission, payload_kg: f64,
+    ) -> Vec<RocketProjectId> {
         self.player_company.rocket_projects.iter()
-            .filter(|rp| self.project_can_serve(rp, destination, payload_kg))
+            .filter(|rp| self.mission_can_serve(rp, mission, payload_kg))
             .map(|rp| rp.project_id)
             .collect()
     }

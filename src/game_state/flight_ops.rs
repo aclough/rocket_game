@@ -5,6 +5,7 @@
 
 use crate::engine_project::EngineSource;
 use crate::flight::{Flight, FlightStatus, Payload};
+use crate::contract::Mission;
 use crate::event::{GameEvent, ProjectEvent};
 use crate::project::ProjectKind;
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
@@ -26,23 +27,25 @@ impl GameState {
         &mut self,
         contract_indices: &[usize],
         spacecraft_item_ids: &[crate::manufacturing::InventoryItemId],
-    ) -> Result<(String, Vec<Payload>), ManifestError> {
-        // Destination must agree across picked contracts.
-        let mut destination: Option<String> = None;
+    ) -> Result<(Mission, Vec<Payload>), ManifestError> {
+        // The mission — destination, and for a return the stop and its
+        // dwell — must agree across picked contracts.
+        let mut mission: Option<Mission> = None;
         for &i in contract_indices {
-            let dest = self.player_company.active_contracts[i].destination.clone();
-            match &destination {
-                None => destination = Some(dest),
-                Some(d) if d == &dest => {}
+            let m = self.player_company.active_contracts[i].mission();
+            match &mission {
+                None => mission = Some(m),
+                Some(d) if *d == m => {}
                 Some(d) => {
                     return Err(ManifestError::ConflictingDestinations {
-                        first: d.clone(),
-                        second: dest,
+                        first: d.describe(),
+                        second: m.describe(),
                     });
                 }
             }
         }
-        let destination = destination.unwrap_or_else(|| "leo".to_string());
+        let mission = mission.unwrap_or_else(|| Mission::to("leo"));
+        let destination = mission.destination.clone();
 
         // Validate spacecraft picks before consuming any inventory.
         for &item_id in spacecraft_item_ids {
@@ -94,7 +97,7 @@ impl GameState {
             payloads.push(Payload::TestMass { mass_kg: 0.0 });
         }
 
-        Ok((destination, payloads))
+        Ok((mission, payloads))
     }
 
     /// Launch a rocket carrying a manifest of payloads.
@@ -113,6 +116,19 @@ impl GameState {
         payloads: Vec<Payload>,
         persist: bool,
     ) -> Option<(Vec<GameEvent>, Option<LaunchRecord>)> {
+        self.launch_mission(rocket_item_id, &Mission::to(destination), payloads, persist)
+    }
+
+    /// `launch_rocket` for a whole mission: a return flies out, holds,
+    /// and comes home on one route (25_2_EDL_CORE.md §2.4).
+    pub fn launch_mission(
+        &mut self,
+        rocket_item_id: crate::manufacturing::InventoryItemId,
+        mission: &Mission,
+        payloads: Vec<Payload>,
+        persist: bool,
+    ) -> Option<(Vec<GameEvent>, Option<LaunchRecord>)> {
+        let destination = mission.destination.as_str();
         let total_payload_kg: f64 = payloads.iter().map(|p| p.mass_kg()).sum();
 
         // A vehicle standing down after a pad abort cannot launch yet.
@@ -135,9 +151,9 @@ impl GameState {
         let rp_design_for_review = rp.design.clone();
 
         // Simulate flaw activation at launch
-        let sim = launch::simulate_launch(
+        let sim = launch::simulate_launch_mission(
             &rp.design,
-            destination,
+            mission,
             total_payload_kg,
             &inv_rocket.stage_engine_flaws,
             rocket_flaws,
@@ -268,26 +284,14 @@ impl GameState {
         let first_group_thrust = sim.degraded_design
             .group_effective_thrust_n(0, avail_power_at_takeoff, &crate::engine::ThrustEnvironment::VACUUM_1AU);
 
-        let path = crate::location::DELTA_V_MAP
-            .shortest_path_for_rocket(
-                "earth_surface", destination, &sim.degraded_design, total_payload_kg,
-            );
-        // Build the route using the power-aware path so per-leg burn
-        // times reflect each leg's sun-distance (Phase 2b).
+        // Build the route on the degraded design, power-aware per leg so
+        // burn times reflect each leg's sun-distance (Phase 2b); a return
+        // carries its stop and the way home.
         let route = if first_group_thrust <= 0.0 {
             Vec::new()
         } else {
-            match path {
-                Some((path, _)) => {
-                    let sim_rocket = sim.degraded_design.instantiate(
-                        crate::rocket::RocketId(0), total_payload_kg,
-                    );
-                    crate::flight::build_route_for_rocket(
-                        &path, &sim.degraded_design, &sim_rocket, total_payload_kg,
-                    )
-                }
-                None => vec![],
-            }
+            crate::flight::plan_mission_route(&sim.degraded_design, total_payload_kg, "earth_surface", mission)
+                .map_or_else(Vec::new, |r| r.legs)
         };
 
         let flight_id = self.next_flight_id.mint();
@@ -329,7 +333,7 @@ impl GameState {
             rocket_flaws: flight_rocket_flaws,
             events_reached: sim.events_reached,
             stage_engine_flaws: flight_engine_flaws,
-            reactor_flaws_rolled: false,
+            reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
         };
 
         self.active_flights.push(flight);
@@ -352,13 +356,14 @@ impl GameState {
         let mut discoveries = FlawDiscoveries::default();
         let mut ended: Vec<(usize, FlightEnd)> = Vec::new();
 
+        let today = self.date;
         for (i, flight) in self.active_flights.iter_mut().enumerate() {
             if !matches!(flight.status, FlightStatus::InTransit) {
                 continue;
             }
             let end = tick_flight(
                 flight, &tables, &mut self.seed.contingent_rng, &mut events, &mut discoveries,
-                &self.balance.flight, &self.balance.nozzle,
+                &self.balance, today,
             );
             if let Some(end) = end {
                 ended.push((i, end));
@@ -367,11 +372,33 @@ impl GameState {
 
         self.apply_flaw_discoveries(discoveries, &mut events);
 
+        // Landings made today — at a stop on the way, or the arrival —
+        // go into the record; a crash there ends the flight as a landing,
+        // not a launch failure.
+        let mut crashed_landing: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for (i, flight) in self.active_flights.iter_mut().enumerate() {
+            for record in flight.landings.drain(..) {
+                let destination = crate::contract::destination_display_name(&record.destination).to_string();
+                match &record.outcome {
+                    LandingOutcome::Crashed { .. } => {
+                        crashed_landing.insert(i);
+                        events.push(GameEvent::LandingFailed {
+                            rocket_name: record.rocket_name.clone(), destination, reason: record.outcome.summary(),
+                        });
+                    }
+                    _ => events.push(GameEvent::Landed {
+                        rocket_name: record.rocket_name.clone(), destination, outcome: record.outcome.summary(),
+                    }),
+                }
+                self.player_company.landing_history.push(record);
+            }
+        }
+
         // Resolve arrived / stranded / lost flights. Process in reverse
         // index order so removals don't shift the indices still to remove.
         ended.sort_by_key(|&(i, _)| std::cmp::Reverse(i));
         let mut arrival_discoveries = FlawDiscoveries::default();
-        for (i, mut end) in ended {
+        for (i, end) in ended {
             let mut flight = self.active_flights.remove(i);
             let location = crate::contract::destination_display_name(flight.current_location.name())
                 .to_string();
@@ -381,125 +408,9 @@ impl GameState {
                     _ => None,
                 })
                 .collect();
-            // Arriving on a surface: the vehicle comes down first —
-            // entry, descent, landing — on the top stage
-            // (25_2_EDL_CORE.md §2.1). A stage loss on the way down is a
-            // crash; a degradation is a hard landing that pays the
-            // partial fraction; the cargo can be wrecked at touchdown.
-            let mut payload_lost: Option<String> = None;
-            let mut landing: Option<LandingRecord> = None;
-            // A flight with no legs never left the ground (a degraded
-            // launch the planner could not route "arrives" where it
-            // stands): nothing to come down from, so no landing.
-            let surface = crate::location::DELTA_V_MAP.surface_properties(flight.destination())
-                .filter(|_| !flight.route.is_empty())
-                .map(|p| p.has_atmosphere);
-            if let Some(has_atmosphere) = surface.filter(|_| matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty()) {
-                let first = flight.flaws_activated.len();
-                let mut outcome = LandingOutcome::Landed;
-                // Without air the landing burn is judged on the mass that
-                // actually comes down: hover, hoverslam (its flaws bite
-                // harder), or nothing to brake with / too much thrust to
-                // time, which is a crash at the burn (25_2_EDL_CORE.md §2.3).
-                let touchdown_mass = flight.rocket.attached_mass_kg(&flight.design) + flight.total_payload_kg();
-                let verdict = crate::edl::landing_verdict_at_mass(
-                    &flight.design, touchdown_mass, flight.destination(), &self.balance.edl, &self.balance.bodies,
-                );
-                let scale = verdict.as_ref().map_or(1.0, |v| v.activation_scale());
-                for event in launch::landing_events(has_atmosphere) {
-                    // Through air the shield is judged first (§2.2): none,
-                    // or more heat than it was rated for, is a burn-through.
-                    if event == launch::FlightEvent::Entry {
-                        let entry_speed = crate::edl::route_entry_speed(&flight.route)
-                            .or_else(|| flight.route.last().and_then(|l| l.from.location().entry_speed_m_s))
-                            .unwrap_or(0.0);
-                        let entry = crate::edl::entry_verdict(
-                            &flight.design, touchdown_mass, entry_speed, &self.balance.edl, &self.balance.bodies,
-                        );
-                        let burned = match &entry {
-                            crate::edl::EntryVerdict::NoShield => true,
-                            crate::edl::EntryVerdict::BurnThrough { risk, .. } => rand::Rng::gen::<f64>(&mut self.seed.contingent_rng) < *risk,
-                            crate::edl::EntryVerdict::Ok { .. } => false,
-                        };
-                        if burned {
-                            flight.events_reached.push(event);
-                            outcome = LandingOutcome::Crashed { reason: match entry {
-                                crate::edl::EntryVerdict::NoShield => "no heat shield".to_string(),
-                                other => format!("burned through: {}", other.summary()),
-                            } };
-                            break;
-                        }
-                    }
-                    if event == launch::FlightEvent::Descent {
-                        if let Some(v) = verdict.as_ref().filter(|v| !v.can_land()) {
-                            flight.events_reached.push(event);
-                            outcome = LandingOutcome::Crashed { reason: v.summary() };
-                            break;
-                        }
-                    }
-                    // A touchdown over what legs or water take is a roll
-                    // against the overshoot, before the landing's flaws.
-                    if event == launch::FlightEvent::Landing {
-                        let risk = verdict.as_ref().map_or(0.0, |v| v.touchdown_risk());
-                        if risk > 0.0 && rand::Rng::gen::<f64>(&mut self.seed.contingent_rng) < risk {
-                            flight.events_reached.push(event);
-                            outcome = LandingOutcome::Crashed { reason: verdict.as_ref().map_or_else(String::new, |v| v.summary()) };
-                            break;
-                        }
-                    }
-                    let roll = roll_arrival_event_scaled(
-                        &mut flight, event, &mut self.seed.contingent_rng, &mut events, &mut arrival_discoveries,
-                        if event.is_landing() { scale } else { 1.0 },
-                    );
-                    if let Some(words) = roll.lost {
-                        outcome = LandingOutcome::Crashed { reason: words };
-                        break;
-                    }
-                    for a in &roll.activations {
-                        match a.consequence {
-                            crate::flaw::FlawConsequence::PayloadLoss => {
-                                payload_lost.get_or_insert_with(|| a.flaw_description.clone());
-                            }
-                            crate::flaw::FlawConsequence::PerformanceDegradation(_) if outcome == LandingOutcome::Landed => {
-                                outcome = LandingOutcome::HardLanding { reason: a.flaw_description.clone() };
-                            }
-                            _ => {}
-                        }
-                    }
-                    // Without air the engines are the only brake: losing
-                    // the last one on the way down is a crash.
-                    let engine_gone = roll.activations.iter()
-                        .find(|a| matches!(a.consequence, crate::flaw::FlawConsequence::EngineLoss));
-                    if let Some(a) = engine_gone.filter(|_| !has_atmosphere) {
-                        let top = flight.design.stage_groups.last().is_none_or(|g| g.iter().all(|s| s.engine_count == 0));
-                        if top {
-                            outcome = LandingOutcome::Crashed {
-                                reason: format!("{} — no engine left for the landing burn", a.flaw_description),
-                            };
-                            break;
-                        }
-                    }
-                }
-                match &outcome {
-                    LandingOutcome::Crashed { reason } => {
-                        flight.status = FlightStatus::Failed { reason: format!("Crashed on landing: {reason}") };
-                        end = FlightEnd::Lost;
-                    }
-                    LandingOutcome::HardLanding { reason } => {
-                        flight.launch_partial.get_or_insert_with(|| format!("Hard landing: {reason}"));
-                    }
-                    LandingOutcome::Landed => {}
-                }
-                landing = Some(LandingRecord {
-                    date: self.date,
-                    rocket_name: flight.rocket_name.clone(),
-                    contract_id: manifest.first().copied(),
-                    destination: flight.destination().to_string(),
-                    payload_kg: flight.total_payload_kg(),
-                    outcome,
-                    flaws_activated: flight.flaws_activated[first..].to_vec(),
-                });
-            }
+            // The customer's cargo may already have been wrecked at a
+            // touchdown on the way (`come_down`).
+            let mut payload_lost: Option<String> = flight.payload_lost.take();
             // Arriving: the top stage releases the payload, and the
             // flaws of that moment roll (22_FLAWS.md §3.3).
             if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() {
@@ -524,14 +435,6 @@ impl GameState {
                 FlightEnd::Arrived => {
                     let arrival_events = self.resolve_arrived_flight(flight, payload_lost);
                     events.extend(arrival_events);
-                    if let Some(record) = landing {
-                        events.push(GameEvent::Landed {
-                            rocket_name: record.rocket_name.clone(),
-                            destination: location.clone(),
-                            outcome: record.outcome.summary(),
-                        });
-                        self.player_company.landing_history.push(record);
-                    }
                 }
                 FlightEnd::Stranded => {
                     events.push(GameEvent::SpacecraftStranded {
@@ -551,15 +454,9 @@ impl GameState {
                     self.player_company.reputation.on_launch_failure(
                         &self.balance.reputation, severity, !manifest.is_empty(),
                     );
-                    // A crash on the way down is a landing in the record;
-                    // any other loss is a failed launch.
-                    if let Some(record) = landing {
-                        events.push(GameEvent::LandingFailed {
-                            rocket_name: record.rocket_name.clone(),
-                            destination: location.clone(),
-                            reason: record.outcome.summary(),
-                        });
-                        self.player_company.landing_history.push(record);
+                    // A crash on the way down is a landing in the record
+                    // (already there); any other loss is a failed launch.
+                    if crashed_landing.contains(&i) {
                         continue;
                     }
                     self.player_company.launch_history.push(LaunchRecord {
@@ -921,7 +818,7 @@ impl GameState {
             rocket_flaws: sc.rocket_flaws,
             events_reached: Vec::new(),
             stage_engine_flaws: sc.stage_engine_flaws,
-            reactor_flaws_rolled: false,
+            reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
         };
 
         self.active_flights.push(flight);
@@ -1087,6 +984,130 @@ enum FlightEnd {
     Lost,
 }
 
+/// The vehicle comes down onto the surface it has just reached — entry,
+/// descent, landing — on its top stage (25_2_EDL_CORE.md §2.1–2.3).
+/// Through air the shield is judged first; without air the landing burn;
+/// then the touchdown; then each event's flaws. A stage loss, or a
+/// verdict that cannot land, is a crash: the flight is failed and `true`
+/// comes back. The record goes on `flight.landings`; a wrecked cargo on
+/// `flight.payload_lost`; a hard landing on `flight.launch_partial`.
+fn come_down(
+    flight: &mut Flight,
+    today: crate::calendar::GameDate,
+    balance: &crate::balance_config::BalanceConfig,
+    rng: &mut rand::rngs::StdRng,
+    events: &mut Vec<GameEvent>,
+    discoveries: &mut FlawDiscoveries,
+) -> bool {
+    let here = flight.current_location.name();
+    let Some(has_atmosphere) = crate::location::DELTA_V_MAP.surface_properties(here).map(|p| p.has_atmosphere) else {
+        return false;
+    };
+    let manifest_first = flight.payloads.iter().find_map(|p| match p {
+        Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
+        _ => None,
+    });
+    let first = flight.flaws_activated.len();
+    let mut outcome = LandingOutcome::Landed;
+    let touchdown_mass = flight.rocket.attached_mass_kg(&flight.design) + flight.total_payload_kg();
+    let verdict = crate::edl::landing_verdict_at_mass(
+        &flight.design, touchdown_mass, here, &balance.edl, &balance.bodies,
+    );
+    let scale = verdict.as_ref().map_or(1.0, |v| v.activation_scale());
+    // The legs flown so far: the entry speed is read off the trailing
+    // aerobraked run that ends on this surface.
+    let flown: Vec<crate::flight::FlightLeg> = flight.route[..(flight.current_leg + 1).min(flight.route.len())].to_vec();
+    for event in launch::landing_events(has_atmosphere) {
+        if event == launch::FlightEvent::Entry {
+            let entry_speed = crate::edl::route_entry_speed(&flown)
+                .or_else(|| flown.last().and_then(|l| l.from.location().entry_speed_m_s))
+                .unwrap_or(0.0);
+            let entry = crate::edl::entry_verdict(
+                &flight.design, touchdown_mass, entry_speed, &balance.edl, &balance.bodies,
+            );
+            let burned = match &entry {
+                crate::edl::EntryVerdict::NoShield => true,
+                crate::edl::EntryVerdict::BurnThrough { risk, .. } => rand::Rng::gen::<f64>(rng) < *risk,
+                crate::edl::EntryVerdict::Ok { .. } => false,
+            };
+            if burned {
+                flight.events_reached.push(event);
+                outcome = LandingOutcome::Crashed { reason: match entry {
+                    crate::edl::EntryVerdict::NoShield => "no heat shield".to_string(),
+                    other => format!("burned through: {}", other.summary()),
+                } };
+                break;
+            }
+        }
+        if event == launch::FlightEvent::Descent {
+            if let Some(v) = verdict.as_ref().filter(|v| !v.can_land()) {
+                flight.events_reached.push(event);
+                outcome = LandingOutcome::Crashed { reason: v.summary() };
+                break;
+            }
+        }
+        if event == launch::FlightEvent::Landing {
+            let risk = verdict.as_ref().map_or(0.0, |v| v.touchdown_risk());
+            if risk > 0.0 && rand::Rng::gen::<f64>(rng) < risk {
+                flight.events_reached.push(event);
+                outcome = LandingOutcome::Crashed { reason: verdict.as_ref().map_or_else(String::new, |v| v.summary()) };
+                break;
+            }
+        }
+        let roll = roll_arrival_event_scaled(
+            flight, event, rng, events, discoveries, if event.is_landing() { scale } else { 1.0 },
+        );
+        if let Some(words) = roll.lost {
+            outcome = LandingOutcome::Crashed { reason: words };
+            break;
+        }
+        for a in &roll.activations {
+            match a.consequence {
+                crate::flaw::FlawConsequence::PayloadLoss => {
+                    flight.payload_lost.get_or_insert_with(|| a.flaw_description.clone());
+                }
+                crate::flaw::FlawConsequence::PerformanceDegradation(_) if outcome == LandingOutcome::Landed => {
+                    outcome = LandingOutcome::HardLanding { reason: a.flaw_description.clone() };
+                }
+                _ => {}
+            }
+        }
+        // Without air the engines are the only brake: losing the last
+        // one on the way down is a crash.
+        let engine_gone = roll.activations.iter()
+            .find(|a| matches!(a.consequence, crate::flaw::FlawConsequence::EngineLoss));
+        if let Some(a) = engine_gone.filter(|_| !has_atmosphere) {
+            let top = flight.design.stage_groups.last().is_none_or(|g| g.iter().all(|s| s.engine_count == 0));
+            if top {
+                outcome = LandingOutcome::Crashed {
+                    reason: format!("{} — no engine left for the landing burn", a.flaw_description),
+                };
+                break;
+            }
+        }
+    }
+    let crashed = matches!(outcome, LandingOutcome::Crashed { .. });
+    match &outcome {
+        LandingOutcome::Crashed { reason } => {
+            flight.status = FlightStatus::Failed { reason: format!("Crashed on landing: {reason}") };
+        }
+        LandingOutcome::HardLanding { reason } => {
+            flight.launch_partial.get_or_insert_with(|| format!("Hard landing: {reason}"));
+        }
+        LandingOutcome::Landed => {}
+    }
+    flight.landings.push(LandingRecord {
+        date: today,
+        rocket_name: flight.rocket_name.clone(),
+        contract_id: manifest_first,
+        destination: here.to_string(),
+        payload_kg: flight.total_payload_kg(),
+        outcome,
+        flaws_activated: flight.flaws_activated[first..].to_vec(),
+    });
+    crashed
+}
+
 /// Roll one arrival event — a landing step or the payload deploy — on a
 /// flight that has reached its destination, logging what fired.
 fn roll_arrival_event(
@@ -1224,9 +1245,10 @@ fn tick_flight(
     rng: &mut rand::rngs::StdRng,
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
-    flight_cfg: &crate::balance_config::FlightConfig,
-    nozzle_cfg: &crate::balance_config::NozzleConfig,
+    balance: &crate::balance_config::BalanceConfig,
+    today: crate::calendar::GameDate,
 ) -> Option<FlightEnd> {
+    let (flight_cfg, nozzle_cfg) = (&balance.flight, &balance.nozzle);
     if flight.leg_days_remaining > 0 {
         flight.leg_days_remaining -= 1;
     }
@@ -1354,6 +1376,28 @@ fn tick_flight(
                 }
                 flight.status = FlightStatus::Stranded;
                 return Some(FlightEnd::Stranded);
+            }
+        }
+
+        // An aerobraked leg is flown by the shielded top stage alone:
+        // whatever was still attached below it made the targeting burn
+        // and separates before the air (25_2_EDL_CORE.md §2.3).
+        if flight.route.get(flight.current_leg).is_some_and(|l| l.aerobraked) {
+            let top = flight.design.stage_groups.len().saturating_sub(1);
+            for group in flight.rocket.stage_states.iter_mut().take(top) {
+                for state in group.iter_mut() {
+                    state.attached = false;
+                }
+            }
+        }
+        // A leg that ends on a surface is a landing — a stop on the
+        // way as much as the arrival (25_2_EDL_CORE.md §2.1, §2.4).
+        if let Some((_, _, to)) = leg {
+            if crate::location::DELTA_V_MAP.surface_properties(to.name()).is_some()
+                && !flight.design.stage_groups.is_empty()
+                && come_down(flight, today, balance, rng, events, discoveries)
+            {
+                return Some(FlightEnd::Lost);
             }
         }
 

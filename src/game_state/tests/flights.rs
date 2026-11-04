@@ -88,7 +88,7 @@ fn arrive_test_flight(
         rocket_flaws: Vec::new(),
         events_reached: Vec::new(),
         stage_engine_flaws: Vec::new(),
-        reactor_flaws_rolled: false,
+        reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
     };
     gs.resolve_arrived_flight(flight, None)
 }
@@ -142,7 +142,7 @@ fn arrival_reports_the_launch_sims_reason_verbatim() {
         rocket_flaws: Vec::new(),
         events_reached: Vec::new(),
         stage_engine_flaws: Vec::new(),
-        reactor_flaws_rolled: false,
+        reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
     }, None);
 
     let reported = events.iter().find_map(|e| match e {
@@ -210,7 +210,7 @@ fn test_multiple_payloads_at_same_destination() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     };
     let contract_b = Contract {
         id: ContractId(2), name: "B".into(),
@@ -221,7 +221,7 @@ fn test_multiple_payloads_at_same_destination() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None,
+        player_bid: None, itinerary: None,
     };
     gs.player_company.active_contracts.push(contract_a);
     gs.player_company.active_contracts.push(contract_b);
@@ -570,7 +570,7 @@ fn a_leo_launch_on_the_first_arrives_delivers_and_checks_power_on_the_first() {
         rocket_flaws: Vec::new(),
         events_reached: Vec::new(),
         stage_engine_flaws: Vec::new(),
-        reactor_flaws_rolled: false,
+        reactor_flaws_rolled: false, landings: Vec::new(), payload_lost: None,
     });
 
     let events = gs.advance_day();
