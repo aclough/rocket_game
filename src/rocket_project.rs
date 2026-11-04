@@ -48,18 +48,10 @@ impl Designable for RocketDesign {
         crate::flaw::rocket_features(self)
     }
 
-    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32) -> u32 {
-        project_complexity
-    }
-
-    /// A hoverslam lander draws its timing flaws on top of the count,
-    /// as many as its excess over hovering earns (25_2_EDL_CORE.md §2.3).
-    fn flaw_targeted(&self, balance_cfg: &BalanceConfig) -> Vec<(crate::flaw::Feature, u32)> {
-        match crate::edl::design_landing_verdict(self, &balance_cfg.edl) {
-            Some(crate::edl::LandingVerdict::Hoverslam { extra_flaws, .. }) if extra_flaws > 0 =>
-                vec![(crate::flaw::Feature::Hoverslam, extra_flaws)],
-            _ => Vec::new(),
-        }
+    /// The project's complexity plus one opportunity per piece of EDL
+    /// hardware on the landing stage (25_2_EDL_CORE.md §5.1).
+    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32, balance_cfg: &BalanceConfig) -> u32 {
+        project_complexity + crate::edl::edl_item_count(self) * balance_cfg.edl.edl_complexity_per_item
     }
 
     fn improvement_chance(_cfg: &FlawsConfig) -> Option<f64> {
@@ -218,7 +210,7 @@ mod tests {
             discovery_roll: 0.5,
             discovered: true,
             trigger: crate::flaw::FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         });
         proj.flaws.push(Flaw {
             id: crate::flaw::FlawId(901),
@@ -228,7 +220,7 @@ mod tests {
             discovery_roll: 0.3,
             discovered: true,
             trigger: crate::flaw::FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         });
 
         assert_eq!(proj.flaws.len(), 2);

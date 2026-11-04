@@ -106,7 +106,7 @@ impl Designable for ReactorDesign {
         FlawDomain::Reactor
     }
 
-    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32) -> u32 {
+    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32, _balance_cfg: &BalanceConfig) -> u32 {
         project_complexity
     }
 
@@ -359,7 +359,7 @@ mod tests {
             discovery_roll: 0.5,
             discovered: true,
             trigger: crate::flaw::FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         });
         p.teams_assigned = 4;
 

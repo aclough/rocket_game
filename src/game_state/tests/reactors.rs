@@ -238,7 +238,7 @@ fn test_reactor_flaw_activates_mid_flight() {
         discovery_roll: 1.0,
         discovered: false,
         trigger: FlawTrigger::PerDay,
-        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
     }];
     gs.player_company.reactor_projects.push(rproj);
 
@@ -336,7 +336,7 @@ fn test_reactor_perflight_flaw_fires_at_flight_start() {
         discovery_roll: 1.0,
         discovered: false,
         trigger: FlawTrigger::PerFlight,
-        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
     }];
     gs.player_company.reactor_projects.push(rproj);
 

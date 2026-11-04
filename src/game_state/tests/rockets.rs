@@ -419,48 +419,29 @@ fn a_modification_keeps_the_flaws_it_had() {
     assert!(rp.flaws[0].discovered, "and remembers what it found");
 }
 
-/// A modification that turns the design into a hoverslam lander draws
-/// the hoverslam's extra landing flaws on completion, on top of what it
-/// carries — and no more than the verdict asks for.
+/// EDL hardware is its own opportunity for flaws: each piece on the
+/// landing stage raises the complexity the draw comes from by one, and
+/// fitting one by modification is a full change, as a new engine is
+/// (25_2_EDL_CORE.md §5.1).
 #[test]
-fn a_modification_into_a_hoverslam_draws_its_landing_flaws() {
-    use crate::stage::{LandingBurn, Legs};
-    let mut gs = GameState::new("Test".into(), 3);
-    let (design, engine_projects) = super::make_three_stage_design();
-    gs.player_company.engine_projects = engine_projects;
-    let mut rp = RocketProject::new(RocketProjectId(1), design, &gs.balance);
-    rp.status = RocketDesignStatus::Testing { work_completed: 0.0 };
-    rp.flaws_drawn = true;
-    rp.teams_assigned = 3;
-    gs.player_company.rocket_projects.push(rp);
-
-    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
-    // The fixture's 100 kN gas-generator top stage, weighted to ~3.7 t:
-    // 60 kN at the 60 % floor is ~14 m/s² over lunar gravity — a
-    // hoverslam (the engine itself follows its project, so the mass is
-    // what the test may set).
-    groups[2][0].structural_mass_kg = 3_500.0;
-    groups[2][0].landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
-    groups[2][0].legs = Some(Legs { mass_kg: 20.0 });
-    let probe = crate::rocket::RocketDesign { id: RocketDesignId(9), name: "probe".into(), stage_groups: groups.clone() };
-    let wanted = match crate::edl::design_landing_verdict(&probe, &gs.balance.edl) {
-        Some(crate::edl::LandingVerdict::Hoverslam { extra_flaws, .. }) => extra_flaws,
-        other => panic!("fixture premise: a hoverslam, got {other:?}"),
-    };
-    assert!(wanted >= 1, "{wanted}");
-    gs.apply_rocket_modification(RocketProjectId(1), groups).expect("modified");
-    for _ in 0..400 {
-        gs.advance_day();
-        if matches!(gs.player_company.rocket_projects[0].status, RocketDesignStatus::Testing { .. }) {
-            break;
-        }
-    }
-    let rp = &gs.player_company.rocket_projects[0];
-    let slam: Vec<&crate::flaw::Flaw> = rp.flaws.iter()
-        .filter(|f| crate::flaw::flaw_requires(f, crate::flaw::Feature::Hoverslam))
-        .collect();
-    assert_eq!(slam.len() as u32, wanted, "{:?}", rp.flaws.iter().map(|f| &f.description).collect::<Vec<_>>());
-    assert!(slam.iter().all(|f| f.phase == crate::flaw::FlawPhase::Landing && f.stage_group == Some(2)));
+fn edl_hardware_is_its_own_opportunity_for_flaws() {
+    use crate::project::Designable;
+    use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
+    let gs = GameState::new("Test".into(), 3);
+    let (design, _) = super::make_three_stage_design();
+    let base = design.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance);
+    assert_eq!(base, 5);
+    let mut lander = design.clone();
+    let top = &mut lander.stage_groups[2][0];
+    top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
+    top.legs = Some(Legs { mass_kg: 20.0 });
+    assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 7, "a burn and legs");
+    let top = &mut lander.stage_groups[2][0];
+    top.heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+    top.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+    assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 9, "and a shield and a canopy");
+    let changes = super::super::modification_changes(&design.stage_groups, &lander.stage_groups);
+    assert_eq!(changes, vec![1.0, 1.0, 1.0, 1.0], "four full changes, not a resize: {changes:?}");
 }
 
 #[test]

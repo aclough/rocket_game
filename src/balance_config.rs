@@ -62,10 +62,11 @@ pub struct EdlConfig {
     /// (excess ≤ 0) hovers; between the two the landing is a hoverslam
     /// that gets harder with every m/s² of excess, whatever the body.
     pub landing_max_excess_m_s2: f64,
-    /// Extra `Landing` flaws a hoverslam design draws at the ceiling,
-    /// scaled down linearly with its excess (so a design just past
-    /// hovering draws almost none).
-    pub hoverslam_complexity_max: f64,
+    /// What each piece of EDL hardware — landing burn, heat shield,
+    /// canopy, legs — adds to the complexity a design's flaw count is
+    /// drawn from (25_2_EDL_CORE.md §5.1): its own opportunity for
+    /// flaws, on top of the ascent's rather than instead.
+    pub edl_complexity_per_item: u32,
     /// Fraction of the shed kinetic energy per m² of face that reaches
     /// the vehicle at `heat_speed_ref_m_s`; it grows linearly with
     /// speed, so the heat load goes as β v³ (25_2_EDL_CORE.md §2.2).
@@ -116,7 +117,7 @@ impl Default for EdlConfig {
     fn default() -> Self {
         EdlConfig {
             landing_max_excess_m_s2: 20.0,
-            hoverslam_complexity_max: 3.0,
+            edl_complexity_per_item: 1,
             heat_fraction_ref: 0.01,
             heat_speed_ref_m_s: 7_800.0,
             ablation_j_per_kg: 2.5e6,

@@ -296,8 +296,23 @@ fn modification_changes(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stag
         for si in 0..stages {
             match (og.and_then(|g| g.get(si)), ng.and_then(|g| g.get(si))) {
                 (Some(a), Some(b)) => {
+                    // EDL hardware and the material are each their own
+                    // change: fitting a landing burn, a shield, a canopy
+                    // or legs, or switching the structure's material, is
+                    // as much a change as a new engine (25_2_EDL_CORE.md
+                    // §5.1).
+                    let edl_changes = [
+                        a.landing != b.landing,
+                        a.heat_shield.as_ref().map(|h| h.rating) != b.heat_shield.as_ref().map(|h| h.rating),
+                        a.recovery.as_ref().map(|r| r.kind) != b.recovery.as_ref().map(|r| r.kind),
+                        a.legs.is_some() != b.legs.is_some(),
+                        a.material != b.material,
+                    ].iter().filter(|c| **c).count();
+                    changes.extend(std::iter::repeat_n(1.0, edl_changes));
                     if a.engine.id != b.engine.id || a.engine_count != b.engine_count {
                         changes.push(1.0);
+                    } else if edl_changes > 0 {
+                        // Counted above; the refit's mass moves with it.
                     } else if (a.propellant_mass_kg - b.propellant_mass_kg).abs() > 1e-9
                         || (a.structural_mass_kg - b.structural_mass_kg).abs() > 1e-9
                         || a.fairing.is_some() != b.fairing.is_some()

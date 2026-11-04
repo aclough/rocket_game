@@ -36,6 +36,15 @@ pub fn shielded_top_stage(design: &RocketDesign) -> bool {
     design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.heat_shield.is_some()))
 }
 
+/// How many pieces of EDL hardware the landing stage carries — landing
+/// burn, heat shield, canopy, legs — each its own opportunity for flaws
+/// (25_2_EDL_CORE.md §5.1).
+pub fn edl_item_count(design: &RocketDesign) -> u32 {
+    design.stage_groups.last().and_then(|g| g.first()).map_or(0, |s| {
+        s.landing.is_some() as u32 + s.heat_shield.is_some() as u32 + s.recovery.is_some() as u32 + s.legs.is_some() as u32
+    })
+}
+
 /// The entry speed an aerobraked leg `from → to` would start at for a
 /// design whose top group carries a heat shield (25_2_EDL_CORE.md
 /// §2.3). Whatever is active makes the targeting burn; the stages
@@ -215,7 +224,7 @@ pub enum LandingVerdict {
     Hover,
     /// The engines cannot hold the stage's weight: a timed burn, which
     /// draws extra `Landing` flaws and makes every one bite harder.
-    Hoverslam { excess_m_s2: f64, extra_flaws: u32, activation_scale: f64 },
+    Hoverslam { excess_m_s2: f64 },
     /// Too much thrust at minimum throttle to time a burn at all.
     TooMuchThrust { excess_m_s2: f64 },
 }
@@ -241,10 +250,12 @@ impl LandingVerdict {
     }
 
     /// How much harder this landing's flaws bite.
-    pub fn activation_scale(&self) -> f64 {
+    /// The landing burn's excess over local gravity when it is a
+    /// hoverslam — what arms the hoverslam flaws (25_2_EDL_CORE.md §5.1).
+    pub fn hoverslam_excess_m_s2(&self) -> Option<f64> {
         match self {
-            LandingVerdict::Hoverslam { activation_scale, .. } => *activation_scale,
-            _ => 1.0,
+            LandingVerdict::Hoverslam { excess_m_s2 } => Some(*excess_m_s2),
+            _ => None,
         }
     }
 
@@ -260,8 +271,8 @@ impl LandingVerdict {
             LandingVerdict::TooFast { speed_m_s, limit_m_s, risk } =>
                 format!("too fast: {speed_m_s:.0} m/s against {limit_m_s:.0} (risk {:.0}%)", risk * 100.0),
             LandingVerdict::Hover => "hover".to_string(),
-            LandingVerdict::Hoverslam { extra_flaws, activation_scale, .. } =>
-                format!("hoverslam (+{extra_flaws} flaws, ×{activation_scale:.1})"),
+            LandingVerdict::Hoverslam { excess_m_s2 } =>
+                format!("hoverslam, {excess_m_s2:.0} m/s² over: arms flaws up to {excess_m_s2:.0}"),
             LandingVerdict::TooMuchThrust { excess_m_s2 } =>
                 format!("cannot land: too much thrust ({excess_m_s2:.0} m/s² over gravity at minimum throttle)"),
         }
@@ -298,12 +309,7 @@ pub fn verdict_for_excess_on_legs(excess_m_s2: Option<f64>, legs: bool, cfg: &Ed
     if excess > max {
         return LandingVerdict::TooMuchThrust { excess_m_s2: excess };
     }
-    let fraction = excess / max;
-    LandingVerdict::Hoverslam {
-        excess_m_s2: excess,
-        extra_flaws: (cfg.hoverslam_complexity_max * fraction).round() as u32,
-        activation_scale: 1.0 + fraction,
-    }
+    LandingVerdict::Hoverslam { excess_m_s2: excess }
 }
 
 /// The landing verdict of `design`'s top stage coming down on `to` with
@@ -361,18 +367,6 @@ pub fn landing_verdict_at_mass(
     Some(if risk > 0.0 { LandingVerdict::TooFast { speed_m_s: speed, limit_m_s: limit, risk } } else { ok })
 }
 
-/// The verdict a design carries into its flaw draw: its landing stage
-/// on the body it was designed for, empty. `None` for a design without
-/// a landing burn.
-pub fn design_landing_verdict(design: &RocketDesign, cfg: &EdlConfig) -> Option<LandingVerdict> {
-    let group = design.stage_groups.last()?;
-    let stage = group.first()?;
-    let burn = stage.landing.as_ref()?;
-    let dry: f64 = group.iter().map(|s| s.dry_mass_kg()).sum();
-    let gravity = DELTA_V_MAP.surface_properties(burn.on.name()).map_or(0.0, |p| p.gravity_m_s2);
-    Some(verdict_for_excess_on_legs(touchdown_excess_m_s2(stage, dry, gravity), stage.legs.is_some(), cfg))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,10 +402,7 @@ mod tests {
         let excess = touchdown_excess_m_s2(&gg, 4_500.0, moon).unwrap();
         assert!((excess - (6.0 - moon)).abs() < 1e-9);
         match verdict_for_excess(Some(excess), &cfg) {
-            LandingVerdict::Hoverslam { extra_flaws, activation_scale, .. } => {
-                assert_eq!(extra_flaws, 1, "4.4 of 20 m/s² is a fifth of the three extra flaws");
-                assert!((activation_scale - (1.0 + excess / 20.0)).abs() < 1e-9);
-            }
+            LandingVerdict::Hoverslam { excess_m_s2 } => assert!((excess_m_s2 - excess).abs() < 1e-9),
             other => panic!("{other:?}"),
         }
         // Four gas-generator engines lit: 22 m/s² over gravity — nothing lands.

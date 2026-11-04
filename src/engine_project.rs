@@ -721,7 +721,7 @@ impl Designable for EngineDesign {
     /// Effective complexity folds the propellants' problem factors into
     /// the cycle's; the project's stored complexity is the plain
     /// combined figure used for work and NRE.
-    fn flaw_complexity(&self, spec: &EngineSpec, _project_complexity: u32) -> u32 {
+    fn flaw_complexity(&self, spec: &EngineSpec, _project_complexity: u32, _balance_cfg: &BalanceConfig) -> u32 {
         balance::effective_complexity(self.cycle, &spec.preset.propellants())
     }
 
@@ -1498,7 +1498,7 @@ mod tests {
                 discovery_roll: 0.5,
                 discovered: true,
                 trigger: crate::flaw::FlawTrigger::PerFlight,
-                phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+                phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
             });
         }
 

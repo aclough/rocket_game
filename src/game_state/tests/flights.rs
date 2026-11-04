@@ -434,7 +434,7 @@ fn test_mid_flight_stage_loss_destroys_vehicle() {
         discovery_roll: 1.0,
         discovered: false,
         trigger: FlawTrigger::PerDay,
-        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+        phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
     }];
     gs.player_company.reactor_projects.push(rproj);
 

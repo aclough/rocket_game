@@ -51,6 +51,8 @@ pub struct FlawRef {
     pub daily_rate: f64,
     pub consequence: FlawConsequence,
     pub description: String,
+    /// When it can roll (25_2_EDL_CORE.md §5.1).
+    pub arms: crate::flaw::Arms,
 }
 
 impl FlawRef {
@@ -67,6 +69,34 @@ impl FlawRef {
             daily_rate: flaw.daily_rate(),
             consequence: flaw.consequence.clone(),
             description: flaw.description.clone(),
+            arms: flaw.arms,
+        }
+    }
+}
+
+/// The landing burn actually being flown, for the flaws that arm on a
+/// hoverslam (25_2_EDL_CORE.md §5.1): its excess acceleration over local
+/// gravity and the ceiling it is judged against.
+#[derive(Debug, Clone, Copy)]
+pub struct LandingRoll {
+    pub excess_m_s2: f64,
+    pub ceiling_m_s2: f64,
+}
+
+/// A flaw's chance at this event, or `None` when it is not armed: an
+/// always-on flaw at its own chance; a hoverslam flaw only on a landing
+/// whose excess is over its threshold, then scaled up with the excess
+/// past it towards the ceiling.
+fn armed_chance(arms: crate::flaw::Arms, chance: f64, landing: Option<LandingRoll>) -> Option<f64> {
+    match arms {
+        crate::flaw::Arms::Always => Some(chance),
+        crate::flaw::Arms::HoverslamOver { excess_m_s2: threshold } => {
+            let l = landing?;
+            if l.excess_m_s2 <= threshold {
+                return None;
+            }
+            let span = (l.ceiling_m_s2 - threshold).max(1e-9);
+            Some((chance * (1.0 + (l.excess_m_s2 - threshold) / span)).min(1.0))
         }
     }
 }
@@ -307,21 +337,21 @@ pub fn roll_event_flaws(
     rockets: &[FlawRef],
     on_pad: bool,
 ) -> FlawRoll {
-    roll_event_flaws_scaled(rng, design, event, engines, rockets, on_pad, 1.0)
+    roll_event_flaws_in(rng, design, event, engines, rockets, on_pad, None)
 }
 
-/// `roll_event_flaws` with every activation chance at this event
-/// multiplied by `activation_scale` (capped at certainty): a hoverslam
-/// makes its landing's flaws bite harder (25_2_EDL_CORE.md §2.3).
-#[allow(clippy::too_many_arguments)] // the plain roll plus one scale
-pub fn roll_event_flaws_scaled(
+/// `roll_event_flaws` on a landing: `landing` is the burn being flown,
+/// which arms the hoverslam flaws and scales them (25_2_EDL_CORE.md
+/// §5.1); `None` leaves them unarmed.
+#[allow(clippy::too_many_arguments)] // the plain roll plus the landing
+pub fn roll_event_flaws_in(
     rng: &mut StdRng,
     design: &mut RocketDesign,
     event: FlightEvent,
     engines: &[FlawRef],
     rockets: &[FlawRef],
     on_pad: bool,
-    activation_scale: f64,
+    landing: Option<LandingRoll>,
 ) -> FlawRoll {
     let mut roll = FlawRoll::default();
     let phase = event.phase();
@@ -347,7 +377,8 @@ pub fn roll_event_flaws_scaled(
             if matches!(flaw.consequence, FlawConsequence::PadAbort { .. }) && !pad_aborts_roll {
                 continue;
             }
-            let effective_p = 1.0 - (1.0 - (flaw.activation_chance * activation_scale).min(1.0)).powi(engine_count as i32);
+            let Some(chance) = armed_chance(flaw.arms, flaw.activation_chance, landing) else { continue };
+            let effective_p = 1.0 - (1.0 - chance).powi(engine_count as i32);
             if rng.gen::<f64>() < effective_p {
                 roll.activations.push(FlawActivation {
                     flaw_description: flaw.description.clone(),
@@ -369,7 +400,8 @@ pub fn roll_event_flaws_scaled(
         if matches!(flaw.consequence, FlawConsequence::PadAbort { .. }) && !pad_aborts_roll {
             continue;
         }
-        if rng.gen::<f64>() >= (flaw.activation_chance * activation_scale).min(1.0) {
+        let Some(chance) = armed_chance(flaw.arms, flaw.activation_chance, landing) else { continue };
+        if rng.gen::<f64>() >= chance {
             continue;
         }
         let si = if stage_count > 1 { rng.gen_range(0..stage_count) } else { 0 };
@@ -1053,7 +1085,7 @@ mod tests {
             activation_chance: 1.0, // guaranteed activation
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let ep1 = make_engine_project(1, vec![flaw]);
         let ep2 = make_engine_project(2, vec![]);
@@ -1125,7 +1157,7 @@ mod tests {
             activation_chance: 1.0,
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let rp = make_rocket_project(design.clone(), vec![]);
         let mut rng = StdRng::seed_from_u64(42);
@@ -1158,7 +1190,7 @@ mod tests {
             activation_chance: 1.0,
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let ep1 = make_engine_project(1, vec![flaw]);
         let ep2 = make_engine_project(2, vec![]);
@@ -1187,7 +1219,7 @@ mod tests {
             activation_chance: 1.0,
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let rp = make_rocket_project(design.clone(), vec![flaw]);
         let mut rng = StdRng::seed_from_u64(42);
@@ -1219,7 +1251,7 @@ mod tests {
             activation_chance: 1.0,
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerDay,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let rp = make_rocket_project(design.clone(), vec![flaw]);
         for seed in 0..20 {
@@ -1303,7 +1335,7 @@ mod tests {
             activation_chance: 0.0,
             discovery_roll: 0.5,
             discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let ep1 = make_engine_project(1, vec![flaw]);
         let ep2 = make_engine_project(2, vec![]);
@@ -1334,25 +1366,41 @@ mod tests {
         assert!(!FlightEvent::PayloadDeploy.is_landing());
     }
 
-    /// A hoverslam's scale multiplies the chance of every flaw at the
-    /// event: nothing fires at zero, a coin-flip flaw is certain at two.
+    /// A hoverslam flaw arms only on a landing burn whose excess is past
+    /// its threshold — never on a hover, never off a landing — and then
+    /// bites harder the further past it; a hover word rolls at its own
+    /// chance whatever the burn (25_2_EDL_CORE.md §5.1).
     #[test]
-    fn a_scaled_roll_bites_harder() {
+    fn hoverslam_flaws_arm_by_excess() {
+        use crate::flaw::Arms;
         let design = make_design();
         let top = design.stage_groups.len() - 1;
-        let flaw = rocket_flaw(1, crate::flaw::FlawPhase::Landing, top);
-        let mut rockets = rocket_flaw_table(RocketProjectId(1), &[flaw]);
-        rockets[0].activation_chance = 0.5;
-        for (scale, expect) in [(0.0, 0usize), (2.0, 1usize)] {
-            let mut fired = 0;
-            for seed in 0..20u64 {
+        let mut slam = rocket_flaw(1, crate::flaw::FlawPhase::Landing, top);
+        slam.arms = Arms::HoverslamOver { excess_m_s2: 5.0 };
+        slam.activation_chance = 0.5;
+        let mut hover = rocket_flaw(2, crate::flaw::FlawPhase::Landing, top);
+        hover.activation_chance = 0.5;
+        let rockets = rocket_flaw_table(RocketProjectId(1), &[slam, hover]);
+        let fired = |landing: Option<LandingRoll>| -> (usize, usize) {
+            let (mut s, mut h) = (0, 0);
+            for seed in 0..200u64 {
                 let mut rng = StdRng::seed_from_u64(seed);
                 let mut d = design.clone();
-                let roll = roll_event_flaws_scaled(&mut rng, &mut d, FlightEvent::Landing, &[], &rockets, false, scale);
-                fired += roll.activations.len().min(1);
+                let roll = roll_event_flaws_in(&mut rng, &mut d, FlightEvent::Landing, &[], &rockets, false, landing);
+                s += roll.activations.iter().filter(|a| a.flaw_description == "rocket flaw 1").count();
+                h += roll.activations.iter().filter(|a| a.flaw_description == "rocket flaw 2").count();
             }
-            assert_eq!(fired, expect * 20, "scale {scale}");
-        }
+            (s, h)
+        };
+        let at = |excess| Some(LandingRoll { excess_m_s2: excess, ceiling_m_s2: 20.0 });
+        assert_eq!(fired(None).0, 0, "no landing, no hoverslam flaw");
+        assert_eq!(fired(at(-1.0)).0, 0, "a hover never arms it");
+        assert_eq!(fired(at(3.0)).0, 0, "under its threshold");
+        let (gentle, hover_gentle) = fired(at(6.0));
+        let (hard, hover_hard) = fired(at(20.0));
+        assert!(gentle > 60 && gentle < 140, "{gentle}: about its own chance just past the threshold");
+        assert_eq!(hard, 200, "certain at the ceiling");
+        assert!((60..140).contains(&hover_gentle) && (60..140).contains(&hover_hard), "the hover word is unmoved: {hover_gentle} {hover_hard}");
     }
 
     #[test]
@@ -1383,7 +1431,7 @@ mod tests {
             consequence: FlawConsequence::PerformanceDegradation(0.01),
             activation_chance: 1.0, discovery_roll: 0.5, discovered: false,
             trigger: FlawTrigger::PerFlight,
-            phase, stage_group: Some(group), exposure: crate::flaw::FlawExposure::Bench,
+            phase, stage_group: Some(group), exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         }
     }
 

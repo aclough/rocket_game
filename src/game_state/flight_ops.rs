@@ -1013,7 +1013,10 @@ fn come_down(
     let verdict = crate::edl::landing_verdict_at_mass(
         &flight.design, touchdown_mass, here, &balance.edl, &balance.bodies,
     );
-    let scale = verdict.as_ref().map_or(1.0, |v| v.activation_scale());
+    // The burn being flown arms the hoverslam flaws (§5.1).
+    let landing_roll = verdict.as_ref().and_then(|v| v.hoverslam_excess_m_s2()).map(|excess_m_s2| launch::LandingRoll {
+        excess_m_s2, ceiling_m_s2: balance.edl.landing_max_excess_m_s2,
+    });
     // The legs flown so far: the entry speed is read off the trailing
     // aerobraked run that ends on this surface.
     let flown: Vec<crate::flight::FlightLeg> = flight.route[..(flight.current_leg + 1).min(flight.route.len())].to_vec();
@@ -1054,8 +1057,8 @@ fn come_down(
                 break;
             }
         }
-        let roll = roll_arrival_event_scaled(
-            flight, event, rng, events, discoveries, if event.is_landing() { scale } else { 1.0 },
+        let roll = roll_arrival_event_in(
+            flight, event, rng, events, discoveries, if event.is_landing() { landing_roll } else { None },
         );
         if let Some(words) = roll.lost {
             outcome = LandingOutcome::Crashed { reason: words };
@@ -1117,23 +1120,23 @@ fn roll_arrival_event(
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
 ) -> FlawRoll {
-    roll_arrival_event_scaled(flight, event, rng, events, discoveries, 1.0)
+    roll_arrival_event_in(flight, event, rng, events, discoveries, None)
 }
 
-/// `roll_arrival_event` with the event's activations scaled (a
-/// hoverslam's landing).
-fn roll_arrival_event_scaled(
+/// `roll_arrival_event` on a landing burn: `landing` arms the hoverslam
+/// flaws (25_2_EDL_CORE.md §5.1).
+fn roll_arrival_event_in(
     flight: &mut Flight,
     event: launch::FlightEvent,
     rng: &mut rand::rngs::StdRng,
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
-    activation_scale: f64,
+    landing: Option<launch::LandingRoll>,
 ) -> FlawRoll {
     flight.events_reached.push(event);
     let rockets = launch::rocket_flaw_table(flight.rocket_project_id, &flight.rocket_flaws);
     let engines = launch::engine_flaw_table_from(&flight.stage_engine_flaws);
-    let roll = launch::roll_event_flaws_scaled(rng, &mut flight.design, event, &engines, &rockets, false, activation_scale);
+    let roll = launch::roll_event_flaws_in(rng, &mut flight.design, event, &engines, &rockets, false, landing);
     flight.rocket.extra_draw_w += roll.extra_draw_w;
     flight.flaws_activated.extend(roll.activations.iter().cloned());
     push_activation_events(events, &flight.rocket_name, &roll);

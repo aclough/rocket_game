@@ -284,7 +284,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
         discovered: false,
         trigger: FlawTrigger::PerFlight,
         phase: crate::flaw::FlawPhase::Separation,
-        stage_group: Some(0), exposure: crate::flaw::FlawExposure::Bench,
+        stage_group: Some(0), exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
     };
 
     let mut project = RocketProject::new(

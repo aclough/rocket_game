@@ -246,14 +246,7 @@ pub trait Designable: Clone + fmt::Debug {
     /// The complexity the flaw count is drawn from when the design
     /// completes. Engines fold in the propellants' problem factors;
     /// rockets and reactors use the project's stored complexity.
-    fn flaw_complexity(&self, spec: &Self::Spec, project_complexity: u32) -> u32;
-
-    /// Extra flaws drawn on top of the count, each worded from the
-    /// entries that require a feature (`flaw::generate_flaws`): a
-    /// hoverslam lander's timing flaws. Nothing for most designs.
-    fn flaw_targeted(&self, _balance_cfg: &BalanceConfig) -> Vec<(flaw::Feature, u32)> {
-        Vec::new()
-    }
+    fn flaw_complexity(&self, spec: &Self::Spec, project_complexity: u32, balance_cfg: &BalanceConfig) -> u32;
 
     /// Per-testing-cycle chance of finding an improvement, before the
     /// decay for improvements already found. `None` = this kind has no
@@ -509,30 +502,15 @@ impl<D: Designable> DesignProject<D> {
             DesignStatus::InDesign { work_completed, work_required } => {
                 *work_completed += work;
                 if *work_completed >= *work_required {
-                    let complexity = self.design.flaw_complexity(&self.spec, self.complexity);
-                    let features = self.design.flaw_features();
-                    let targeted = self.design.flaw_targeted(balance_cfg);
+                    // A rework after a modification keeps what it has: the
+                    // modification rolled its own flaws, per change.
                     if !self.flaws_drawn {
-                        self.flaws = flaw::generate_flaws_targeted(
+                        let complexity = self.design.flaw_complexity(&self.spec, self.complexity, balance_cfg);
+                        self.flaws = flaw::generate_flaws(
                             self.design.flaw_domain(), complexity, self.design.flaw_stage_groups(),
-                            &features, &targeted, rng, next_flaw_id, &balance_cfg.flaws,
+                            &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
                         );
                         self.flaws_drawn = true;
-                    } else {
-                        // A rework: the modification rolled its own flaws
-                        // per change; what is drawn here is only the
-                        // targeted hardware's — a hoverslam's extra landing
-                        // flaws — beyond what the design already carries.
-                        for (feature, wanted) in targeted {
-                            let have = self.flaws.iter().filter(|f| flaw::flaw_requires(f, feature)).count() as u32;
-                            for _ in have..wanted {
-                                let id = next_flaw_id.mint();
-                                self.flaws.push(flaw::generate_targeted_flaw(
-                                    self.design.flaw_domain(), id, self.design.flaw_stage_groups(), &features, feature,
-                                    rng, &balance_cfg.flaws,
-                                ));
-                            }
-                        }
                     }
                     self.status = DesignStatus::Testing { work_completed: 0.0 };
                     events.push(WorkEvent::DesignComplete);

@@ -97,7 +97,7 @@ fn certain_flaw(id: u64, phase: crate::flaw::FlawPhase, group: usize, consequenc
         id: crate::flaw::FlawId(id), description: format!("certain flaw {id}"), consequence,
         activation_chance: 1.0, discovery_roll: 0.0, discovered: false,
         trigger: crate::flaw::FlawTrigger::PerFlight, phase, stage_group: Some(group),
-        exposure: crate::flaw::FlawExposure::Analysis,
+        exposure: crate::flaw::FlawExposure::Analysis, arms: Default::default(),
     }
 }
 

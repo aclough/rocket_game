@@ -487,7 +487,134 @@ vehicle will see.
 
 ---
 
-## 5. Record
+## 5. Adjustments after testing (steps 5a, 5b)
+
+Playtesting steps 1–5 turned up two things to change before the
+campaigns: how hoverslam flaws come about, and how a stage's landing
+hardware is edited.
+
+### 5.1 Hover and hoverslam flaws (step 5a)
+
+Today a landing-burn design draws hoverslam flaws only if, at design
+completion, its burn reads as a hoverslam on the body it was designed
+for, at its empty mass; the count is `hoverslam_complexity_max ×
+excess / ceiling` on top of the normal draw; and at the Landing event
+*every* landing flaw activates `1 + excess / ceiling` times harder. So
+the designer's "+2 flaws" is a prediction about a draw that happens
+once, and a lander that only hoverslams on a heavier body than it was
+designed for carries no hoverslam words at all.
+
+Proposed instead:
+
+- **Every landing-burn design draws both kinds.** `Feature::Hoverslam`
+  goes; hoverslam entries require `LandingBurn` alone, so a lander's
+  draw has hover words ("landing leg damper bottoms out") and hoverslam
+  words ("landing burn timed off a stale altitude") mixed by the
+  pool, as a launcher's draw mixes ignition and separation words. The
+  targeted extra draw (`flaw_targeted`, `hoverslam_complexity_max`)
+  goes with it.
+- **Room for them.** The plan's `edl_complexity_bonus` (§2.2, never
+  built) comes in: a design with a landing burn, a shield, legs or a
+  canopy draws from a complexity raised by `edl_complexity_bonus` (+2),
+  so the EDL words add to the ascent's rather than dilute it. Config
+  under `EdlConfig`.
+- **Armed by the landing actually flown.** A pool entry carries an
+  arming condition, `FlawEntry.arms: Arms { Always, HoverslamOver
+  { excess_m_s2 } }`, stored on the flaw (`Flaw.arms`, serde default
+  `Always`). At the Descent/Landing events the roll gets the landing's
+  excess (`touchdown_excess_m_s2` on the mass that comes down, the
+  figure the verdict already computes): a `HoverslamOver { t }` flaw
+  rolls only when the excess is over `t` — a hover never rolls one —
+  and when it rolls, its activation is scaled by `1 + (excess − t) /
+  (ceiling − t)`, so the same flaw bites harder the further past its
+  threshold the burn is. `Always` flaws (the hover words) roll at their
+  own chance, unscaled. The six hoverslam entries get thresholds: the
+  timing ones arm at 0 (any hoverslam), the flip and the slow-start
+  ones at 5 and 10 m/s² — a gentle hoverslam does not meet them.
+- **What the designer says.** The verdict reads "hover" or "hoverslam,
+  7 m/s² over: arms flaws up to 7" — a statement about the burn, not
+  a flaw count — and the project's flaw list shows "arms over 5 m/s²"
+  on a hoverslam flaw.
+- **Reviews and stands.** A hoverslam flaw's exposure stays Analysis;
+  the flight review covers it when the Landing phase was reached,
+  whether or not it armed (the review is about the phase flown).
+
+Questions:
+
+1. Thresholds as per-entry pool data (0 / 5 / 10 m/s² to start) — fine,
+   or would you rather a single config threshold for all hoverslam
+   words?
+   USER:  Those sounds good.
+   CLAUDE: Per-entry data it is: 0 / 5 / 10 m/s² on the six hoverslam
+   entries, in the pool beside their words.
+
+2. The hover words roll unscaled under a hoverslam, only the armed
+   hoverslam words scale — right? (Today everything at Landing scales.)
+   USER:  Yes
+   CLAUDE: Noted.
+
+3. `edl_complexity_bonus` +2 for any EDL hardware, or per item (+1 burn,
+   +1 shield, +1 canopy, legs 0)?
+   USER:  Just give each its own opportunity to have flaws.
+   CLAUDE: Per item then: `EdlConfig::edl_complexity_per_item` (1) for
+   each of landing burn, heat shield, canopy and legs the design
+   carries, added to the complexity the flaw count is drawn from.
+
+### 5.2 The landing editor (step 5b)
+
+`[T]`, `[G]`, `[H]`, `[K]`, `[R]` on the main designer are five keys
+for one subject, with their results read off the EDL line and the
+feasibility rows. Replace them with one sub-mode, like the power
+editor: `[E] EDL` opens an editor for the selected stage with one row
+per feature —
+
+```
+ Material        aluminium      (steel, composite)        structure 1 240 kg
+ Heat shield     LEO return     8 000 m/s, 27 kg/m²       210 kg
+ Canopy          parachutes     410 m² for 2 100 kg        63 kg
+ Landing burn    1 engine       hover on Lunar Surface      —
+ Legs            fitted                                     45 kg
+ ─────────────────────────────────────────────────────────────
+ On Lunar Surface: hover · entry n/a
+ On Earth Surface: splashdown at 6 m/s · entry ok (82 % of rating)
+```
+
+`↑ ↓` pick the row, `← →` / `Enter` cycle it (legs toggle), `Esc`
+back; every change refits (`refresh_derived`) and the footer re-reads
+the verdicts for the mission destination and, when different, for
+Earth. The main designer's EDL line stays as the summary; the five
+keys and their help entries go. The `[T]` material key moves in here
+too, as you asked.
+
+Questions:
+
+4. `[E]` for the key and "EDL" for the name, or "Landing"? The power
+   editor is `[W] Power`; this would read `[E] EDL` beside it.
+   USER:  "Landing" is probably more recognizable to more people.
+   CLAUDE: `[E] Landing` then — `E` because `L` is the launch site
+   and `N` reads as nothing; the label is what people see.
+
+5. The footer verdicts: the mission destination plus Earth always, or
+   every surface the active markets serve (what the feasibility table
+   lists)?
+   USER:  Add "Earth Surface" if there's some sort of reentry equipment and add
+   the hover if there's a destionation.  If there are landing legs but no
+   destination that needs them add a prompt to add a destination that lets the
+   user select from only surfaces.
+   CLAUDE: The footer shows Earth Surface when the stage carries a
+   shield or a canopy, and the mission destination's verdict when
+   that is a surface. With a landing burn or legs and no surface
+   destination it reads "set a landing site — [M]", and `[M]` inside
+   the editor opens the destination picker filtered to surfaces.
+
+Steps: **5a** the flaw arming (data, roll, designer wording, record);
+**5b** the editor (sub-mode, draw, keys, smoke, record). Each its own
+commit; 5a is gated on the oracle (no bot lands) and 5b on the render
+smoke.
+
+---
+
+## 6. Record
 
 **Step 1 — timeline.** `FlawPhase::{Entry, Descent, Landing}` and
 `FlightEvent::{Entry, Descent, Landing}` (top group, like payload
@@ -673,3 +800,34 @@ plus 150; unshielded there is no route home; a return contract via LEO
 with a five-day dwell is launched from the manifest, reads Holding,
 splashes down and is paid then; two dwells are two missions; 100 seeds
 byte-identical; the capability probe unchanged.
+
+**Step 5a — hover and hoverslam flaws.** `flaw::Arms { Always,
+HoverslamOver { excess_m_s2 } }` on every pool entry (`e` is always
+on; `ea(…, excess)` arms on a hoverslam) and on every flaw
+(`Flaw.arms`, serde default `Always`; the flaw list reads "S3 landing,
+arms over 5 m/s²"). The six hoverslam entries require `LandingBurn`
+alone and arm at 0, 0, 0, 5, 10 and 10 m/s², so every lander's draw
+mixes hover and hoverslam words; `Feature::Hoverslam`, the targeted
+extra draw (`flaw_targeted`, `generate_flaws_targeted`,
+`generate_targeted_flaw`, `pick_requiring`, `flaw_requires`,
+`design_landing_verdict`) and `hoverslam_complexity_max` are gone.
+Room for the words: `Designable::flaw_complexity` takes the balance
+config and a rocket's is the project's complexity plus
+`EdlConfig::edl_complexity_per_item` (1) for each of landing burn,
+shield, canopy and legs on the landing stage (`edl::edl_item_count`);
+fitting or changing any of them, or the material, is a full change to
+a modification (`modification_changes`), so a lander reworked from a
+launcher rolls for its new hardware too. The roll:
+`launch::LandingRoll { excess_m_s2, ceiling_m_s2 }` goes to
+`roll_event_flaws_in` for the Descent and Landing events (`come_down`
+builds it from `LandingVerdict::hoverslam_excess_m_s2`); `armed_chance`
+skips a `HoverslamOver` flaw off a hoverslam or under its threshold and
+scales its chance by `1 + (excess − threshold) / (ceiling −
+threshold)` past it, to certainty at the ceiling; `Always` flaws roll
+at their own chance, unscaled. `LandingVerdict::Hoverslam { excess_m_s2
+}` reads "hoverslam, 7 m/s² over: arms flaws up to 7". Checks: a
+lander's draw holds both kinds and a launcher's holds neither; a 5 m/s²
+flaw never fires on a hover or at 3, fires at about its own chance at 6
+and always at the ceiling, while the hover word beside it is unmoved;
+EDL hardware raises the draw's complexity by one each and counts as a
+change; 100 seeds byte-identical.

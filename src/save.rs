@@ -877,7 +877,7 @@ mod tests {
                     discovery_roll: 0.5,
                     discovered,
                     trigger: FlawTrigger::PerFlight,
-                    phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+                    phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
                 });
             }
             for (i, actualized) in [(0u64, true), (1, false)] {
@@ -1352,7 +1352,7 @@ mod tests {
             id: FlawId(5), description: "Turbopump seal leak".into(),
             consequence: FlawConsequence::EngineLoss, activation_chance: 0.3,
             discovery_roll: 0.6, discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         }];
         let stage = |id: u64| crate::stage::Stage {
             id: crate::stage::StageId(id), name: format!("S{id}"),
@@ -1398,7 +1398,7 @@ mod tests {
             id: FlawId(id), description: text.into(),
             consequence: FlawConsequence::StageLoss, activation_chance: 0.3,
             discovery_roll: 0.6, discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let stage = |id: u64| crate::stage::Stage {
             id: crate::stage::StageId(id), name: format!("S{id}"),

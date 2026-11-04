@@ -101,6 +101,31 @@ impl FlawExposure {
     }
 }
 
+/// When a flaw's roll is on the table at all (25_2_EDL_CORE.md §5.1):
+/// always, or only on a hoverslam whose excess acceleration is over a
+/// threshold — and then the harder the further past it. A lander draws
+/// hover words and hoverslam words alike; which ones can bite is
+/// decided by the landing actually flown.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum Arms {
+    #[default]
+    Always,
+    /// Rolls only when the landing burn's excess over local gravity, in
+    /// m/s², is over this; its chance then scales with the excess past
+    /// it, up to the hoverslam ceiling.
+    HoverslamOver { excess_m_s2: f64 },
+}
+
+impl Arms {
+    /// For flaw lists: "arms over 5 m/s²", nothing for an always-on flaw.
+    pub fn label(&self) -> Option<String> {
+        match self {
+            Arms::Always => None,
+            Arms::HoverslamOver { excess_m_s2 } => Some(format!("arms over {excess_m_s2:.0} m/s²")),
+        }
+    }
+}
+
 /// What happens when a flaw activates during flight.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FlawConsequence {
@@ -199,6 +224,10 @@ pub struct Flaw {
     /// `assign_legacy_exposure`.
     #[serde(default)]
     pub exposure: FlawExposure,
+    /// When it can roll at all: always, or on a hoverslam over a
+    /// threshold (25_2_EDL_CORE.md §5.1).
+    #[serde(default)]
+    pub arms: Arms,
 }
 
 impl Flaw {
@@ -232,9 +261,13 @@ impl Flaw {
     /// Where and when it bites, for lists: "S2 separation" for a rocket
     /// flaw, the phase word alone for an engine's.
     pub fn phase_label(&self) -> String {
-        match self.stage_group {
+        let at = match self.stage_group {
             Some(g) => format!("S{} {}", g + 1, self.phase.word()),
             None => self.phase.word().to_string(),
+        };
+        match self.arms.label() {
+            Some(arms) => format!("{at}, {arms}"),
+            None => at,
         }
     }
 
@@ -277,10 +310,6 @@ fn entry_for_description(text: &str) -> Option<&'static FlawEntry> {
 
 /// Whether a flaw's words need `feature` — a hoverslam's timing flaws
 /// are the ones that require `Feature::Hoverslam`.
-pub fn flaw_requires(flaw: &Flaw, feature: Feature) -> bool {
-    entry_for_description(&flaw.description).is_some_and(|e| e.requires.contains(&feature))
-}
-
 /// The phase a pool entry with this exact text carries, if any pool has it.
 pub fn phase_for_description(text: &str) -> Option<FlawPhase> {
     entry_for_description(text).map(|e| e.phase)
@@ -337,87 +366,24 @@ pub fn generate_flaws(
     next_flaw_id: &mut crate::id::IdAllocator<FlawId>,
     cfg: &FlawsConfig,
 ) -> Vec<Flaw> {
-    generate_flaws_targeted(domain, effective_complexity, stage_groups, features, &[], rng, next_flaw_id, cfg)
-}
-
-/// `generate_flaws`, then `targeted`: a fixed number of per-flight
-/// flaws worded from the entries that require a feature — a hoverslam's
-/// extra landing flaws — on top of the count. Empty for every other
-/// design, and then this draws exactly what `generate_flaws` always did.
-#[allow(clippy::too_many_arguments)] // the plain draw plus the targets
-pub fn generate_flaws_targeted(
-    domain: FlawDomain,
-    effective_complexity: u32,
-    stage_groups: usize,
-    features: &[Feature],
-    targeted: &[(Feature, u32)],
-    rng: &mut StdRng,
-    next_flaw_id: &mut crate::id::IdAllocator<FlawId>,
-    cfg: &FlawsConfig,
-) -> Vec<Flaw> {
     let mean = effective_complexity as f64;
     let count_f = gaussian_sample(mean, cfg.count_stddev, rng);
     let count = count_f.round().max(0.0) as u32;
 
-    let mut flaws: Vec<Flaw> = (0..count).map(|_| {
+    (0..count).map(|_| {
         let id = next_flaw_id.mint();
         let trigger = match domain.endurance_fraction(cfg) {
             Some(fraction) if rng.gen::<f64>() < fraction => FlawTrigger::PerDay,
             _ => FlawTrigger::PerFlight,
         };
         generate_single_flaw(domain, id, trigger, stage_groups, features, rng, cfg)
-    }).collect();
-    for &(feature, n) in targeted {
-        for _ in 0..n {
-            let id = next_flaw_id.mint();
-            flaws.push(generate_targeted_flaw(domain, id, stage_groups, features, feature, rng, cfg));
-        }
-    }
-    flaws
+    }).collect()
 }
 
-/// One per-flight flaw worded from an entry that requires `feature`:
-/// the consequence is redrawn until the pool has such words for it (a
-/// hoverslam has no pad-abort words), then the entry is picked among
-/// those alone.
-pub fn generate_targeted_flaw(
-    domain: FlawDomain, id: FlawId, stage_groups: usize, features: &[Feature], feature: Feature,
-    rng: &mut StdRng, cfg: &FlawsConfig,
-) -> Flaw {
-    const TRIES: usize = 32;
-    let pool = FlawPool::for_flaw(domain, FlawTrigger::PerFlight);
-    let mut rolled = roll_flaw_core(domain, pool, rng, cfg);
-    for _ in 0..TRIES {
-        if pool.entries(&rolled.0).iter().any(|e| e.requires.contains(&feature) && e.fits(features)) {
-            break;
-        }
-        rolled = roll_flaw_core(domain, pool, rng, cfg);
-    }
-    let (consequence, activation_chance, discovery_roll) = rolled;
-    let wanted = draw_exposure(&cfg.exposure_mix(domain), rng);
-    let entry = pool.pick_requiring(&consequence, wanted, features, feature, rng);
-    let stage_group = (domain == FlawDomain::Rocket)
-        .then(|| stage_group_for(entry.phase, stage_groups, rng));
-    Flaw {
-        id,
-        description: entry.text.to_string(),
-        consequence,
-        activation_chance,
-        discovery_roll,
-        discovered: false,
-        trigger: FlawTrigger::PerFlight,
-        phase: entry.phase,
-        stage_group,
-        exposure: entry.exposure,
-    }
-}
-
-/// Build one flaw: shared probability core, domain-worded description.
-/// `PerDay` flaws read as gradual wear, `PerFlight` ones as events, so
-/// what the player is asked to revise sounds like the part it lives on.
-/// The description's pool entry sets the phase and exposure; only
-/// entries whose words fit the design's `features` are drawn; a rocket
-/// flaw also draws the stage group it lives on from `stage_groups`.
+/// The description's pool entry sets the phase, exposure and arming;
+/// only entries whose words fit the design's `features` are drawn; a
+/// rocket flaw also draws the stage group it lives on from
+/// `stage_groups`.
 pub fn generate_single_flaw(
     domain: FlawDomain, id: FlawId, trigger: FlawTrigger, stage_groups: usize, features: &[Feature],
     rng: &mut StdRng, cfg: &FlawsConfig,
@@ -446,6 +412,7 @@ pub fn generate_single_flaw(
         phase,
         stage_group,
         exposure: entry.exposure,
+        arms: entry.arms,
     }
 }
 
@@ -588,11 +555,6 @@ pub enum Feature {
     Legs,
     /// The top stage lands on its engines: a braking and landing burn.
     LandingBurn,
-    /// The landing engines cannot throttle to the stage's weight on the
-    /// body it was designed for: the landing burn is timed, not flown
-    /// (25_2_EDL_CORE.md §2.3). Drawn as extra `Landing` flaws on top
-    /// of the count.
-    Hoverslam,
 }
 
 /// What an engine of `cycle` burning `propellants` has for its flaws to
@@ -642,19 +604,7 @@ pub fn rocket_features(design: &crate::rocket::RocketDesign) -> Vec<Feature> {
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.heat_shield.is_some())) { f.push(Feature::HeatShield); }
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.legs.is_some())) { f.push(Feature::Legs); }
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.recovery.is_some())) { f.push(Feature::Parachute); }
-    if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.landing.is_some())) {
-        f.push(Feature::LandingBurn);
-        // Hoverslam is a question of the designed body's gravity, not of
-        // any limit, so the features need no config.
-        let dry: f64 = design.stage_groups.last().map_or(0.0, |g| g.iter().map(|s| s.dry_mass_kg()).sum());
-        let stage = &design.stage_groups.last().unwrap()[0];
-        let gravity = stage.landing.as_ref()
-            .and_then(|b| crate::location::DELTA_V_MAP.surface_properties(b.on.name()))
-            .map_or(0.0, |p| p.gravity_m_s2);
-        if crate::edl::touchdown_excess_m_s2(stage, dry, gravity).is_some_and(|x| x > 0.0) {
-            f.push(Feature::Hoverslam);
-        }
-    }
+    if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.landing.is_some())) { f.push(Feature::LandingBurn); }
     f
 }
 
@@ -668,6 +618,8 @@ pub struct FlawEntry {
     pub phase: FlawPhase,
     pub exposure: FlawExposure,
     pub requires: &'static [Feature],
+    /// When the flaw can roll (25_2_EDL_CORE.md §5.1).
+    pub arms: Arms,
 }
 
 impl FlawEntry {
@@ -678,7 +630,13 @@ impl FlawEntry {
 }
 
 const fn e(text: &'static str, phase: FlawPhase, exposure: FlawExposure, requires: &'static [Feature]) -> FlawEntry {
-    FlawEntry { text, phase, exposure, requires }
+    FlawEntry { text, phase, exposure, requires, arms: Arms::Always }
+}
+
+/// A hoverslam entry: `e`, armed only on a landing burn whose excess
+/// over local gravity is past `excess_m_s2`.
+const fn ea(text: &'static str, phase: FlawPhase, exposure: FlawExposure, requires: &'static [Feature], excess_m_s2: f64) -> FlawEntry {
+    FlawEntry { text, phase, exposure, requires, arms: Arms::HoverslamOver { excess_m_s2 } }
 }
 
 impl FlawPool {
@@ -707,27 +665,6 @@ impl FlawPool {
         let matching: Vec<&'static FlawEntry> = fitting.iter().copied().filter(|e| e.exposure == wanted).collect();
         if matching.is_empty() {
             fitting[rng.gen_range(0..fitting.len())]
-        } else {
-            matching[rng.gen_range(0..matching.len())]
-        }
-    }
-
-    /// `pick` among the entries that require `feature` (and fit), or
-    /// any fitting entry when the consequence has none.
-    fn pick_requiring(
-        &self, consequence: &FlawConsequence, wanted: FlawExposure, features: &[Feature], feature: Feature,
-        rng: &mut StdRng,
-    ) -> &'static FlawEntry {
-        let entries = self.entries(consequence);
-        let requiring: Vec<&'static FlawEntry> = entries.iter()
-            .filter(|e| e.requires.contains(&feature) && e.fits(features))
-            .collect();
-        if requiring.is_empty() {
-            return self.pick(consequence, wanted, features, rng);
-        }
-        let matching: Vec<&'static FlawEntry> = requiring.iter().copied().filter(|e| e.exposure == wanted).collect();
-        if matching.is_empty() {
-            requiring[rng.gen_range(0..requiring.len())]
         } else {
             matching[rng.gen_range(0..matching.len())]
         }
@@ -966,8 +903,8 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Throttle valve hysteresis makes the landing burn ragged", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::LandingBurn]),
         e("Landing radar misreads the slope, touchdown off target", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn]),
         e("Landing leg damper bottoms out on touchdown", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::Legs]),
-        e("Landing burn lights a beat late, touchdown harder than rated", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
-        e("Throttle-up overshoots, vehicle climbs before it settles", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
+        ea("Landing burn lights a beat late, touchdown harder than rated", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
+        ea("Throttle-up overshoots, vehicle climbs before it settles", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
     ],
     part_loss: &[
         e("Propellant feed starves the outboard engine", FlawPhase::Burn, FlawExposure::Integrated, &[Feature::MultiEngine]),
@@ -985,7 +922,7 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Entry plasma burns through a thruster housing", FlawPhase::Entry, FlawExposure::Analysis, &[Feature::HeatShield]),
         e("Propellant fails to settle before the braking burn, engine starts dry", FlawPhase::Descent, FlawExposure::Integrated, &[Feature::LandingBurn]),
         e("Landing engine ingests debris kicked up at touchdown", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn]),
-        e("Landing engine start hangs on the timed burn, cuts out at the flare", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
+        ea("Landing engine start hangs on the timed burn, cuts out at the flare", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 10.0),
     ],
     stage_loss: &[
         e("Interstage buckles under max-Q loading", FlawPhase::MaxQ, FlawExposure::Analysis, &[Feature::UpperStage]),
@@ -1010,9 +947,9 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Braking burn cuts off early on a bad altimeter reading", FlawPhase::Descent, FlawExposure::Analysis, &[Feature::LandingBurn]),
         e("Landing burn starts late, vehicle hits the ground still braking", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn]),
         e("Landing leg latch fails to lock, vehicle tips over", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::Legs]),
-        e("Landing burn timed off a stale altitude, vehicle impacts under power", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
-        e("Flip to the landing attitude runs long, burn starts too low", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
-        e("Engine start transient too slow for the timed burn, hits at speed", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn, Feature::Hoverslam]),
+        ea("Landing burn timed off a stale altitude, vehicle impacts under power", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
+        ea("Flip to the landing attitude runs long, burn starts too low", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 5.0),
+        ea("Engine start transient too slow for the timed burn, hits at speed", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 10.0),
     ],
     pad_abort: &[
         e("Hold-down release sensor reads unlatched", FlawPhase::Ignition, FlawExposure::Integrated, &[]),
@@ -1349,7 +1286,7 @@ mod tests {
             discovery_roll: 0.3,
             discovered: false,
             trigger: FlawTrigger::PerFlight,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         assert_eq!(flaw.daily_rate(), 0.5);
     }
@@ -1363,7 +1300,7 @@ mod tests {
             discovery_roll: 0.3,
             discovered: false,
             trigger: FlawTrigger::PerDay,
-            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: crate::flaw::FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let rate = flaw.daily_rate();
         // 1 - (1 - 0.30)^(1/365) ≈ 0.000977
@@ -1462,8 +1399,8 @@ mod description_pool_tests {
         Feature::UpperStage, Feature::Boosters, Feature::MultiEngine, Feature::Fairing,
         Feature::Cryogenic, Feature::LiquidFeed,
     ];
-    const ALL_EDL_FEATURES: [Feature; 5] = [
-        Feature::HeatShield, Feature::Parachute, Feature::Legs, Feature::LandingBurn, Feature::Hoverslam,
+    const ALL_EDL_FEATURES: [Feature; 4] = [
+        Feature::HeatShield, Feature::Parachute, Feature::Legs, Feature::LandingBurn,
     ];
     const EDL_PHASES: [FlawPhase; 3] = [FlawPhase::Entry, FlawPhase::Descent, FlawPhase::Landing];
 
@@ -1600,7 +1537,7 @@ mod description_pool_tests {
             consequence: FlawConsequence::StageLoss,
             activation_chance: 0.2, discovery_roll: 0.1, discovered: false,
             trigger: FlawTrigger::PerFlight,
-            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench,
+            phase: FlawPhase::Burn, stage_group: None, exposure: crate::flaw::FlawExposure::Bench, arms: Default::default(),
         };
         let mut rng = StdRng::seed_from_u64(1);
         flaw.assign_legacy_phase(true, 2, &mut rng);
@@ -1655,7 +1592,7 @@ mod description_pool_tests {
             id: FlawId(1), description: String::new(),
             consequence: FlawConsequence::EngineLoss, activation_chance: 0.25,
             discovery_roll: 0.8, discovered: false, trigger: FlawTrigger::PerFlight,
-            phase: FlawPhase::Burn, stage_group: None, exposure,
+            phase: FlawPhase::Burn, stage_group: None, exposure, arms: Arms::Always,
         };
         let p = |x: FlawExposure| { let f = flaw(x); f.discovery_probability(cfg.discovery_exponent(x)) };
         assert!((p(FlawExposure::Bench) - 0.8f64.powi(2) * 0.5).abs() < 1e-12);
@@ -1802,37 +1739,43 @@ mod description_pool_tests {
         }
     }
 
-    /// A hoverslam lander draws its timing flaws on top of the count:
-    /// exactly the targeted number more than the same design without
-    /// them, every one a `Landing` flaw on the top stage worded for the
-    /// hoverslam, and the untargeted draw is unchanged by the mechanism.
+    /// Hoverslam words are landing-burn words with an arming threshold:
+    /// a lander's draw holds both hover words (always armed) and
+    /// hoverslam words (armed over their excess), and every armed entry
+    /// in the pools is a `Landing` word that needs a landing burn
+    /// (25_2_EDL_CORE.md §5.1).
     #[test]
-    fn hoverslam_draws_extra_landing_flaws() {
+    fn hoverslam_words_arm_over_a_threshold() {
         let cfg = cfg();
         let mut all: Vec<Feature> = ALL_ROCKET_FEATURES.to_vec();
         all.extend(ALL_EDL_FEATURES);
-        let draw = |targeted: &[(Feature, u32)]| -> Vec<Flaw> {
-            let mut rng = StdRng::seed_from_u64(9);
-            let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(0);
-            generate_flaws_targeted(FlawDomain::Rocket, 10, 3, &all, targeted, &mut rng, &mut ids, &cfg)
-        };
-        let plain = draw(&[]);
-        let slam = draw(&[(Feature::Hoverslam, 2)]);
-        assert_eq!(slam.len(), plain.len() + 2);
-        for (a, b) in plain.iter().zip(&slam) {
-            assert_eq!(a.description, b.description, "the plain draw comes first, unchanged");
-        }
-        for f in &slam[plain.len()..] {
-            assert_eq!(f.phase, FlawPhase::Landing, "{}", f.description);
+        let mut rng = StdRng::seed_from_u64(9);
+        let draws: Vec<Flaw> = (0..1500u64)
+            .map(|i| generate_single_flaw(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &all, &mut rng, &cfg))
+            .collect();
+        let landing: Vec<&Flaw> = draws.iter().filter(|f| f.phase == FlawPhase::Landing).collect();
+        assert!(landing.iter().any(|f| f.arms == Arms::Always), "hover words");
+        assert!(landing.iter().any(|f| matches!(f.arms, Arms::HoverslamOver { .. })), "hoverslam words");
+        for f in &landing {
             assert_eq!(f.stage_group, Some(2));
-            assert_eq!(f.trigger, FlawTrigger::PerFlight);
-            let entry = entry_for_description(&f.description).expect("pool words");
-            assert!(entry.requires.contains(&Feature::Hoverslam), "{}", f.description);
         }
-        let mut plain_again = StdRng::seed_from_u64(9);
-        let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(0);
-        let via_old = generate_flaws(FlawDomain::Rocket, 10, 3, &all, &mut plain_again, &mut ids, &cfg);
-        assert_eq!(via_old.len(), plain.len());
+        for pool in ALL_POOLS {
+            for entry in pool.degradation.iter().chain(pool.part_loss).chain(pool.stage_loss)
+                .chain(pool.pad_abort).chain(pool.payload_loss).chain(pool.power_draw)
+            {
+                if let Arms::HoverslamOver { excess_m_s2 } = entry.arms {
+                    assert_eq!(entry.phase, FlawPhase::Landing, "{:?}", entry.text);
+                    assert!(entry.requires.contains(&Feature::LandingBurn), "{:?}", entry.text);
+                    assert!(excess_m_s2 >= 0.0);
+                }
+            }
+        }
+        // A design without a landing burn never draws one.
+        let mut rng = StdRng::seed_from_u64(9);
+        for i in 0..1500u64 {
+            let f = generate_single_flaw(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &ALL_ROCKET_FEATURES, &mut rng, &cfg);
+            assert_eq!(f.arms, Arms::Always, "{}", f.description);
+        }
     }
 
     /// A review covers the events the flight reached: a rocket flaw on
@@ -1843,7 +1786,7 @@ mod description_pool_tests {
         let mk = |phase: FlawPhase, group: Option<usize>, trigger: FlawTrigger| Flaw {
             id: FlawId(1), description: String::new(), consequence: FlawConsequence::EngineLoss,
             activation_chance: 0.2, discovery_roll: 0.5, discovered: false, trigger,
-            phase, stage_group: group, exposure: FlawExposure::Analysis,
+            phase, stage_group: group, exposure: FlawExposure::Analysis, arms: Default::default(),
         };
         let review = FlightReview {
             cycles_left: 3,

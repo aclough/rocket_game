@@ -331,7 +331,7 @@ fn hard_to_test_raises_the_discovery_exponents_until_solved() {
         id: crate::flaw::FlawId(1), description: String::new(),
         consequence: crate::flaw::FlawConsequence::EngineLoss, activation_chance: 0.3,
         discovery_roll: 0.5, discovered: false, trigger: crate::flaw::FlawTrigger::PerFlight,
-        phase: FlawPhase::Burn, stage_group: None, exposure: FlawExposure::Bench,
+        phase: FlawPhase::Burn, stage_group: None, exposure: FlawExposure::Bench, arms: Default::default(),
     };
     let exponent = |ep: &crate::engine_project::EngineProject| DesignProject::<crate::engine::EngineDesign>::discovery_exponent_for(
         &flaw, ep.flight_review.as_ref(), 0, ep.test_difficulty, &bal.flaws,
