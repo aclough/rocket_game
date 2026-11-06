@@ -334,6 +334,9 @@ impl App {
                     DesignerSubMode::PowerEditor { group_index, stage_index, cursor } => {
                         self.handle_power_editor_key(key, state, group_index, stage_index, cursor);
                     }
+                    DesignerSubMode::LandingEditor { group_index, stage_index, cursor } => {
+                        self.handle_landing_editor_key(key, state, group_index, stage_index, cursor);
+                    }
                     // Any key closes help and returns to the design in
                     // progress.
                     DesignerSubMode::Help => self.input_mode = InputMode::designer(state),

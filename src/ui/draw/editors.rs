@@ -414,3 +414,117 @@ pub(super) fn draw_power_editor_modal(
 
     render_modal(frame, area, format!(" Power Editor — {} ", stage_label), lines);
 }
+
+/// The landing editor (25_2_EDL_CORE.md §5.2): a row for the material,
+/// the heat shield, the canopy, the landing burn and the legs of the
+/// stage, with what each came to when fitted, and under them how the
+/// top stage comes down — on Earth when it carries entry hardware, on
+/// the mission destination when that is a surface, else a nudge to set
+/// a landing site.
+pub(super) fn draw_landing_editor_modal(
+    frame: &mut Frame,
+    app: &App,
+    state: &RocketDesignerState,
+    group_index: usize,
+    stage_index: usize,
+    cursor: usize,
+    area: Rect,
+) {
+    use crate::edl::{EntryVerdict, LandingVerdict};
+    let Some(stage) = state.stage_groups.get(group_index).and_then(|g| g.get(stage_index)) else { return };
+    let group_len = state.stage_groups[group_index].len();
+    let stage_label = RocketDesignerState::stage_name(group_index, stage_index, group_len);
+    let bal = &app.game.balance;
+
+    let rows: [(&str, String, String); 5] = [
+        ("Material", stage.material.name().to_string(), format!("structure {}", format_mass(stage.structural_mass_kg))),
+        ("Heat shield", match &stage.heat_shield {
+            Some(h) => h.rating.name().to_string(),
+            None => "none".to_string(),
+        }, match &stage.heat_shield {
+            Some(h) => format!("{:.0} m/s, {:.0} kg/m², {}", h.rating.speed_m_s(), h.areal_density_kg_m2, format_mass(h.mass_kg)),
+            None => String::new(),
+        }),
+        ("Canopy", match &stage.recovery {
+            Some(r) => r.kind.name().to_string(),
+            None => "none".to_string(),
+        }, match &stage.recovery {
+            Some(r) => format!("{:.0} m² for {}, {}", r.drag_area_m2, format_mass(r.rated_mass_kg), format_mass(r.mass_kg)),
+            None => String::new(),
+        }),
+        ("Landing burn", match &stage.landing {
+            Some(b) => format!("{} engine{}", b.engines, if b.engines == 1 { "" } else { "s" }),
+            None => "none".to_string(),
+        }, match &stage.landing {
+            Some(b) => format!("designed for {}", b.on.location().display_name),
+            None => String::new(),
+        }),
+        ("Legs", if stage.legs.is_some() { "fitted".to_string() } else { "none".to_string() },
+            stage.legs.as_ref().map_or(String::new(), |l| format_mass(l.mass_kg))),
+    ];
+
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {} — landing hardware and material", stage_label),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    for (i, (label, value, detail)) in rows.iter().enumerate() {
+        let marker = if i == cursor { " ▶ " } else { "   " };
+        lines.push(Line::from(Span::styled(
+            format!("{}{:<14} {:<16} {}", marker, label, value, detail),
+            selected_style(i == cursor),
+        )));
+    }
+    lines.push(Line::from(""));
+
+    // How the top stage comes down: this stage if it is the top, else a
+    // note that the top stage is what lands.
+    let is_top = group_index + 1 == state.stage_groups.len();
+    let design = crate::rocket::RocketDesign {
+        id: crate::rocket::RocketDesignId(0),
+        name: state.rocket_name.clone(),
+        stage_groups: state.stage_groups.clone(),
+    };
+    let verdict_line = |surface: &str| -> Line<'static> {
+        let name = crate::contract::destination_display_name(surface);
+        let mut parts: Vec<String> = Vec::new();
+        let mut bad = false;
+        if let Some(entry) = app.game.entry_verdict_for(&design, state.launch_from, surface, state.payload_kg) {
+            bad |= !matches!(entry, EntryVerdict::Ok { .. });
+            parts.push(entry.summary());
+        }
+        if let Some(v) = crate::edl::landing_verdict(&design, state.payload_kg, surface, &bal.edl, &bal.bodies) {
+            bad |= !v.can_land();
+            let warn = matches!(v, LandingVerdict::Hoverslam { .. } | LandingVerdict::TooFast { .. });
+            parts.push(v.summary());
+            if warn && !bad {
+                return Line::from(Span::styled(format!("  On {}: {}", name, parts.join(" · ")), Style::default().fg(Color::Yellow)));
+            }
+        }
+        let style = if bad { Style::default().fg(Color::Red) } else { Style::default() };
+        Line::from(Span::styled(format!("  On {}: {}", name, parts.join(" · ")), style))
+    };
+    if !is_top {
+        lines.push(hint_line("  (the top stage is what lands; this one is below it)"));
+    } else {
+        let entry_kit = stage.heat_shield.is_some() || stage.recovery.is_some();
+        let landing_kit = stage.landing.is_some() || stage.legs.is_some();
+        let dest_is_surface = crate::location::DELTA_V_MAP.surface_properties(state.destination).is_some();
+        if entry_kit {
+            lines.push(verdict_line("earth_surface"));
+        }
+        if dest_is_surface && state.destination != "earth_surface" {
+            lines.push(verdict_line(state.destination));
+        } else if landing_kit && !dest_is_surface {
+            lines.push(Line::from(Span::styled(
+                "  ▲ set a landing site — [M]".to_string(), Style::default().fg(Color::Red),
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(hint_line("  [↑↓] Row  [←→/Enter] Change  [M] Landing site  [Esc] Back"));
+    render_modal(frame, area, format!(" Landing — {} ", stage_label), lines);
+}

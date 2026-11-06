@@ -1009,6 +1009,11 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                     frame, app, state, *group_index, *stage_index, *cursor, modal_area,
                 );
             }
+            DesignerSubMode::LandingEditor { group_index, stage_index, cursor } => {
+                draw_landing_editor_modal(
+                    frame, app, state, *group_index, *stage_index, *cursor, modal_area,
+                );
+            }
             DesignerSubMode::PayloadInput { buffer } => {
                 let lines = vec![
                     Line::from(""),
@@ -1022,6 +1027,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 let title = match target {
                     crate::ui::LocationPickerTarget::LaunchSite => " Pick Launch Site ",
                     crate::ui::LocationPickerTarget::MissionDestination => " Pick Mission Destination ",
+                    crate::ui::LocationPickerTarget::LandingSite { .. } => " Pick Landing Site ",
                 };
                 let mut lines = vec![Line::from("")];
                 // Visible window around the selected entry so long lists scroll.

@@ -343,6 +343,10 @@ pub enum InputMode {
 pub enum LocationPickerTarget {
     LaunchSite,
     MissionDestination,
+    /// The mission destination again, picked from the surfaces alone
+    /// out of the landing editor of stage (`group_index`, `stage_index`),
+    /// which the pick returns to (25_2_EDL_CORE.md §5.2).
+    LandingSite { group_index: usize, stage_index: usize },
 }
 
 /// The terminal every screen in the game draws to.

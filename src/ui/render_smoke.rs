@@ -280,6 +280,7 @@ fn designer_sub_modals_draw_over_the_designer() {
             target: LocationPickerTarget::LaunchSite, locations, selected: 0,
         }),
         ("power editor", DesignerSubMode::PowerEditor { group_index: 0, stage_index: 0, cursor: 0 }),
+        ("landing editor", DesignerSubMode::LandingEditor { group_index: 0, stage_index: 0, cursor: 1 }),
         ("help", DesignerSubMode::Help),
     ];
     for (name, sub) in subs {

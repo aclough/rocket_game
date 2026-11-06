@@ -590,6 +590,127 @@ impl App {
     }
 }
 
+impl App {
+    /// The landing editor's keys (25_2_EDL_CORE.md §5.2): `↑ ↓` pick the
+    /// row, `← →`, `Enter` or `Space` cycle it (legs toggle), `M` picks a
+    /// landing site from the surfaces alone, `Esc` returns. Every change
+    /// refits the stage.
+    pub(super) fn handle_landing_editor_key(
+        &mut self,
+        key: KeyCode,
+        mut state: Box<RocketDesignerState>,
+        group_index: usize,
+        stage_index: usize,
+        mut cursor: usize,
+    ) {
+        use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
+        const ROWS: usize = 5;
+        if state.stage_groups.get(group_index).and_then(|g| g.get(stage_index)).is_none() {
+            self.input_mode = InputMode::designer(state);
+            return;
+        }
+        let back = |state: Box<RocketDesignerState>, cursor: usize| InputMode::designer_with(
+            state, DesignerSubMode::LandingEditor { group_index, stage_index, cursor },
+        );
+        let forward = matches!(key, KeyCode::Right | KeyCode::Enter | KeyCode::Char(' '));
+        let backward = matches!(key, KeyCode::Left);
+        match key {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::designer(state);
+            }
+            KeyCode::Up => {
+                cursor = cursor.saturating_sub(1);
+                self.input_mode = back(state, cursor);
+            }
+            KeyCode::Down => {
+                cursor = (cursor + 1).min(ROWS - 1);
+                self.input_mode = back(state, cursor);
+            }
+            KeyCode::Char('m') | KeyCode::Char('M') => {
+                // A landing site: the mission destination, from the
+                // surfaces alone.
+                let locations: Vec<(&'static str, &'static str)> = DELTA_V_MAP.locations().iter()
+                    .filter(|loc| DELTA_V_MAP.surface_properties(loc.id).is_some())
+                    .map(|loc| (loc.id, loc.display_name))
+                    .collect();
+                let selected = locations.iter().position(|(id, _)| *id == state.destination).unwrap_or(0);
+                self.input_mode = InputMode::designer_with(state, DesignerSubMode::LocationPicker {
+                    target: LocationPickerTarget::LandingSite { group_index, stage_index }, locations, selected,
+                });
+            }
+            _ if forward || backward => {
+                let on = super::designer::landing_body_for(state.destination);
+                let stage = &mut state.stage_groups[group_index][stage_index];
+                let message = match cursor {
+                    0 => {
+                        stage.material = if forward { stage.material.next() } else { stage.material.next().next() };
+                        format!("Stage structure: {}", stage.material.name())
+                    }
+                    1 => {
+                        let all = EntryRating::ALL;
+                        let next = match (&stage.heat_shield, forward) {
+                            (None, true) => Some(all[0]),
+                            (None, false) => Some(all[all.len() - 1]),
+                            (Some(h), true) => h.rating.next(),
+                            (Some(h), false) => all.iter().position(|r| *r == h.rating).and_then(|i| i.checked_sub(1)).map(|i| all[i]),
+                        };
+                        stage.heat_shield = next.map(|rating| HeatShield {
+                            rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0,
+                        });
+                        match next {
+                            Some(r) => format!("Heat shield rated for {} ({:.0} m/s)", r.name(), r.speed_m_s()),
+                            None => "No heat shield".to_string(),
+                        }
+                    }
+                    2 => {
+                        let next = match (&stage.recovery, forward) {
+                            (None, true) => Some(RecoveryKind::Parachutes),
+                            (None, false) => Some(RecoveryKind::SupersonicChute),
+                            (Some(r), true) => r.kind.next(),
+                            (Some(r), false) => match r.kind {
+                                RecoveryKind::Parachutes => None,
+                                RecoveryKind::SupersonicChute => Some(RecoveryKind::Parachutes),
+                            },
+                        };
+                        stage.recovery = next.map(|kind| Recovery { kind, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+                        match next {
+                            Some(k) => format!("Canopy: {}", k.name()),
+                            None => "No canopy".to_string(),
+                        }
+                    }
+                    3 => {
+                        let count = stage.engine_count.max(1);
+                        let next = match (&stage.landing, forward) {
+                            (None, true) => 1,
+                            (None, false) => count,
+                            (Some(b), true) => if b.engines < count { b.engines + 1 } else { 0 },
+                            (Some(b), false) => b.engines - 1,
+                        };
+                        stage.landing = (next > 0).then_some(LandingBurn { engines: next, on });
+                        match &stage.landing {
+                            Some(b) => format!("Landing burn: {} engine(s) lit, designed for {}", b.engines, b.on.location().display_name),
+                            None => "No landing burn".to_string(),
+                        }
+                    }
+                    _ => {
+                        stage.legs = match stage.legs {
+                            None => Some(Legs { mass_kg: 0.0 }),
+                            Some(_) => None,
+                        };
+                        if stage.legs.is_some() { "Landing legs fitted".to_string() } else { "No landing legs".to_string() }
+                    }
+                };
+                super::designer::refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
+                self.status_message = Some(message);
+                self.input_mode = back(state, cursor);
+            }
+            _ => {
+                self.input_mode = back(state, cursor);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod field_tests {
     use super::*;

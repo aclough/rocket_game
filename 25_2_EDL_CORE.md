@@ -831,3 +831,23 @@ flaw never fires on a hover or at 3, fires at about its own chance at 6
 and always at the ceiling, while the hover word beside it is unmoved;
 EDL hardware raises the draw's complexity by one each and counts as a
 change; 100 seeds byte-identical.
+
+**Step 5b — the landing editor.** `DesignerSubMode::LandingEditor {
+group_index, stage_index, cursor }`, opened with `[E] Landing` on the
+selected stage (beside `[W] Power`; `[V] Nozzle` moved off the footer
+into the help modal to make the room). Five rows — material, heat
+shield, canopy, landing burn, legs — each showing what it came to when
+fitted; `↑ ↓` pick, `← →`, `Enter` or `Space` cycle (legs toggle), every
+change refits through `refresh_derived`. `[M]` in the editor opens the
+destination picker filtered to surfaces (`LocationPickerTarget::
+LandingSite { group_index, stage_index }`) and returns to the editor's
+burn row; a landing burn now follows the mission destination whenever
+that is a surface, Mars included, and is designed for the Moon until
+one is set. The footer reads the top stage's way down: Earth Surface
+when the stage carries a shield or a canopy, the mission destination
+when that is a surface, or "▲ set a landing site — [M]" when it has a
+burn or legs and no surface to land on; a stage below the top says so.
+The `[T] [G] [H] [K] [R]` keys and their help entries are gone. Checks:
+the editor cycles each row and only on the selected stage, the site
+picker lists surfaces alone and comes back to the editor, the render
+smoke draws it; UI only, no oracle.

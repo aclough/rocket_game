@@ -30,6 +30,9 @@ pub enum DesignerSubMode {
     /// The per-stage power-source editor. Cursor walks a merged list of
     /// equipped sources then presets to add; Space adds, X/Del removes.
     PowerEditor { group_index: usize, stage_index: usize, cursor: usize },
+    /// The per-stage landing editor: material, heat shield, canopy,
+    /// landing burn and legs, one row each (25_2_EDL_CORE.md §5.2).
+    LandingEditor { group_index: usize, stage_index: usize, cursor: usize },
     /// The designer's key reference.
     Help,
 }
@@ -355,16 +358,16 @@ fn resize_all_tanks(state: &mut RocketDesignerState, company: &crate::game_state
 /// propellant, engines or stages: its structure, and the long bell its
 /// own diameter allows (25_1_BODIES.md step 1).
 /// The body a landing burn is designed for: the mission destination
-/// when it is an airless surface, else the Moon.
-fn landing_body_for(destination: &str) -> crate::location::LocationId {
-    let airless = DELTA_V_MAP.surface_properties(destination).is_some_and(|p| !p.has_atmosphere);
-    crate::location::LocationId::of(if airless { destination } else { "lunar_surface" })
+/// when it is a surface, else the Moon.
+pub(super) fn landing_body_for(destination: &str) -> crate::location::LocationId {
+    let surface = DELTA_V_MAP.surface_properties(destination).is_some();
+    crate::location::LocationId::of(if surface { destination } else { "lunar_surface" })
 }
 
-fn refresh_derived(state: &mut RocketDesignerState, company: &crate::game_state::Company, bal: &BalanceConfig) {
-    // A landing burn follows the mission destination when that is an
-    // airless surface: the design's hover margin is judged there.
-    if DELTA_V_MAP.surface_properties(state.destination).is_some_and(|p| !p.has_atmosphere) {
+pub(super) fn refresh_derived(state: &mut RocketDesignerState, company: &crate::game_state::Company, bal: &BalanceConfig) {
+    // A landing burn follows the mission destination when that is a
+    // surface: the design's hover margin is judged there.
+    if DELTA_V_MAP.surface_properties(state.destination).is_some() {
         let on = crate::location::LocationId::of(state.destination);
         for stage in state.stage_groups.iter_mut().flatten() {
             if let Some(burn) = stage.landing.as_mut() {
@@ -639,6 +642,19 @@ impl App {
                     self.input_mode = InputMode::designer(state);
                 }
             }
+            KeyCode::Char('e') | KeyCode::Char('E') => {
+                // Open the landing editor for the selected stage
+                // (25_2_EDL_CORE.md §5.2).
+                if !state.on_add_slot() {
+                    let group_index = state.selected_group;
+                    let stage_index = state.selected_inner;
+                    self.input_mode = InputMode::designer_with(
+                        state, DesignerSubMode::LandingEditor { group_index, stage_index, cursor: 0 },
+                    );
+                } else {
+                    self.input_mode = InputMode::designer(state);
+                }
+            }
             KeyCode::Char('i') | KeyCode::Char('I') => {
                 // Insert stage before selected group
                 if state.is_modify() {
@@ -773,103 +789,6 @@ impl App {
                 self.input_mode = InputMode::designer_with(state, DesignerSubMode::LocationPicker {
                     target: LocationPickerTarget::LaunchSite, locations, selected,
                 });
-            }
-            KeyCode::Char('t') | KeyCode::Char('T') => {
-                // Cycle the stage's structural material (25_1_BODIES.md step 2).
-                if !state.on_add_slot() && !state.stage_groups.is_empty() {
-                    let (gi, si) = (state.selected_group, state.selected_inner);
-                    let stage = &mut state.stage_groups[gi][si];
-                    stage.material = stage.material.next();
-                    let name = stage.material.name();
-                    refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
-                    self.status_message = Some(format!("Stage structure: {name}"));
-                }
-                self.input_mode = InputMode::designer(state);
-            }
-            KeyCode::Char('g') | KeyCode::Char('G') => {
-                // Cycle the stage's landing burn: none, then one engine
-                // lit, two, … up to all of them, and round
-                // (25_2_EDL_CORE.md §2.3). Designed for the mission
-                // destination when that is an airless surface.
-                if !state.on_add_slot() && !state.stage_groups.is_empty() {
-                    let (gi, si) = (state.selected_group, state.selected_inner);
-                    let on = landing_body_for(state.destination);
-                    let stage = &mut state.stage_groups[gi][si];
-                    let next = match &stage.landing {
-                        None => 1,
-                        Some(burn) if burn.engines < stage.engine_count => burn.engines + 1,
-                        Some(_) => 0,
-                    };
-                    stage.landing = (next > 0).then_some(crate::stage::LandingBurn { engines: next, on });
-                    self.status_message = Some(match &stage.landing {
-                        Some(burn) => format!("Landing burn: {} engine(s) lit, designed for {}", burn.engines, burn.on.location().display_name),
-                        None => "No landing burn".to_string(),
-                    });
-                    refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
-                }
-                self.input_mode = InputMode::designer(state);
-            }
-            KeyCode::Char('h') | KeyCode::Char('H') => {
-                // Cycle the stage's heat shield rating: none, Mars orbit,
-                // …, asteroid return, none (25_2_EDL_CORE.md §2.2). The
-                // mass is solved on refresh.
-                if !state.on_add_slot() && !state.stage_groups.is_empty() {
-                    let (gi, si) = (state.selected_group, state.selected_inner);
-                    let stage = &mut state.stage_groups[gi][si];
-                    let next = match &stage.heat_shield {
-                        None => Some(crate::stage::EntryRating::ALL[0]),
-                        Some(h) => h.rating.next(),
-                    };
-                    stage.heat_shield = next.map(|rating| crate::stage::HeatShield {
-                        rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0,
-                    });
-                    refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
-                    let stage = &state.stage_groups[gi][si];
-                    self.status_message = Some(match &stage.heat_shield {
-                        Some(h) => format!("Heat shield rated for {} ({:.0} m/s): {:.0} kg/m², {:.0} kg",
-                            h.rating.name(), h.rating.speed_m_s(), h.areal_density_kg_m2, h.mass_kg),
-                        None => "No heat shield".to_string(),
-                    });
-                }
-                self.input_mode = InputMode::designer(state);
-            }
-            KeyCode::Char('r') | KeyCode::Char('R') => {
-                // Cycle the stage's canopy: none, parachutes, supersonic
-                // chute, none (25_2_EDL_CORE.md §2.2); sized on refresh.
-                if !state.on_add_slot() && !state.stage_groups.is_empty() {
-                    let (gi, si) = (state.selected_group, state.selected_inner);
-                    let stage = &mut state.stage_groups[gi][si];
-                    let next = match &stage.recovery {
-                        None => Some(crate::stage::RecoveryKind::ALL[0]),
-                        Some(r) => r.kind.next(),
-                    };
-                    stage.recovery = next.map(|kind| crate::stage::Recovery { kind, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
-                    refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
-                    let stage = &state.stage_groups[gi][si];
-                    self.status_message = Some(match &stage.recovery {
-                        Some(r) => format!("{}: {:.0} m² for {:.0} kg, {:.0} kg", r.kind.name(), r.drag_area_m2, r.rated_mass_kg, r.mass_kg),
-                        None => "No canopy".to_string(),
-                    });
-                }
-                self.input_mode = InputMode::designer(state);
-            }
-            KeyCode::Char('k') | KeyCode::Char('K') => {
-                // Toggle landing legs (25_2_EDL_CORE.md §2.2).
-                if !state.on_add_slot() && !state.stage_groups.is_empty() {
-                    let (gi, si) = (state.selected_group, state.selected_inner);
-                    let stage = &mut state.stage_groups[gi][si];
-                    stage.legs = match stage.legs {
-                        None => Some(crate::stage::Legs { mass_kg: 0.0 }),
-                        Some(_) => None,
-                    };
-                    refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
-                    let stage = &state.stage_groups[gi][si];
-                    self.status_message = Some(match &stage.legs {
-                        Some(l) => format!("Landing legs: {:.0} kg", l.mass_kg),
-                        None => "No landing legs".to_string(),
-                    });
-                }
-                self.input_mode = InputMode::designer(state);
             }
             KeyCode::Char('m') | KeyCode::Char('M') => {
                 // Pick mission destination
@@ -1113,7 +1032,11 @@ impl App {
     ) {
         match key {
             KeyCode::Esc => {
-                self.input_mode = InputMode::designer(state);
+                self.input_mode = match target {
+                    LocationPickerTarget::LandingSite { group_index, stage_index } =>
+                        InputMode::designer_with(state, DesignerSubMode::LandingEditor { group_index, stage_index, cursor: 3 }),
+                    _ => InputMode::designer(state),
+                };
             }
             KeyCode::Up => {
                 cursor_up(&mut selected);
@@ -1127,14 +1050,18 @@ impl App {
                 if let Some((id, _)) = locations.get(selected) {
                     match target {
                         LocationPickerTarget::LaunchSite => state.launch_from = id,
-                        LocationPickerTarget::MissionDestination => {
+                        LocationPickerTarget::MissionDestination | LocationPickerTarget::LandingSite { .. } => {
                             state.destination = id;
                             // A landing burn is designed for the destination.
                             refresh_derived(&mut state, &self.game.player_company, &self.game.balance);
                         }
                     }
                 }
-                self.input_mode = InputMode::designer(state);
+                self.input_mode = match target {
+                    LocationPickerTarget::LandingSite { group_index, stage_index } =>
+                        InputMode::designer_with(state, DesignerSubMode::LandingEditor { group_index, stage_index, cursor: 3 }),
+                    _ => InputMode::designer(state),
+                };
             }
             _ => {
                 self.input_mode = InputMode::designer_with(state, DesignerSubMode::LocationPicker { target, locations, selected });
@@ -1719,12 +1646,15 @@ mod nozzle_variant_tests {
             "[V] should toggle back");
     }
 
-    /// [G] cycles the selected stage's landing burn — none, one engine,
-    /// two, …, all, none — designed for the mission destination when
-    /// that is an airless surface, and following it when it changes
-    /// (25_2_EDL_CORE.md §2.3).
+    /// The landing editor (25_2_EDL_CORE.md §5.2): `[E]` opens it on the
+    /// selected stage; its rows cycle the material, the heat shield, the
+    /// canopy, the landing burn and the legs, each fitted on the spot and
+    /// counted in the dry mass; the burn is designed for the Moon until
+    /// an airless surface is the destination; `Esc` returns to the
+    /// design.
     #[test]
-    fn g_cycles_the_landing_burn_and_follows_the_destination() {
+    fn the_landing_editor_edits_the_stage() {
+        use crate::stage::{EntryRating, RecoveryKind};
         use crate::structure::StructuralMaterial as M;
         let (mut app, pid) = app_with_engine();
         let ep = app.game.player_company.find_engine_project(pid).unwrap();
@@ -1738,179 +1668,105 @@ mod nozzle_variant_tests {
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
+        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
+        let bare = state.stage_groups[1][0].dry_mass_kg();
         state.destination = "leo";
         state.selected_group = 1;
         state.selected_inner = 0;
         app.input_mode = InputMode::designer(state);
-        let landing = |app: &App| match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => state.stage_groups[1][0].landing.clone(),
-            other => panic!("should stay in the designer, got {other:?}"),
+        let top = |app: &App| match &app.input_mode {
+            InputMode::RocketDesigner { state, sub: DesignerSubMode::LandingEditor { .. } } => state.stage_groups[1][0].clone(),
+            other => panic!("should be in the landing editor, got {other:?}"),
         };
 
-        app.handle_key(KeyCode::Char('g'));
-        let burn = landing(&app).expect("one engine lit");
-        assert_eq!(burn.engines, 1);
-        assert_eq!(burn.on.name(), "lunar_surface", "no airless destination: designed for the Moon");
-        app.handle_key(KeyCode::Char('g'));
-        assert_eq!(landing(&app).unwrap().engines, 2, "both engines");
-        app.handle_key(KeyCode::Char('g'));
-        assert!(landing(&app).is_none(), "and round to none");
-        app.handle_key(KeyCode::Char('g'));
-        assert_eq!(landing(&app).unwrap().engines, 1);
+        app.handle_key(KeyCode::Char('e'));
+        // Row 0: material.
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(top(&app).material, M::Steel);
+        app.handle_key(KeyCode::Left);
+        assert_eq!(top(&app).material, M::Aluminium, "and back");
+        assert_eq!(top(&app).landing, None, "only the row under the cursor changes");
+        // Row 1: heat shield.
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Enter);
+        let s = top(&app);
+        assert_eq!(s.heat_shield.as_ref().map(|h| h.rating), Some(EntryRating::MarsOrbit));
+        assert!(s.heat_shield.as_ref().unwrap().mass_kg > 0.0 && s.dry_mass_kg() > bare, "fitted on the spot");
+        // Row 2: canopy.
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Right);
+        assert_eq!(top(&app).recovery.as_ref().map(|r| r.kind), Some(RecoveryKind::Parachutes));
+        // Row 3: landing burn, one engine then both, designed for the Moon.
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Enter);
+        let burn = top(&app).landing.expect("one engine lit");
+        assert_eq!((burn.engines, burn.on.name()), (1, "lunar_surface"));
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(top(&app).landing.unwrap().engines, 2);
+        app.handle_key(KeyCode::Enter);
+        assert!(top(&app).landing.is_none(), "and round to none");
+        // Row 4: legs toggle.
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Enter);
+        assert!(top(&app).legs.is_some());
+        app.handle_key(KeyCode::Down);
+        assert!(top(&app).legs.is_some(), "the cursor stops at the last row");
+        app.handle_key(KeyCode::Esc);
         match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => assert!(state.stage_groups[0][0].landing.is_none(), "only the selected stage"),
-            other => panic!("{other:?}"),
-        }
-
-        // Picking an airless surface as the destination re-aims the burn.
-        app.handle_key(KeyCode::Char('m'));
-        let (target, start) = match &app.input_mode {
-            InputMode::RocketDesigner { sub: DesignerSubMode::LocationPicker { locations, selected, .. }, .. } => {
-                let idx = locations.iter().position(|(id, _)| *id == "lunar_surface").expect("the Moon is pickable");
-                (idx, *selected)
+            InputMode::RocketDesigner { state, sub: DesignerSubMode::Main } => {
+                assert!(state.stage_groups[1][0].legs.is_some());
+                assert!(state.stage_groups[0][0].legs.is_none(), "only the selected stage");
             }
-            other => panic!("expected the destination picker, got {other:?}"),
+            other => panic!("back to the design, got {other:?}"),
+        }
+    }
+
+    /// `[M]` in the landing editor picks the mission destination from the
+    /// surfaces alone and returns to the editor; the landing burn follows.
+    #[test]
+    fn the_landing_editor_picks_a_landing_site() {
+        use crate::structure::StructuralMaterial as M;
+        let (mut app, pid) = app_with_engine();
+        let ep = app.game.player_company.find_engine_project(pid).unwrap();
+        let mut state = Box::new(RocketDesignerState::new("Lander".into()));
+        let stage = Stage {
+            id: StageId(1), name: "S1".into(),
+            engine: ep.design_variant(false, &app.game.balance.nozzle), engine_count: 1,
+            propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
+            material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
         };
-        for _ in start..target {
+        state.push_new_group(stage, EngineSource::PlayerDesign(pid));
+        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
+        state.destination = "leo";
+        app.input_mode = InputMode::designer(state);
+        app.handle_key(KeyCode::Char('e'));
+        for _ in 0..3 {
             app.handle_key(KeyCode::Down);
         }
-        for _ in target..start {
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Char('m'));
+        let (target_idx, start) = match &app.input_mode {
+            InputMode::RocketDesigner { sub: DesignerSubMode::LocationPicker { target: LocationPickerTarget::LandingSite { .. }, locations, selected }, .. } => {
+                assert!(locations.iter().all(|(id, _)| DELTA_V_MAP.surface_properties(id).is_some()), "surfaces only: {locations:?}");
+                (locations.iter().position(|(id, _)| *id == "mars_surface").expect("Mars is a surface"), *selected)
+            }
+            other => panic!("expected the landing-site picker, got {other:?}"),
+        };
+        for _ in start..target_idx {
+            app.handle_key(KeyCode::Down);
+        }
+        for _ in target_idx..start {
             app.handle_key(KeyCode::Up);
         }
         app.handle_key(KeyCode::Enter);
         match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => {
-                assert_eq!(state.destination, "lunar_surface");
-                assert_eq!(state.stage_groups[1][0].landing.as_ref().unwrap().on.name(), "lunar_surface");
+            InputMode::RocketDesigner { state, sub: DesignerSubMode::LandingEditor { cursor, .. } } => {
+                assert_eq!(*cursor, 3, "back on the landing burn row");
+                assert_eq!(state.destination, "mars_surface");
+                assert_eq!(state.stage_groups[0][0].landing.as_ref().unwrap().on.name(), "mars_surface");
             }
-            other => panic!("{other:?}"),
+            other => panic!("back in the editor, got {other:?}"),
         }
-    }
-
-    /// [H] cycles the selected stage's heat shield rating and [K] its
-    /// legs; both are solved on the spot and count in the dry mass
-    /// (25_2_EDL_CORE.md §2.2).
-    #[test]
-    fn h_and_k_fit_a_shield_and_legs() {
-        use crate::stage::EntryRating;
-        use crate::structure::StructuralMaterial as M;
-        let (mut app, pid) = app_with_engine();
-        let ep = app.game.player_company.find_engine_project(pid).unwrap();
-        let mut state = Box::new(RocketDesignerState::new("Capsule".into()));
-        let stage = Stage {
-            id: StageId(1), name: "S1".into(),
-            engine: ep.design_variant(false, &app.game.balance.nozzle), engine_count: 1,
-            propellant_mass_kg: 2_000.0, structural_mass_kg: 0.0, fairing: None,
-            material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-        };
-        state.push_new_group(stage, EngineSource::PlayerDesign(pid));
-        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
-        let bare = state.stage_groups[0][0].dry_mass_kg();
-        app.input_mode = InputMode::designer(state);
-        let top = |app: &App| match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => state.stage_groups[0][0].clone(),
-            other => panic!("should stay in the designer, got {other:?}"),
-        };
-
-        app.handle_key(KeyCode::Char('h'));
-        let s = top(&app);
-        let shield = s.heat_shield.as_ref().expect("a shield");
-        assert_eq!(shield.rating, EntryRating::MarsOrbit);
-        assert!(shield.mass_kg > 0.0 && s.dry_mass_kg() > bare);
-        let mars = shield.mass_kg;
-        app.handle_key(KeyCode::Char('h'));
-        app.handle_key(KeyCode::Char('h'));
-        let s = top(&app);
-        assert_eq!(s.heat_shield.as_ref().unwrap().rating, EntryRating::LeoReturn);
-        assert!(s.heat_shield.as_ref().unwrap().mass_kg > mars, "a hotter rating is a heavier shield");
-        for _ in 0..3 {
-            app.handle_key(KeyCode::Char('h'));
-        }
-        assert!(top(&app).heat_shield.is_none(), "and round to none");
-
-        app.handle_key(KeyCode::Char('k'));
-        let s = top(&app);
-        let legs = s.legs.as_ref().expect("legs");
-        assert!((legs.mass_kg - app.game.balance.edl.legs_mass_fraction * s.dry_mass_without_edl_kg()).abs() < 1e-6);
-        app.handle_key(KeyCode::Char('k'));
-        assert!(top(&app).legs.is_none());
-        assert!((top(&app).dry_mass_kg() - bare).abs() < 1e-6);
-    }
-
-    /// [R] cycles the selected stage's canopy: none, parachutes,
-    /// supersonic chute, none; sized on the spot.
-    #[test]
-    fn r_cycles_the_canopy() {
-        use crate::stage::RecoveryKind;
-        use crate::structure::StructuralMaterial as M;
-        let (mut app, pid) = app_with_engine();
-        let ep = app.game.player_company.find_engine_project(pid).unwrap();
-        let mut state = Box::new(RocketDesignerState::new("Capsule".into()));
-        let stage = Stage {
-            id: StageId(1), name: "S1".into(),
-            engine: ep.design_variant(false, &app.game.balance.nozzle), engine_count: 1,
-            propellant_mass_kg: 2_000.0, structural_mass_kg: 0.0, fairing: None,
-            material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-        };
-        state.push_new_group(stage, EngineSource::PlayerDesign(pid));
-        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
-        app.input_mode = InputMode::designer(state);
-        let canopy = |app: &App| match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => state.stage_groups[0][0].recovery.clone(),
-            other => panic!("should stay in the designer, got {other:?}"),
-        };
-        app.handle_key(KeyCode::Char('r'));
-        let r = canopy(&app).expect("parachutes");
-        assert_eq!(r.kind, RecoveryKind::Parachutes);
-        assert!(r.mass_kg > 0.0 && r.drag_area_m2 > 0.0 && r.rated_mass_kg > 2_000.0);
-        app.handle_key(KeyCode::Char('r'));
-        assert_eq!(canopy(&app).unwrap().kind, RecoveryKind::SupersonicChute);
-        app.handle_key(KeyCode::Char('r'));
-        assert!(canopy(&app).is_none());
-    }
-
-    /// [T] cycles the selected stage's material, and only that stage's;
-    /// the structure follows (25_1_BODIES.md step 2).
-    #[test]
-    fn t_cycles_only_the_selected_stage_material() {
-        use crate::structure::StructuralMaterial as M;
-        let (mut app, pid) = app_with_engine();
-        let ep = app.game.player_company.find_engine_project(pid).unwrap();
-        let mut state = Box::new(RocketDesignerState::new("Two Stage".into()));
-        for gi in 0..2 {
-            let stage = Stage {
-                id: StageId(gi as u64 + 1), name: format!("S{}", gi + 1),
-                engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: 1,
-                propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
-                material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            };
-            state.push_new_group(stage, EngineSource::PlayerDesign(pid));
-        }
-        // The baseline is what the designer derives (structure and the
-        // upper bell fitted to its stage), not a bare recompute.
-        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
-        let aluminium = state.stage_groups[0][0].structural_mass_kg;
-        state.selected_group = 0;
-        state.selected_inner = 0;
-        app.input_mode = InputMode::designer(state);
-
-        app.handle_key(KeyCode::Char('t'));
-        let state = match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => state,
-            other => panic!("should stay in the designer, got {other:?}"),
-        };
-        assert_eq!(state.stage_groups[0][0].material, M::Steel);
-        assert_eq!(state.stage_groups[1][0].material, M::Aluminium, "only the selected stage changes");
-        assert!(state.stage_groups[0][0].structural_mass_kg > aluminium, "steel is heavier and the structure followed");
-
-        app.handle_key(KeyCode::Char('t'));
-        app.handle_key(KeyCode::Char('t'));
-        let state = match &app.input_mode {
-            InputMode::RocketDesigner { state, .. } => state,
-            other => panic!("should stay in the designer, got {other:?}"),
-        };
-        assert_eq!(state.stage_groups[0][0].material, M::Aluminium, "and round again");
-        assert!((state.stage_groups[0][0].structural_mass_kg - aluminium).abs() < 1e-6);
     }
 
     /// Editing the engine family (here: rescaling it) must not silently
