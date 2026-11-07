@@ -150,11 +150,20 @@ fn refresh_market_pricing(state: &mut GameState) {
         let Some(fresh) = current.iter().map(|r| &r.market).find(|m| m.id == market.id) else { continue };
         market.name = fresh.name.clone();
         market.description = fresh.description.clone();
-        for dest in &mut market.destinations {
-            if let Some(f) = fresh.destinations.iter().find(|d| d.location_id == dest.location_id) {
-                dest.rate_per_kg = f.rate_per_kg;
-                dest.min_payment = f.min_payment;
+        let same_places = market.destinations.len() == fresh.destinations.len()
+            && market.destinations.iter().zip(&fresh.destinations).all(|(a, b)| a.location_id == b.location_id);
+        if same_places {
+            for dest in &mut market.destinations {
+                if let Some(f) = fresh.destinations.iter().find(|d| d.location_id == dest.location_id) {
+                    dest.rate_per_kg = f.rate_per_kg;
+                    dest.min_payment = f.min_payment;
+                }
             }
+        } else {
+            // The market's destinations were redrawn (Asteroid Prospecting
+            // became a landing instead of a return); live programs keep
+            // their own copy, so the market can take the fresh set whole.
+            market.destinations = fresh.destinations.clone();
         }
     }
     // Markets the save predates — the EDL programs (25_2_EDL_CORE.md

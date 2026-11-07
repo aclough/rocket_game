@@ -379,23 +379,23 @@ pub fn event_market_templates() -> Vec<Market> {
         },
         Market {
             id: MARKET_PROSPECTOR,
-            name: "Prospector Sample Return".into(),
-            description: "A mining company wants a piece of an asteroid on its bench: land, \
-                          dwell, bring it home. The sample is irreplaceable".into(),
+            name: "Asteroid Prospecting".into(),
+            description: "A mining company wants its survey package on an asteroid: a long \
+                          cruise, then a landing on a body with almost no gravity".into(),
             active: false,
             base_volume: 0.0,
             destinations: vec![
                 MarketDestination {
-                    location_id: "earth_surface".into(), display_name: "Bennu sample return".into(),
+                    location_id: "bennu_surface".into(), display_name: "Bennu Surface".into(),
                     min_payload_kg: 300.0, max_payload_kg: 800.0,
-                    rate_per_kg: 300_000.0, weight: 0.5, min_payment: 150_000_000.0,
-                    return_via: Some(ReturnLeg { via: "bennu_surface".into(), dwell_days_range: (14, 30) }),
+                    rate_per_kg: 150_000.0, weight: 0.5, min_payment: 100_000_000.0,
+                    return_via: None,
                 },
                 MarketDestination {
-                    location_id: "earth_surface".into(), display_name: "Eros sample return".into(),
+                    location_id: "eros_surface".into(), display_name: "Eros Surface".into(),
                     min_payload_kg: 300.0, max_payload_kg: 800.0,
-                    rate_per_kg: 300_000.0, weight: 0.5, min_payment: 150_000_000.0,
-                    return_via: Some(ReturnLeg { via: "eros_surface".into(), dwell_days_range: (14, 30) }),
+                    rate_per_kg: 150_000.0, weight: 0.5, min_payment: 100_000_000.0,
+                    return_via: None,
                 },
             ],
             rep_target: 60.0,
@@ -408,7 +408,7 @@ pub fn event_market_templates() -> Vec<Market> {
             annual_growth: 0.0,
             activation_date: None,
             deadline_days: Some((365, 540)),
-            failure_severity: 1.9,
+            failure_severity: 1.8,
             cadence: Cadence::Steady,
             volume_accumulator: 0.0,
         },
@@ -423,7 +423,7 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "earth_surface".into(), display_name: "ISS and back".into(),
                     min_payload_kg: 500.0, max_payload_kg: 1_500.0,
-                    rate_per_kg: 60_000.0, weight: 1.0, min_payment: 30_000_000.0,
+                    rate_per_kg: 100_000.0, weight: 1.0, min_payment: 50_000_000.0,
                     return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 90) }),
                 },
             ],

@@ -409,8 +409,8 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
             exclusive_group: None,
             emergence: Some(EmergenceSpec {
                 year_range: (2011, 2014),
-                flavor: "A mining company wants asteroid samples on its bench and will pay for the \
-                         round trip".into(),
+                flavor: "A mining company wants survey packages on the asteroids it means to \
+                         claim, and will pay for the landing".into(),
                 cross_effects: Vec::new(),
             }),
             campaign: Some(CampaignSpec {
@@ -419,8 +419,9 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
                 interval_days_range: (365, 540),
                 discount_range: (0.0, 0.10),
                 program_names: vec![
-                    "Prospector Sample Return".into(),
+                    "Prospector Landers".into(),
                     "Regolith Assay Mission".into(),
+                    "Claim Stake Survey".into(),
                 ],
                 bid_window_days: 60,
                 lead_days_range: (730, 1_095),

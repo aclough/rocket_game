@@ -118,6 +118,16 @@ against player feedback.
 - Entry, Descent, and Landing features with as much detail and risk as launch
   has right now.  Heat shields, parachuets, and retropropulsion.  Reusable
   rocket stages.  Different rocket structure materials maybe.
+- **Cargo transfer between spacecraft** — a mission satisfied by a
+  combination of vehicles rather than one: a booster to orbit, a tug
+  out to the asteroid carrying a lander, the lander down for the sample
+  and back up to the tug, the tug home. The asteroid sample return
+  (Asteroid Prospecting was cut back to a landing during 25_2, 2026-11)
+  waits on this.
+- **Nonlinear staging** — a spacecraft that is not one stack burned in
+  order: ion engines for the cruise and a hypergolic thruster for the
+  landing on the same vehicle, a lander that returns to the stage that
+  carried it, side boosters. Pinned with the above during 25_2.
 - Animations for launch and landing.
 - Rework technilogical unlocks.
 - **Propellant depot loop** — depot module, fuel-delivery contracts,
@@ -141,7 +151,7 @@ against player feedback.
 - **Routes automation** — standing missions instead of one-off
   planning.
 - **Flight-model depth** — propellant boiloff; mid-route payload
-  detach; payload transfer between rockets; principled
+  detach; principled
   acceleration/gravity landing rules (all currently on TODO).
 - **Part wear & reusability**, **expanded solar system**, **rare
   seeded discoveries**, **laser power**, **loans/financing**, **Earth

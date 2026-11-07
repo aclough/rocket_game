@@ -7,7 +7,7 @@ possible. Reuse is `25_3`. Decisions already taken in the top-level
 plan: landers and capsules before reuse; heat shield, chutes and legs
 are stage attributes (chutes bought like panels); same abstraction as
 launch, no new test actions; no restarts, throttle floor per cycle; the
-campaigns are Orbital Foundry, Prospector Sample Return, Lunar Surface
+campaigns are Orbital Foundry, Asteroid Prospecting, Lunar Surface
 Program and COTS downmass, with long lead times; DinoSoar stays
 expendable; first splashdown ~60 %, first body landing ~35 %.
 
@@ -181,7 +181,7 @@ All three are stage attributes with mass and cost; none is a project.
   direct entries that skip the parking orbit, which is how a lunar or
   asteroid return actually comes home — `lunar_orbit → earth_surface`
   (TEI ~900 m/s, entry 11.0), `earth_escape → earth_surface` (0 m/s,
-  entry 11.2; the asteroid campaigns arrive this way, Bennu/Eros
+  entry 11.2; an asteroid return would arrive this way, Bennu/Eros
   12.0–12.5 carried on their own transfer → surface edges), and
   `mars_transfer → mars_surface` (0 m/s, entry 6.0; today's route
   would make you capture first). Airless edges are unchanged apart
@@ -311,7 +311,7 @@ every mission pays on landing.
 | archetype | from | destination | payload | per mission | missions | lead | notes |
 |---|---|---|---|---|---|---|---|
 | Orbital Foundry | 2010 | LEO, dwell 30–60 d, return to Earth | 200–600 kg | ~$12–25M | 3–6 every 90–180 d | 1–2 yr | Varda; steady from then on |
-| Prospector Sample Return | 2012 | an asteroid surface (Bennu, Eros), dwell, return | 300–800 kg | ~$150–250M | 1–2 | 2–3 yr | a mining company; rare, irreplaceable sample |
+| Asteroid Prospecting | 2012 | an asteroid surface (Bennu, Eros) | 300–800 kg | ~$100–120M | 1–2 | 2–3 yr | a mining company; a landing only — the sample return waits on cargo transfer between spacecraft (see the note after step 6) |
 | Lunar Surface Program | start | lunar surface | 500–2 000 kg | ~$120–200M | 3–5 every 180–360 d | 2–3 yr | government; failures draw hearings |
 | COTS downmass | with COTS | ISS (LEO), dwell, return | 500–1 500 kg | the COTS rate + a return premium | a share of resupply missions | as COTS | reliable once COTS is present |
 
@@ -470,6 +470,12 @@ vehicle will see.
    mission, like Ceres.
    CLAUDE: Prospector targets Bennu or Eros only; Vesta and Ceres are
    a different mission class and stay out.
+   USER (after testing step 6): a sample return is a booster, a tug
+   hauling a lander, the lander down and back to the tug, the tug home
+   — or one craft on ion engines out and a hypergolic thruster down.
+   Missions satisfied by a combination of spacecraft, and nonlinear
+   staging, are pinned in ROADMAP.md; for now the prospector is a
+   landing only.
 
 6. **Lander bot** needs a three-stage template; worth doing in this
    sub-plan, or measure the lunar program with the capsule bot's
@@ -869,7 +875,8 @@ Moon at $100k/kg, floor $120M, 3–5 missions every 180–360 d, lead
 kg to LEO for 30–60 days and home, $40k/kg floor $12M, 3–6 every
 90–180 d, lead 1–2 years), Prospector Sample Return (2011–2014, Bennu
 or Eros per program, 300–800 kg, $300k/kg floor $150M, 1–2 missions a
-year or so apart, lead 2–3 years, severity 1.9) and NASA Cargo Return
+year or so apart, lead 2–3 years, severity 1.9; cut back to a landing
+after testing, below) and NASA Cargo Return
 (2006–2010, 500–1 500 kg to the ISS for 30–90 days and home, $60k/kg
 floor $30M, 2–4 every 60–120 d, lead 6–12 months, severity 1.9). The
 crew market stays the strictly harshest (`severity_data_shape`), so the
@@ -889,3 +896,19 @@ income, as the plan asked. Checks: a foundry program carries a lead in range and
 LEO stop with a dwell in range onto its missions, a plain program is
 unchanged; the four archetypes are appended, campaign-only, with leads
 and valid stops; 100 seeds byte-identical.
+
+**After testing step 6 (2026-11-07).** The asteroid sample return
+asks for a mission flown by several spacecraft — a booster to orbit, a
+tug out with a lander, the lander down and back to the tug, the tug
+home — or one craft that cruises on ion engines and lands on a
+hypergolic thruster. Neither is a single stack burned in order, so
+the market is cut back to what the game can fly: **Asteroid
+Prospecting** lands 300–800 kg on Bennu or Eros at $150k/kg, floor
+$100M, severity 1.8, no return (`return_via: None`). Two features are
+pinned in ROADMAP.md to bring the return back: cargo transfer between
+spacecraft, and nonlinear staging. The NASA Cargo Return rate, which
+playtesting found low for a capsule that rendezvouses, dwells and comes
+home, rises from $60k/kg floor $30M to $100k/kg floor $50M. A save's
+market takes the fresh destination set whole when the template's
+destinations were redrawn (`refresh_market_pricing`), since live
+programs carry their own copy.
