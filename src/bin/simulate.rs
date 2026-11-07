@@ -201,6 +201,9 @@ fn main() -> ExitCode {
             fmt(payment, 1e6, "M"),
         );
         println!("{}", rocket_tycoon::sim::curve_line(&summaries));
+        if let Some(line) = rocket_tycoon::sim::landing_curve_line(&summaries) {
+            println!("{line}");
+        }
     }
 
     io::stdout().flush().ok();

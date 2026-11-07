@@ -287,7 +287,10 @@ pub(crate) fn realize_world_markets(
 /// What a modification changed, one weight per change: 1 for a stage
 /// added, removed, re-engined or given a different engine count; 0.5
 /// for a stage only resized (tankage, structure, fairing, power).
-fn modification_changes(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>]) -> Vec<f64> {
+fn modification_changes(
+    old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
+) -> Vec<(f64, crate::flaw::Words)> {
+    use crate::flaw::Words;
     let mut changes = Vec::new();
     let groups = old.len().max(new.len());
     for gi in 0..groups {
@@ -306,11 +309,16 @@ fn modification_changes(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stag
                         a.heat_shield.as_ref().map(|h| h.rating) != b.heat_shield.as_ref().map(|h| h.rating),
                         a.recovery.as_ref().map(|r| r.kind) != b.recovery.as_ref().map(|r| r.kind),
                         a.legs.is_some() != b.legs.is_some(),
-                        a.material != b.material,
                     ].iter().filter(|c| **c).count();
-                    changes.extend(std::iter::repeat_n(1.0, edl_changes));
+                    // A change to the way down rolls a flaw on the way down.
+                    changes.extend(std::iter::repeat_n((1.0, Words::Edl), edl_changes));
+                    let material_changed = a.material != b.material;
+                    if material_changed {
+                        changes.push((1.0, Words::Any));
+                    }
+                    let edl_changes = edl_changes + usize::from(material_changed);
                     if a.engine.id != b.engine.id || a.engine_count != b.engine_count {
-                        changes.push(1.0);
+                        changes.push((1.0, Words::Any));
                     } else if edl_changes > 0 {
                         // Counted above; the refit's mass moves with it.
                     } else if (a.propellant_mass_kg - b.propellant_mass_kg).abs() > 1e-9
@@ -318,11 +326,11 @@ fn modification_changes(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stag
                         || a.fairing.is_some() != b.fairing.is_some()
                         || a.power_sources.len() != b.power_sources.len()
                     {
-                        changes.push(0.5);
+                        changes.push((0.5, Words::Any));
                     }
                 }
                 (None, None) => {}
-                _ => changes.push(1.0),
+                _ => changes.push((1.0, Words::Any)),
             }
         }
     }
@@ -500,23 +508,31 @@ impl GameState {
         // vehicle-flavoured description.
         let per_change = self.balance.flaws.modification_flaw_prob_per_change;
         let mut new_flaws = 0usize;
-        for weight in changes {
+        let mut new_edl_flaws = 0usize;
+        for (weight, words) in changes {
             if self.seed.contingent_rng.gen::<f64>() < per_change * weight {
-                new_flaws += 1;
+                match words {
+                    crate::flaw::Words::Any => new_flaws += 1,
+                    crate::flaw::Words::Edl => new_edl_flaws += 1,
+                }
             }
         }
-        let new_flaw = new_flaws > 0;
-        for _ in 0..new_flaws {
+        let new_flaw = new_flaws + new_edl_flaws > 0;
+        // The ascent's new flaws roll their trigger; a flaw on the way
+        // down is always per flight.
+        let draws = std::iter::repeat_n(crate::flaw::Words::Any, new_flaws)
+            .chain(std::iter::repeat_n(crate::flaw::Words::Edl, new_edl_flaws));
+        for words in draws {
             let id = self.player_company.next_flaw_id.mint();
-            let trigger = if self.seed.contingent_rng.gen::<f64>()
-                < self.balance.flaws.rocket_endurance_fraction
+            let trigger = if words == crate::flaw::Words::Any
+                && self.seed.contingent_rng.gen::<f64>() < self.balance.flaws.rocket_endurance_fraction
             {
                 crate::flaw::FlawTrigger::PerDay
             } else {
                 crate::flaw::FlawTrigger::PerFlight
             };
-            let flaw = crate::flaw::generate_single_flaw(
-                crate::flaw::FlawDomain::Rocket, id, trigger, stage_groups, &features,
+            let flaw = crate::flaw::generate_single_flaw_from(
+                crate::flaw::FlawDomain::Rocket, id, trigger, stage_groups, &features, words,
                 &mut self.seed.contingent_rng, &self.balance.flaws,
             );
             // Re-borrow project (it was released across the rng calls).

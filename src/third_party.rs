@@ -218,7 +218,7 @@ pub fn generate_third_party_flaws(
     // the flying, so the engine mix gives way to the vendor mix.
     let mut cfg = flaws_cfg.clone();
     cfg.engine_exposure_mix = flaws_cfg.third_party_exposure_mix;
-    flaw::generate_flaws(flaw::FlawDomain::Engine(None), effective, 0, features, &mut rng, next_flaw_id, &cfg)
+    flaw::generate_flaws(flaw::FlawDomain::Engine(None), effective, 0, 0, features, &mut rng, next_flaw_id, &cfg)
 }
 
 #[cfg(test)]

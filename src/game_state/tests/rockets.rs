@@ -394,7 +394,7 @@ fn a_modification_keeps_the_flaws_it_had() {
     let mut rng: rand::rngs::StdRng = rand::SeedableRng::seed_from_u64(1);
     let mut ids = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(100);
     rp.flaws = crate::flaw::generate_flaws(
-        crate::flaw::FlawDomain::Rocket, 6, 3, &crate::flaw::rocket_features(&rp.design), &mut rng, &mut ids, &gs.balance.flaws,
+        crate::flaw::FlawDomain::Rocket, 6, 0, 3, &crate::flaw::rocket_features(&rp.design), &mut rng, &mut ids, &gs.balance.flaws,
     );
     assert!(rp.flaws.len() >= 3, "fixture premise: a few flaws, {}", rp.flaws.len());
     rp.flaws[0].discovered = true;
@@ -420,32 +420,56 @@ fn a_modification_keeps_the_flaws_it_had() {
 }
 
 /// EDL hardware is its own opportunity for flaws: each piece on the
-/// landing stage raises the complexity the draw comes from by one, and
-/// fitting one by modification is a full change, as a new engine is
-/// (25_2_EDL_CORE.md §5.1).
+/// landing stage is its own EDL complexity — drawn as flaws on the way
+/// down, on top of the ascent's — and fitting one by modification is a
+/// full change, as a new engine is, worded from the way down
+/// (25_2_EDL_CORE.md §2.2, §5.1).
 #[test]
 fn edl_hardware_is_its_own_opportunity_for_flaws() {
+    use crate::flaw::Words;
     use crate::project::Designable;
     use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
     let gs = GameState::new("Test".into(), 3);
     let (design, _) = super::make_three_stage_design();
-    let base = design.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance);
-    assert_eq!(base, 5);
+    assert_eq!(design.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 5);
+    assert_eq!(design.edl_flaw_complexity(&gs.balance), 0);
     let mut lander = design.clone();
     let top = &mut lander.stage_groups[2][0];
     top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
     top.legs = Some(Legs { mass_kg: 20.0 });
-    assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 7, "a burn and legs");
+    assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 5, "the ascent's complexity is untouched");
+    let w = gs.balance.edl.edl_complexity;
+    assert_eq!(lander.edl_flaw_complexity(&gs.balance), w.landing_burn + w.legs, "a burn and legs");
     let top = &mut lander.stage_groups[2][0];
     top.heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
     top.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
-    assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 9, "and a shield and a canopy");
+    assert_eq!(lander.edl_flaw_complexity(&gs.balance), w.landing_burn + w.legs + w.heat_shield + w.canopy, "and a shield and a canopy");
     let changes = super::super::modification_changes(&design.stage_groups, &lander.stage_groups);
-    assert_eq!(changes, vec![1.0, 1.0, 1.0, 1.0], "four full changes, not a resize: {changes:?}");
+    assert_eq!(changes, vec![(1.0, Words::Edl); 4], "four full changes on the way down, not a resize: {changes:?}");
+
+    // The EDL complexity draws flaws on the way down, on top of the
+    // ascent's, which are what they were.
+    let features = crate::flaw::rocket_features(&lander);
+    let draw = |edl: u32| {
+        let mut rng: rand::rngs::StdRng = rand::SeedableRng::seed_from_u64(9);
+        let mut ids = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(1);
+        crate::flaw::generate_flaws(crate::flaw::FlawDomain::Rocket, 6, edl, 3, &features, &mut rng, &mut ids, &gs.balance.flaws)
+    };
+    let plain = draw(0);
+    let with_edl = draw(4);
+    let words = |fs: &[crate::flaw::Flaw]| fs.iter().map(|f| (f.description.clone(), f.phase)).collect::<Vec<_>>();
+    assert_eq!(words(&with_edl[..plain.len()]), words(&plain), "the ascent's flaws first, unchanged");
+    assert!(with_edl.len() > plain.len(), "and then the way down's");
+    for f in &with_edl[plain.len()..] {
+        assert!(f.phase.is_edl(), "{:?}: {}", f.phase, f.description);
+        assert_eq!(f.trigger, crate::flaw::FlawTrigger::PerFlight);
+        assert_eq!(f.stage_group, Some(2));
+    }
 }
 
 #[test]
 fn modification_flaw_rolls_scale_with_the_changes_made() {
+    use crate::flaw::Words;
     let (design, engine_projects) = make_three_stage_design();
     let old = design.stage_groups.clone();
     // Unchanged: nothing to roll.
@@ -453,16 +477,16 @@ fn modification_flaw_rolls_scale_with_the_changes_made() {
     // A resized tank is half a change.
     let mut resized = old.clone();
     resized[0][0].propellant_mass_kg *= 1.1;
-    assert_eq!(super::super::modification_changes(&old, &resized), vec![0.5]);
+    assert_eq!(super::super::modification_changes(&old, &resized), vec![(0.5, Words::Any)]);
     // A new engine on an old stage (Falcon 1 flight 3) is one change,
     // and another engine on the stage is another.
     let mut re_engined = old.clone();
     re_engined[1][0].engine = engine_projects[1].design.clone();
     re_engined[0][0].engine_count += 1;
-    assert_eq!(super::super::modification_changes(&old, &re_engined), vec![1.0, 1.0]);
+    assert_eq!(super::super::modification_changes(&old, &re_engined), vec![(1.0, Words::Any); 2]);
     // Dropping the third stage is a change too.
     let mut dropped = old.clone();
     dropped.pop();
-    assert_eq!(super::super::modification_changes(&old, &dropped), vec![1.0]);
+    assert_eq!(super::super::modification_changes(&old, &dropped), vec![(1.0, Words::Any)]);
 }
 

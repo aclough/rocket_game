@@ -1487,6 +1487,30 @@ mod tests {
         assert_eq!(roll.discoveries[0].2, FlawId(1));
     }
 
+    /// A flaw on the way down hides from the ground by the EDL
+    /// discovery penalty — and not from a landing's flight review.
+    #[test]
+    fn edl_flaws_hide_from_the_ground_by_the_penalty() {
+        use crate::flaw::{FlawExposure, FlawPhase};
+        use crate::project::{DesignProject, DesignStatus};
+        let mut cfg = crate::balance_config::BalanceConfig::default();
+        assert_eq!(cfg.flaws.edl_discovery_penalty, 0.0, "the default treats EDL flaws like any other");
+        cfg.flaws.edl_discovery_penalty = 4.0;
+        let mut flaw = rocket_flaw(1, FlawPhase::Landing, 0);
+        flaw.stage_group = None;
+        flaw.exposure = FlawExposure::Integrated;
+        flaw.discovery_roll = 0.0;
+        let mut ep = make_engine_project(1, vec![flaw.clone()]);
+        ep.status = DesignStatus::Testing { work_completed: 0.0 };
+        let exponent = |ep: &EngineProject, f: &crate::flaw::Flaw| DesignProject::<EngineDesign>::discovery_exponent_for(f, ep.flight_review.as_ref(), 0, ep.test_difficulty, &cfg.flaws);
+        assert_eq!(exponent(&ep, &flaw), cfg.flaws.discovery_exponent_integrated + 4.0);
+        let mut ascent = flaw.clone();
+        ascent.phase = FlawPhase::Burn;
+        assert_eq!(exponent(&ep, &ascent), cfg.flaws.discovery_exponent_integrated);
+        ep.open_flight_review(vec![(FlawPhase::Landing, 0)], false, &cfg.flaws);
+        assert_eq!(exponent(&ep, &flaw), cfg.flaws.discovery_exponent_flight_review);
+    }
+
     /// An open review rolls the flaws it covers at the review exponent
     /// for exactly the configured number of testing cycles, then lapses.
     #[test]

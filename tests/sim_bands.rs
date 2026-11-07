@@ -40,7 +40,7 @@
 
 use rocket_tycoon::balance_config::BalanceConfig;
 use rocket_tycoon::policy::policy_by_name;
-use rocket_tycoon::sim::{run_seed, RunSummary};
+use rocket_tycoon::sim::{landing_curve_by_ordinal, run_seed, RunSummary};
 
 /// The fleet-level bands — bankruptcies, seeds keeping $25M, seeds
 /// profitable, seeds with a profitable year, aggregate success — were
@@ -93,11 +93,48 @@ fn fleet_line(tag: &str, summaries: &[RunSummary]) -> String {
     let mut counts: Vec<usize> = summaries.iter().map(|s| s.launches).collect();
     counts.sort_unstable();
     let median = counts.get(n / 2).copied().unwrap_or(0);
-    format!(
+    let mut line = format!(
         "[fleet {tag}] bankrupt {bankrupt}/{n}, kept $25M {kept}/{n}, profitable {profitable}/{n}, \
          profitable year {fpy}/{n}, aggregate success {:.1}%, median launches {median}",
         if launches == 0 { 0.0 } else { successes as f64 / launches as f64 * 100.0 },
-    )
+    );
+    // The EDL bots add their landings: how many worlds landed at all,
+    // the intact rate, and the first-landing rate the plan bands.
+    if let Some(l) = landing_figures(summaries) {
+        line.push_str(&format!(
+            ", landed in {}/{n} worlds, {} landings {:.1}% intact, first landing {:.0}% ({}/{})",
+            l.worlds, l.landings, l.intact_rate * 100.0, l.first_rate * 100.0, l.first_ok, l.first_n,
+        ));
+    }
+    line
+}
+
+/// The landing figures of a strategy bot over its runs, or `None` when
+/// nothing came down.
+struct LandingFigures {
+    worlds: usize,
+    landings: usize,
+    intact_rate: f64,
+    first_ok: usize,
+    first_n: usize,
+    first_rate: f64,
+}
+
+fn landing_figures(summaries: &[RunSummary]) -> Option<LandingFigures> {
+    let landings: usize = summaries.iter().map(|s| s.landing_outcomes.len()).sum();
+    if landings == 0 {
+        return None;
+    }
+    let intact: usize = summaries.iter().map(|s| s.landing_outcomes.iter().filter(|o| **o).count()).sum();
+    let (_, first_ok, first_n) = landing_curve_by_ordinal(summaries)[0];
+    Some(LandingFigures {
+        worlds: summaries.iter().filter(|s| !s.landing_outcomes.is_empty()).count(),
+        landings,
+        intact_rate: intact as f64 / landings as f64,
+        first_ok,
+        first_n,
+        first_rate: if first_n == 0 { 0.0 } else { first_ok as f64 / first_n as f64 },
+    })
 }
 
 /// The bands a strategy bot must hold (24_STRATEGIES.md §3): it must
@@ -107,15 +144,43 @@ fn fleet_line(tag: &str, summaries: &[RunSummary]) -> String {
 /// measurement with seed-noise room.
 struct StrategyBands {
     policy: &'static str,
+    /// Years per world: 8 for the launch bots; the EDL bots run 12,
+    /// since the programs they land for emerge from 2006 on.
+    years: u32,
     bankrupt_max: f64,
     profitable_year_min: f64,
     median_launches_min: usize,
     aggregate_min: f64,
+    /// The landing bands (25_2_EDL_CORE.md §2.6), for the bots that
+    /// come down: worlds that landed at all, the intact-landing rate,
+    /// and a ceiling on it — a landing should stay a risk, so a knob
+    /// drift that makes it a certainty trips the band as surely as one
+    /// that makes it a coin toss.
+    landing: Option<LandingBands>,
+}
+
+struct LandingBands {
+    worlds_landed_min: usize,
+    intact_min: f64,
+    intact_max: f64,
 }
 
 fn assert_strategy_bands(b: &StrategyBands) {
-    let summaries: Vec<RunSummary> = (1..=200).map(|seed| run_policy(b.policy, seed, 8).0).collect();
+    let summaries: Vec<RunSummary> = (1..=200).map(|seed| run_policy(b.policy, seed, b.years).0).collect();
     println!("{}", fleet_line(b.policy, &summaries));
+    if let Some(lb) = &b.landing {
+        let p = b.policy;
+        let l = landing_figures(&summaries);
+        let worlds = l.as_ref().map_or(0, |l| l.worlds);
+        fleet_band(worlds >= lb.worlds_landed_min,
+            format!("{p}: landed in only {worlds}/200 worlds (band >= {})", lb.worlds_landed_min));
+        if let Some(l) = l {
+            fleet_band(l.intact_rate >= lb.intact_min,
+                format!("{p}: {:.1}% of landings intact (band >= {:.0}%)", l.intact_rate * 100.0, lb.intact_min * 100.0));
+            fleet_band(l.intact_rate <= lb.intact_max,
+                format!("{p}: {:.1}% of landings intact (band <= {:.0}%; landing should stay a risk)", l.intact_rate * 100.0, lb.intact_max * 100.0));
+        }
+    }
     let n = summaries.len() as f64;
     let bankrupt = summaries.iter().filter(|s| s.bankrupt).count();
     let fpy = summaries.iter().filter(|s| s.first_profitable_year.is_some()).count();
@@ -144,7 +209,7 @@ fn assert_strategy_bands(b: &StrategyBands) {
 #[ignore = "200-seed smallsat bands; run with `cargo test -- --ignored`"]
 fn smallsat_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "smallsat", bankrupt_max: 0.25, profitable_year_min: 0.50, median_launches_min: 10, aggregate_min: 0.80,
+        policy: "smallsat", years: 8, landing: None, bankrupt_max: 0.25, profitable_year_min: 0.50, median_launches_min: 10, aggregate_min: 0.80,
     });
 }
 
@@ -156,7 +221,7 @@ fn smallsat_bands_200_seeds() {
 #[ignore = "200-seed methalox bands; run with `cargo test -- --ignored`"]
 fn methalox_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "methalox", bankrupt_max: 0.15, profitable_year_min: 0.80, median_launches_min: 6, aggregate_min: 0.80,
+        policy: "methalox", years: 8, landing: None, bankrupt_max: 0.15, profitable_year_min: 0.80, median_launches_min: 6, aggregate_min: 0.80,
     });
 }
 
@@ -171,7 +236,31 @@ fn methalox_bands_200_seeds() {
 #[ignore = "200-seed solid bands; run with `cargo test -- --ignored`"]
 fn solid_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "solid", bankrupt_max: 0.15, profitable_year_min: 0.65, median_launches_min: 4, aggregate_min: 0.70,
+        policy: "solid", years: 8, landing: None, bankrupt_max: 0.15, profitable_year_min: 0.65, median_launches_min: 4, aggregate_min: 0.70,
+    });
+}
+
+/// The capsule bot (25_2_EDL_CORE.md step 7): the medium vehicle under
+/// a capsule stage, bidding the Orbital Foundry and NASA Cargo Return.
+/// Measured 200 × 12: see the step 7 record.
+#[test]
+#[ignore = "200-seed capsule bands; run with `cargo test -- --ignored`"]
+fn capsule_bands_200_seeds() {
+    assert_strategy_bands(&StrategyBands {
+        policy: "capsule", years: 12, bankrupt_max: 0.25, profitable_year_min: 0.85, median_launches_min: 15, aggregate_min: 0.85,
+        landing: Some(LandingBands { worlds_landed_min: 60, intact_min: 0.65, intact_max: 0.95 }),
+    });
+}
+
+/// The lander bot (step 7): a heavier stack under a hypergolic lander
+/// stage, bidding the Lunar Surface Program. Measured 200 × 12: see
+/// the step 7 record.
+#[test]
+#[ignore = "200-seed lander bands; run with `cargo test -- --ignored`"]
+fn lander_bands_200_seeds() {
+    assert_strategy_bands(&StrategyBands {
+        policy: "lander", years: 12, bankrupt_max: 0.25, profitable_year_min: 0.85, median_launches_min: 12, aggregate_min: 0.85,
+        landing: Some(LandingBands { worlds_landed_min: 20, intact_min: 0.60, intact_max: 0.95 }),
     });
 }
 

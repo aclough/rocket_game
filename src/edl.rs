@@ -45,6 +45,18 @@ pub fn edl_item_count(design: &RocketDesign) -> u32 {
     })
 }
 
+/// The complexity a design's flaws on the way down are drawn from: each
+/// EDL item on the top stage at its configured worth.
+pub fn edl_complexity(design: &RocketDesign, cfg: &EdlConfig) -> u32 {
+    design.stage_groups.last().and_then(|g| g.first()).map_or(0, |s| {
+        let w = &cfg.edl_complexity;
+        s.landing.is_some() as u32 * w.landing_burn
+            + s.legs.is_some() as u32 * w.legs
+            + s.heat_shield.is_some() as u32 * w.heat_shield
+            + s.recovery.is_some() as u32 * w.canopy
+    })
+}
+
 /// The entry speed an aerobraked leg `from → to` would start at for a
 /// design whose top group carries a heat shield (25_2_EDL_CORE.md
 /// §2.3). Whatever is active makes the targeting burn; the stages

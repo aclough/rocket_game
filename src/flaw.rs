@@ -57,6 +57,11 @@ pub enum FlawPhase {
 }
 
 impl FlawPhase {
+    /// A phase on the way down: entry, descent or landing.
+    pub fn is_edl(self) -> bool {
+        matches!(self, FlawPhase::Entry | FlawPhase::Descent | FlawPhase::Landing)
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             FlawPhase::Ignition => "ignition",
@@ -351,15 +356,40 @@ impl FlawDomain {
     }
 }
 
+/// Which entries a flaw may be worded from (25_2_EDL_CORE.md §2.2):
+/// any that fit the design, or only those on the way down. A design's
+/// EDL items draw their flaws with `Edl`, so a lander's extra risk is a
+/// landing risk and not more of the ascent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Words {
+    Any,
+    Edl,
+}
+
+impl Words {
+    fn admits(self, entry: &FlawEntry) -> bool {
+        match self {
+            Words::Any => true,
+            Words::Edl => entry.phase.is_edl(),
+        }
+    }
+}
+
 /// Generate the flaws of a newly completed design.
 ///
 /// The count is drawn from a gaussian centred on `effective_complexity`
 /// (stddev `cfg.count_stddev`), floored at zero. Each flaw then rolls
 /// its trigger (domains with endurance flaws only), then the shared
-/// probability core, then a description from the domain's pool.
+/// probability core, then a description from the domain's pool. A
+/// design with EDL items draws a second count centred on
+/// `edl_complexity`, every one of them a flaw on the way down (always
+/// per flight: nothing wears out while landing); a design without
+/// draws nothing more, so its stream is what it always was.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_flaws(
     domain: FlawDomain,
     effective_complexity: u32,
+    edl_complexity: u32,
     stage_groups: usize,
     features: &[Feature],
     rng: &mut StdRng,
@@ -370,14 +400,22 @@ pub fn generate_flaws(
     let count_f = gaussian_sample(mean, cfg.count_stddev, rng);
     let count = count_f.round().max(0.0) as u32;
 
-    (0..count).map(|_| {
+    let mut flaws: Vec<Flaw> = (0..count).map(|_| {
         let id = next_flaw_id.mint();
         let trigger = match domain.endurance_fraction(cfg) {
             Some(fraction) if rng.gen::<f64>() < fraction => FlawTrigger::PerDay,
             _ => FlawTrigger::PerFlight,
         };
         generate_single_flaw(domain, id, trigger, stage_groups, features, rng, cfg)
-    }).collect()
+    }).collect();
+    if edl_complexity > 0 {
+        let edl_count = gaussian_sample(edl_complexity as f64, cfg.count_stddev, rng).round().max(0.0) as u32;
+        flaws.extend((0..edl_count).map(|_| {
+            let id = next_flaw_id.mint();
+            generate_single_flaw_from(domain, id, FlawTrigger::PerFlight, stage_groups, features, Words::Edl, rng, cfg)
+        }));
+    }
+    flaws
 }
 
 /// The description's pool entry sets the phase, exposure and arming;
@@ -388,10 +426,21 @@ pub fn generate_single_flaw(
     domain: FlawDomain, id: FlawId, trigger: FlawTrigger, stage_groups: usize, features: &[Feature],
     rng: &mut StdRng, cfg: &FlawsConfig,
 ) -> Flaw {
+    generate_single_flaw_from(domain, id, trigger, stage_groups, features, Words::Any, rng, cfg)
+}
+
+/// `generate_single_flaw` worded from `words`: the consequence is drawn
+/// among the classes that have such words for this design, and the
+/// entry among them.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_single_flaw_from(
+    domain: FlawDomain, id: FlawId, trigger: FlawTrigger, stage_groups: usize, features: &[Feature],
+    words: Words, rng: &mut StdRng, cfg: &FlawsConfig,
+) -> Flaw {
     let pool = FlawPool::for_flaw(domain, trigger);
-    let (consequence, activation_chance, discovery_roll) = roll_flaw_core(domain, pool, rng, cfg);
+    let (consequence, activation_chance, discovery_roll) = roll_flaw_core(domain, pool, words, features, rng, cfg);
     let wanted = draw_exposure(&cfg.exposure_mix(domain), rng);
-    let entry = pool.pick(&consequence, wanted, features, rng);
+    let entry = pool.pick(&consequence, wanted, features, words, rng);
     let phase = if trigger == FlawTrigger::PerDay { FlawPhase::Endurance } else { entry.phase };
     let stage_group = (domain == FlawDomain::Rocket && trigger == FlawTrigger::PerFlight)
         .then(|| stage_group_for(phase, stage_groups, rng));
@@ -418,9 +467,12 @@ pub fn generate_single_flaw(
 
 /// Draw a consequence from the domain's weights, redrawing without a
 /// class the pool has no words for (endurance pools have no pad
-/// aborts; reactors lose no payloads). Magnitudes come from the config
-/// ranges.
-fn draw_consequence(domain: FlawDomain, pool: &FlawPool, rng: &mut StdRng, cfg: &FlawsConfig) -> FlawConsequence {
+/// aborts; reactors lose no payloads) — and, drawing EDL words, without
+/// a class that has none fitting the design on the way down. Magnitudes
+/// come from the config ranges.
+fn draw_consequence(
+    domain: FlawDomain, pool: &FlawPool, words: Words, features: &[Feature], rng: &mut StdRng, cfg: &FlawsConfig,
+) -> FlawConsequence {
     let mut weights = cfg.consequence_weights(domain);
     let shape = |k: usize, rng: &mut StdRng| match k {
         0 => FlawConsequence::PerformanceDegradation(rng.gen_range(cfg.degradation_min..cfg.degradation_max)),
@@ -437,7 +489,11 @@ fn draw_consequence(domain: FlawDomain, pool: &FlawPool, rng: &mut StdRng, cfg: 
         let probe = match k { 0 => FlawConsequence::PerformanceDegradation(0.0), 1 => FlawConsequence::EngineLoss,
             2 => FlawConsequence::StageLoss, 3 => FlawConsequence::PadAbort { delay_days: 0 },
             4 => FlawConsequence::PayloadLoss, _ => FlawConsequence::PowerDraw(0.0) };
-        if pool.entries(&probe).is_empty() {
+        let has_words = match words {
+            Words::Any => !pool.entries(&probe).is_empty(),
+            Words::Edl => pool.entries(&probe).iter().any(|e| words.admits(e) && e.fits(features)),
+        };
+        if !has_words {
             *w = 0.0;
         }
     }
@@ -487,8 +543,10 @@ fn draw_exposure(mix: &[f64; 3], rng: &mut StdRng) -> FlawExposure {
 /// the discovery draw is a plain uniform, raised to the exposure's
 /// exponent and scaled by sqrt(activation) when a cycle rolls it
 /// (`Flaw::discovery_probability`).
-fn roll_flaw_core(domain: FlawDomain, pool: &FlawPool, rng: &mut StdRng, cfg: &FlawsConfig) -> (FlawConsequence, f64, f64) {
-    let consequence = draw_consequence(domain, pool, rng, cfg);
+fn roll_flaw_core(
+    domain: FlawDomain, pool: &FlawPool, words: Words, features: &[Feature], rng: &mut StdRng, cfg: &FlawsConfig,
+) -> (FlawConsequence, f64, f64) {
+    let consequence = draw_consequence(domain, pool, words, features, rng, cfg);
 
     let activation_chance: f64 = rng.gen::<f64>().powf(cfg.activation_exponent);
     let discovery_roll: f64 = rng.gen();
@@ -652,13 +710,18 @@ impl FlawPool {
         }
     }
 
-    /// One entry for `consequence` that fits `features`, of exposure
-    /// `wanted` when the pool has one, drawn uniformly. Falls back to
-    /// any fitting entry of the consequence, and (never, by
-    /// `pool_coverage`) to any entry at all.
-    fn pick(&self, consequence: &FlawConsequence, wanted: FlawExposure, features: &[Feature], rng: &mut StdRng) -> &'static FlawEntry {
+    /// One entry for `consequence` that fits `features` and `words`, of
+    /// exposure `wanted` when the pool has one, drawn uniformly. Falls
+    /// back to any fitting entry of the consequence, then to any of the
+    /// words, and (never, by `pool_coverage`) to any entry at all.
+    fn pick(
+        &self, consequence: &FlawConsequence, wanted: FlawExposure, features: &[Feature], words: Words, rng: &mut StdRng,
+    ) -> &'static FlawEntry {
         let entries = self.entries(consequence);
-        let mut fitting: Vec<&'static FlawEntry> = entries.iter().filter(|e| e.fits(features)).collect();
+        let mut fitting: Vec<&'static FlawEntry> = entries.iter().filter(|e| words.admits(e) && e.fits(features)).collect();
+        if fitting.is_empty() {
+            fitting = entries.iter().filter(|e| words.admits(e)).collect();
+        }
         if fitting.is_empty() {
             fitting = entries.iter().collect();
         }
@@ -1143,7 +1206,7 @@ mod tests {
         for seed in 0..trials {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-            let flaws = generate_flaws(FlawDomain::Engine(None), 7, 0, &[], &mut rng, &mut next_id, &cfg());
+            let flaws = generate_flaws(FlawDomain::Engine(None), 7, 0, 0, &[], &mut rng, &mut next_id, &cfg());
             total += flaws.len() as u32;
         }
         let avg = total as f64 / trials as f64;
@@ -1158,7 +1221,7 @@ mod tests {
         for seed in 0..1000 {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-            let flaws = generate_flaws(FlawDomain::Engine(None), 2, 0, &[], &mut rng, &mut next_id, &cfg());
+            let flaws = generate_flaws(FlawDomain::Engine(None), 2, 0, 0, &[], &mut rng, &mut next_id, &cfg());
             if flaws.is_empty() {
                 found_zero = true;
                 break;
@@ -1171,7 +1234,7 @@ mod tests {
     fn test_flaw_ids_are_sequential() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(10);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 6, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 6, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for (i, flaw) in flaws.iter().enumerate() {
             assert_eq!(flaw.id, FlawId(10 + i as u64));
         }
@@ -1182,7 +1245,7 @@ mod tests {
     fn test_flaws_start_undiscovered() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 8, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 8, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for flaw in &flaws {
             assert!(!flaw.discovered);
         }
@@ -1192,7 +1255,7 @@ mod tests {
     fn test_activation_chance_in_range() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 9, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 9, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for flaw in &flaws {
             assert!(flaw.activation_chance >= 0.0, "activation_chance should be non-negative");
             assert!(flaw.activation_chance <= 1.0, "activation_chance should be <= 1");
@@ -1204,7 +1267,7 @@ mod tests {
         // With random^2, most values should be below 0.5
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 100, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 100, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         let below_half = flaws.iter().filter(|f| f.activation_chance < 0.5).count();
         assert!(
             below_half as f64 / flaws.len() as f64 > 0.6,
@@ -1217,7 +1280,7 @@ mod tests {
     fn test_discovery_probability_bounded_by_sqrt_activation() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 9, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 9, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for flaw in &flaws {
             let p = flaw.discovery_probability(cfg().discovery_exponent(flaw.exposure));
             assert!(
@@ -1233,7 +1296,7 @@ mod tests {
     fn test_roll_discoveries() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let mut flaws = generate_flaws(FlawDomain::Engine(None), 8, 0, &[], &mut rng, &mut next_id, &cfg());
+        let mut flaws = generate_flaws(FlawDomain::Engine(None), 8, 0, 0, &[], &mut rng, &mut next_id, &cfg());
 
         // Force a near-certain discovery on the first flaw for testing
         if !flaws.is_empty() {
@@ -1317,7 +1380,7 @@ mod tests {
     fn test_rocket_flaws_have_per_day() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Rocket, 10, 3, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Rocket, 10, 0, 3, &[], &mut rng, &mut next_id, &cfg());
         let per_day_count = flaws.iter().filter(|f| f.trigger == FlawTrigger::PerDay).count();
         // With 30% chance and ~10 flaws, expect ~3 PerDay (allow 0-8 for randomness)
         assert!(per_day_count > 0, "Should have some PerDay flaws");
@@ -1334,7 +1397,7 @@ mod tests {
         for seed in 0..200 {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-            for flaw in generate_flaws(FlawDomain::Reactor, 10, 0, &[], &mut rng, &mut next_id, &cfg()) {
+            for flaw in generate_flaws(FlawDomain::Reactor, 10, 0, 0, &[], &mut rng, &mut next_id, &cfg()) {
                 match flaw.trigger {
                     FlawTrigger::PerDay => per_day += 1,
                     FlawTrigger::PerFlight => per_flight += 1,
@@ -1355,7 +1418,7 @@ mod tests {
         for seed in 0..trials {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-            let flaws = generate_flaws(FlawDomain::Reactor, 8, 0, &[], &mut rng, &mut next_id, &cfg());
+            let flaws = generate_flaws(FlawDomain::Reactor, 8, 0, 0, &[], &mut rng, &mut next_id, &cfg());
             total += flaws.len() as u32;
         }
         let avg = total as f64 / trials as f64;
@@ -1366,7 +1429,7 @@ mod tests {
     fn test_reactor_flaws_ids_sequential_and_undiscovered() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(5);
-        let flaws = generate_flaws(FlawDomain::Reactor, 9, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Reactor, 9, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for (i, flaw) in flaws.iter().enumerate() {
             assert_eq!(flaw.id, FlawId(5 + i as u64));
             assert!(!flaw.discovered);
@@ -1378,7 +1441,7 @@ mod tests {
     fn test_engine_flaws_all_per_flight() {
         let mut rng = test_rng();
         let mut next_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
-        let flaws = generate_flaws(FlawDomain::Engine(None), 10, 0, &[], &mut rng, &mut next_id, &cfg());
+        let flaws = generate_flaws(FlawDomain::Engine(None), 10, 0, 0, &[], &mut rng, &mut next_id, &cfg());
         for flaw in &flaws {
             assert_eq!(flaw.trigger, FlawTrigger::PerFlight,
                 "Engine flaws should all be PerFlight");
@@ -1503,7 +1566,7 @@ mod description_pool_tests {
         for seed in 0..40u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<FlawId>::starting_at(0);
-            for f in generate_flaws(FlawDomain::Rocket, 8, 3, &[], &mut rng, &mut next_id, &cfg) {
+            for f in generate_flaws(FlawDomain::Rocket, 8, 0, 3, &[], &mut rng, &mut next_id, &cfg) {
                 match f.trigger {
                     FlawTrigger::PerDay => {
                         assert_eq!(f.phase, FlawPhase::Endurance);
@@ -1520,7 +1583,7 @@ mod description_pool_tests {
                     }
                 }
             }
-            for f in generate_flaws(FlawDomain::Engine(None), 8, 0, &[], &mut rng, &mut next_id, &cfg) {
+            for f in generate_flaws(FlawDomain::Engine(None), 8, 0, 0, &[], &mut rng, &mut next_id, &cfg) {
                 assert_eq!(f.stage_group, None, "engine flaws are not pinned to a stage");
             }
         }
@@ -1568,7 +1631,7 @@ mod description_pool_tests {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<FlawId>::starting_at(0);
             for (is_rocket, domain) in [(true, FlawDomain::Rocket), (false, FlawDomain::Engine(None))] {
-                for f in generate_flaws(domain, 8, 3, &[], &mut rng, &mut next_id, &cfg) {
+                for f in generate_flaws(domain, 8, 0, 3, &[], &mut rng, &mut next_id, &cfg) {
                     assert_eq!(Some(f.exposure), exposure_for_description(&f.description));
                     *counts.entry((is_rocket, f.exposure)).or_default() += 1;
                 }
@@ -1815,7 +1878,7 @@ mod description_pool_tests {
         for seed in 0..80u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut next_id = crate::id::IdAllocator::<FlawId>::starting_at(0);
-            for f in generate_flaws(FlawDomain::Rocket, 12, 3, &ALL_ROCKET_FEATURES, &mut rng, &mut next_id, &cfg) {
+            for f in generate_flaws(FlawDomain::Rocket, 12, 0, 3, &ALL_ROCKET_FEATURES, &mut rng, &mut next_id, &cfg) {
                 match f.consequence {
                     FlawConsequence::PadAbort { delay_days } => {
                         saw[0] = true;
@@ -1834,7 +1897,7 @@ mod description_pool_tests {
                         FlawConsequence::PerformanceDegradation(_) | FlawConsequence::EngineLoss | FlawConsequence::StageLoss));
                 }
             }
-            for f in generate_flaws(FlawDomain::Engine(None), 12, 0, &gg_kerolox(), &mut rng, &mut next_id, &cfg) {
+            for f in generate_flaws(FlawDomain::Engine(None), 12, 0, 0, &gg_kerolox(), &mut rng, &mut next_id, &cfg) {
                 if let FlawConsequence::PowerDraw(w) = f.consequence {
                     saw[2] = true;
                     assert!(w >= cfg.power_draw_w[0] && w < cfg.power_draw_w[1]);

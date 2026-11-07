@@ -137,12 +137,22 @@ All three are stage attributes with mass and cost; none is a project.
 - **Landing engines** — `Stage.landing_engines: u8`, how many of the
   group's engines light for the landing burn (default 1), set in the
   designer; what the hover and hoverslam gates read.
-- **EDL complexity** — a design with any EDL feature has its flaw
-  complexity raised (`edl_complexity_bonus`, +2 to start, config), so
-  it draws EDL flaws on top of its ascent flaws rather than instead of
-  them. This is the knob the curves are tuned with, with the exposure
-  mix: EDL entries lean `Integrated` / `Analysis`, which the stand
-  finds slowly.
+- **EDL complexity** — a design's EDL items (a landing burn, a
+  shield, a canopy, legs) are a second flaw complexity
+  (`EdlConfig::edl_complexity`, a worth per item kind: the landing
+  burn 3, legs, shield and canopy 1 each), drawn as a
+  second count of flaws worded from the way down only
+  (`flaw::Words::Edl`: Entry / Descent / Landing entries, always per
+  flight), on top of the ascent's count, which is what it always was.
+  Step 7 found the first form of this — the items raising the one
+  complexity — added mostly ascent flaws, since EDL entries are a small
+  part of the pool, and moved the landing curve not at all. A
+  modification that changes the way down rolls its flaw from the way
+  down too. This is the knob the landing curves are tuned with, with
+  the exposure mix (EDL entries lean `Integrated` / `Analysis`, which
+  the stand finds slowly) and `FlawsConfig::edl_discovery_penalty`,
+  added to the ground exponent of an EDL flaw (0 to start: the sweep
+  at step 7 showed it moves little while the items draw few flaws).
 
 ### 2.3 Physics gates
 
@@ -324,17 +334,31 @@ vehicle will see.
 ### 2.6 Bots and bands
 
 - `capsule`: the medium bot's vehicle with a third, capsule stage
-  (steel skin, LEO-rated shield, Parachutes, no legs) that bids Orbital
-  Foundry and COTS downmass; its first-splashdown rate is the band
-  (~60 %).
-- `lander`: the medium vehicle under a pressure-fed hypergolic lander
-  stage with legs that bids the Lunar Surface Program; first landing
-  ~35 %. The bot template takes a third stage (`stages:
-  Vec<BotStage>` and an engine per stage); the two-stage templates
-  behave as before (oracle).
-- Both curves measured at 200 seeds and banded under the measurement;
-  the launch bands stay as they are (these bots launch the same
-  vehicle); the flaws retune's slack may be spent here.
+  (steel skin, LEO-rated shield, Parachutes, no legs, the upper
+  family's bell for the deorbit burn, 300 kg of propellant) that bids
+  Orbital Foundry and NASA Cargo Return; its first-splashdown rate is
+  the band (~60 % was the guess).
+- `lander`: the medium bot's engine families on a heavier stack —
+  three boosters under 140 t, one upper bell under 25 t — under a
+  pressure-fed hypergolic lander stage (2.5 t, a 0.7-scale engine, a
+  hoverslam 1 m/s² over hover) with legs that bids the Lunar Surface
+  Program; ~590 kg to the lunar surface, so the 500 kg blocks. The
+  medium vehicle itself lands nothing: its upper stage is spent
+  reaching orbit and a 3 t hypergolic stage cannot do 6 km/s from
+  there alone. Four engineering teams (one per project: with three,
+  the family left idle never gets its flaw revised and the readiness
+  gate never opens) and one vehicle on the shelf (`stock_target`,
+  2 for the rest), which took bankruptcies from 3/20 to 2/20. First
+  landing ~35 % was the guess.
+- The bot template takes `engines: &[BotEngine]` and `stages:
+  &[BotStage]`, a stage naming its family by index and carrying its
+  EDL kit (`BotEdl`), fitted by `fit_edl` for `edl_payload_kg`; the
+  two-stage templates behave as before (oracle). The sweep syntax
+  takes one tank per stage.
+- Both curves measured at 200 seeds × 12 years (the programs they
+  land for emerge from 2006 on; 8 years sees almost none) and banded
+  under the measurement, with a ceiling on the intact rate so a
+  landing stays a risk; the launch bands stay as they are.
 
 ---
 
@@ -912,3 +936,76 @@ home, rises from $60k/kg floor $30M to $100k/kg floor $50M. A save's
 market takes the fresh destination set whole when the template's
 destinations were redrawn (`refresh_market_pricing`), since live
 programs carry their own copy.
+
+**Step 7 — bots and bands.** `BotTemplate` takes `engines:
+&[BotEngine]` and `stages: &[BotStage]`, a stage naming its family by
+index and carrying `BotEdl` (material, shield rating, canopy, legs, a
+landing site); `build_template` builds any number of stages — the
+first on the sea-level bell, the rest on the vacuum bell of their
+family — then bells, structure, panels and `fit_edl` for
+`edl_payload_kg`, the designer's order; `stock_target` sets the shelf.
+The five launch templates are unchanged in behaviour (100 seeds
+byte-identical). The bot's accept-and-launch judges a pre-priced
+contract by its whole mission (`mission_can_serve`), and the sweep
+syntax takes one tank per stage (`lander:4,4,140000,25000,2500`).
+`capsule` (CLV-1): the medium vehicle under a capsule stage with
+300 kg of propellant on the upper family's bell — steel, a LEO-return
+shield (105 kg), parachutes (64 kg), 508 kg dry; 3.7 t on a LEO
+round trip, splashdown at 5 m/s. `lander` (LLV-1): three boosters
+under 140 t, one upper bell under 25 t, a 2.5 t hypergolic
+pressure-fed lander stage (0.7 scale, 21.6 kN, hoverslam 1 m/s²
+over hover) with legs; 590 kg to the lunar surface, so the 500 kg
+blocks. The medium vehicle under a 3 t lander lands nothing (its
+upper stage is spent reaching orbit); four boosters under 200 t and
+two upper bells under 40 t land 820 kg but went bankrupt in 39/200
+worlds to the smaller stack's 26, so the smaller stack with one
+vehicle on the shelf and four engineering teams (one per project —
+with three, the idle family's flaw is never revised and the launch
+gate never opens) is the bot. The sim tallies landings
+(`Tally::landing_outcomes`, `landing_curve_line`, printed only when
+something came down, so the launch bots' output is unchanged) and
+the band test prints them on the `[fleet …]` line.
+
+Measured 200 × 12 (the programs emerge from 2006 on; eight years see
+almost no landings), the first form of the EDL complexity — the items
+raising the one complexity, drawn from the whole pool — gave a first
+landing of 87 % (capsule) and 78 % (lander) and did not move with the
+knob (1 → 4 per item: 87 → 78 % and 78 → 67 %, while bankruptcies rose
+33 → 43 and 28 → 41 as the extra flaws landed in the ascent), nor with
+an EDL discovery penalty of 2–6 on the ground exponent (87 → 86 %,
+78 → 78 %): EDL entries are a small part of the pool, so the items
+were adding ascent flaws. The items now draw a second count worded
+from the way down (`flaw::Words::Edl`, §2.2), and a modification of the
+way down rolls its flaw from there too; the ascent's count and stream
+are untouched (oracle byte-identical). With that, 200 × 12:
+
+| EDL complexity | capsule: bankrupt, worlds landed, intact, first landing | lander: the same |
+|---|---|---|
+| 2 (one per item) | 37/200, 92, 81.1 %, 66 % | 26/200, 38, 79.7 %, 53 % |
+| 3 (burn 2) | — | 31/200, 39, 82.0 %, 54 % |
+| 4 (one per item ×2, or burn 3) | 36/200, 94, 68.4 %, 46 % | 35/200, 46, 79.5 %, 46 % |
+| 5 (burn 4) | — | 27/200, 46, 70.4 %, 26 % |
+| 6 (burn 4, legs 2) | — | 39/200, 39, 63.5 %, 26 % |
+
+The plan guessed ~60 % and ~35 %. The user asked for the lander to
+succeed a bit less, so the worth is per item kind
+(`EdlConfig::edl_complexity`): the landing burn 3, legs, shield and
+canopy 1 each — the capsule at 66 % and the lander at 46 %
+(2nd 83 %, 3rd 94 %), with 26 % a step away at a burn worth 4. The
+bands sit under that (bankrupt ≤ 25 %, profitable year ≥ 85 %,
+aggregate ≥ 85 %, landed in ≥ 60 / ≥ 20 worlds, intact 65–95 % /
+60–95 % — the ceiling so a landing stays a risk).
+`FlawsConfig::edl_discovery_penalty` stays as a knob at 0. The band
+tests' lines: `[fleet capsule] bankrupt 37/200, kept $25M 147/200,
+profitable 106/200, profitable year 196/200, aggregate success 92.9%,
+median launches 28, landed in 92/200 worlds, 264 landings 81.1%
+intact, first landing 66% (61/92)`; `[fleet lander] bankrupt 35/200, kept $25M 135/200, profitable
+114/200, profitable year 192/200, aggregate success 94.8%, median
+launches 25, landed in 46/200 worlds, 176 landings 79.5% intact,
+first landing 46% (21/46)`. Checks: the EDL
+bots build a third stage with its kit and the sweep syntax takes one
+tank per stage; EDL items draw a second count of flaws on the way
+down after an unchanged ascent count; a modification of the way down
+rolls its flaw from there; EDL flaws hide from the ground by the
+penalty and not from a landing's review; landings tally intact or
+not and print only when there were any; 100 seeds byte-identical.

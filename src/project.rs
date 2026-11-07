@@ -248,6 +248,13 @@ pub trait Designable: Clone + fmt::Debug {
     /// rockets and reactors use the project's stored complexity.
     fn flaw_complexity(&self, spec: &Self::Spec, project_complexity: u32, balance_cfg: &BalanceConfig) -> u32;
 
+    /// The complexity a second count of flaws — on the way down — is
+    /// drawn from (25_2_EDL_CORE.md §2.2): a rocket's EDL items; nothing
+    /// for the rest.
+    fn edl_flaw_complexity(&self, _balance_cfg: &BalanceConfig) -> u32 {
+        0
+    }
+
     /// Per-testing-cycle chance of finding an improvement, before the
     /// decay for improvements already found. `None` = this kind has no
     /// improvements and draws no roll.
@@ -506,8 +513,9 @@ impl<D: Designable> DesignProject<D> {
                     // modification rolled its own flaws, per change.
                     if !self.flaws_drawn {
                         let complexity = self.design.flaw_complexity(&self.spec, self.complexity, balance_cfg);
+                        let edl_complexity = self.design.edl_flaw_complexity(balance_cfg);
                         self.flaws = flaw::generate_flaws(
-                            self.design.flaw_domain(), complexity, self.design.flaw_stage_groups(),
+                            self.design.flaw_domain(), complexity, edl_complexity, self.design.flaw_stage_groups(),
                             &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
                         );
                         self.flaws_drawn = true;
@@ -700,14 +708,16 @@ impl<D: Designable> DesignProject<D> {
 
     /// The discovery exponent a testing cycle rolls `flaw` at: the
     /// flight-review exponent while an open review covers it, else its
-    /// exposure class's — plus the project's `test_difficulty`, a
-    /// hard-to-test technology's flaws hiding longer either way.
+    /// exposure class's (plus `edl_discovery_penalty` for a flaw on the
+    /// way down, which the ground sees dimly) — plus the project's
+    /// `test_difficulty`, a hard-to-test technology's flaws hiding
+    /// longer either way.
     pub fn discovery_exponent_for(
         flaw: &Flaw, review: Option<&flaw::FlightReview>, stage_groups: usize, test_difficulty: u32, cfg: &FlawsConfig,
     ) -> f64 {
         let base = match review {
             Some(r) if r.covers(flaw, stage_groups) => cfg.discovery_exponent_flight_review,
-            _ => cfg.discovery_exponent(flaw.exposure),
+            _ => cfg.discovery_exponent(flaw.exposure) + if flaw.phase.is_edl() { cfg.edl_discovery_penalty } else { 0.0 },
         };
         base + test_difficulty as f64
     }

@@ -31,6 +31,9 @@ pub struct Tally {
     /// still flying. This is the reliability curve (22_FLAWS.md §3.9):
     /// the first entry is the first flight.
     pub launch_outcomes: Vec<Option<bool>>,
+    /// Every landing in order: `true` landed intact, `false` a hard
+    /// landing or a crash. The landing curve (25_2_EDL_CORE.md §2.6).
+    pub landing_outcomes: Vec<bool>,
     /// Departed flights not yet resolved, by rocket name, oldest first.
     /// Events carry names rather than flight ids, so a name's flights
     /// resolve in departure order.
@@ -61,10 +64,17 @@ impl Tally {
             }
             GameEvent::LaunchPartialFailure { rocket_name, .. }
             | GameEvent::SpacecraftStranded { rocket_name, .. } => self.resolve(rocket_name, false),
-            GameEvent::SpacecraftLost { rocket_name, .. }
-            | GameEvent::LandingFailed { rocket_name, .. } => {
+            GameEvent::SpacecraftLost { rocket_name, .. } => {
                 self.vehicles_lost += 1;
                 self.resolve(rocket_name, false);
+            }
+            GameEvent::LandingFailed { rocket_name, .. } => {
+                self.vehicles_lost += 1;
+                self.landing_outcomes.push(false);
+                self.resolve(rocket_name, false);
+            }
+            GameEvent::Landed { outcome, .. } => {
+                self.landing_outcomes.push(outcome == "landed");
             }
             _ => {}
         }
@@ -97,14 +107,47 @@ pub fn curve_by_ordinal(summaries: &[RunSummary]) -> [(&'static str, usize, usiz
 
 /// The footer line for [`curve_by_ordinal`].
 pub fn curve_line(summaries: &[RunSummary]) -> String {
-    let cells: Vec<String> = curve_by_ordinal(summaries).iter().map(|(label, ok, n)| {
+    format!("── success by launch: {}", curve_cells(&curve_by_ordinal(summaries)))
+}
+
+fn curve_cells(curve: &[(&'static str, usize, usize); 4]) -> String {
+    let cells: Vec<String> = curve.iter().map(|(label, ok, n)| {
         if *n == 0 {
             format!("{label} -")
         } else {
             format!("{label} {:.0}% ({ok}/{n})", 100.0 * *ok as f64 / *n as f64)
         }
     }).collect();
-    format!("── success by launch: {}", cells.join(", "))
+    cells.join(", ")
+}
+
+/// Pooled intact-landing rate by landing ordinal, as [`curve_by_ordinal`]
+/// for launches: the first landing, the second, the third, the rest.
+pub fn landing_curve_by_ordinal(summaries: &[RunSummary]) -> [(&'static str, usize, usize); 4] {
+    let mut out = [("1st", 0, 0), ("2nd", 0, 0), ("3rd", 0, 0), ("4th+", 0, 0)];
+    for s in summaries {
+        for (i, ok) in s.landing_outcomes.iter().enumerate() {
+            let slot = &mut out[i.min(3)];
+            slot.2 += 1;
+            if *ok { slot.1 += 1; }
+        }
+    }
+    out
+}
+
+/// The footer line for [`landing_curve_by_ordinal`], or `None` when no
+/// run landed anything (the launch bots), so their output is unchanged.
+pub fn landing_curve_line(summaries: &[RunSummary]) -> Option<String> {
+    if summaries.iter().all(|s| s.landing_outcomes.is_empty()) {
+        return None;
+    }
+    let landings: usize = summaries.iter().map(|s| s.landing_outcomes.len()).sum();
+    let intact: usize = summaries.iter().map(|s| s.landing_outcomes.iter().filter(|o| **o).count()).sum();
+    Some(format!(
+        "── landed intact: {intact}/{landings} ({:.1}%); by landing: {}",
+        100.0 * intact as f64 / landings as f64,
+        curve_cells(&landing_curve_by_ordinal(summaries)),
+    ))
 }
 
 pub const CSV_HEADER: &str = "seed,date,money,reputation,contracts_available,contracts_active,\
@@ -165,6 +208,8 @@ pub struct RunSummary {
     pub mean_contract_payment: Option<f64>,
     /// Outcome of each launch attempt in order (see `Tally::launch_outcomes`).
     pub launch_outcomes: Vec<Option<bool>>,
+    /// Each landing in order, intact or not (see `Tally::landing_outcomes`).
+    pub landing_outcomes: Vec<bool>,
 }
 
 impl RunSummary {
@@ -188,7 +233,7 @@ impl RunSummary {
             ),
             None => "-".into(),
         };
-        format!(
+        let mut line = format!(
             "seed {:>5}  final ${:>14.0}  min ${:>14.0}  bankrupt {}  launches {:>3} ({} ok) {:<12}  first-profitable-year {}  first-launch {}  unit-cost {}  payment {}",
             self.seed, self.final_money, self.min_money,
             if self.bankrupt { "YES" } else { "no " },
@@ -196,7 +241,15 @@ impl RunSummary {
             first,
             m(self.mean_rocket_unit_cost),
             m(self.mean_contract_payment),
-        )
+        );
+        // Only a run that came down somewhere says so, so the launch
+        // bots' lines are what they were.
+        if !self.landing_outcomes.is_empty() {
+            let intact = self.landing_outcomes.iter().filter(|o| **o).count();
+            let word: String = self.landing_outcomes.iter().take(12).map(|o| if *o { 'L' } else { 'X' }).collect();
+            line.push_str(&format!("  landings {:>3} ({intact} intact) {word}", self.landing_outcomes.len()));
+        }
+        line
     }
 
     /// The first launches as letters — `S` success, `F` anything less,
@@ -311,6 +364,7 @@ pub fn run_seed(
         mean_rocket_unit_cost,
         mean_contract_payment,
         launch_outcomes: tally.launch_outcomes,
+        landing_outcomes: tally.landing_outcomes,
     }
 }
 
@@ -352,7 +406,7 @@ mod tests {
             launches: outcomes.len(), successes: 0, first_profitable_year: None,
             first_launch_date: None, dev_spend_at_first_launch: None,
             undiscovered_flaws_at_first_launch: None, mean_rocket_unit_cost: None,
-            mean_contract_payment: None, launch_outcomes: outcomes,
+            mean_contract_payment: None, launch_outcomes: outcomes, landing_outcomes: Vec::new(),
         }
     }
 
@@ -369,5 +423,25 @@ mod tests {
         assert_eq!(runs[0].curve_word(), "FSSSF");
         assert_eq!(runs[1].curve_word(), "SF?");
         assert_eq!(curve_line(&runs), "── success by launch: 1st 50% (1/2), 2nd 50% (1/2), 3rd 100% (1/1), 4th+ 50% (1/2)");
+        assert_eq!(landing_curve_line(&runs), None);
+    }
+
+    #[test]
+    fn landings_tally_intact_or_not_and_print_only_when_there_were_any() {
+        let mut t = Tally::default();
+        t.record_one(&departed("Lander"));
+        t.record_one(&GameEvent::Landed { rocket_name: "Lander".into(), destination: "Lunar Surface".into(), outcome: "landed".into() });
+        t.record_one(&GameEvent::Landed { rocket_name: "Lander".into(), destination: "Lunar Surface".into(), outcome: "hard landing: legs".into() });
+        t.record_one(&GameEvent::LandingFailed { rocket_name: "Lander".into(), destination: "Lunar Surface".into(), reason: "crashed: no landing burn".into() });
+        assert_eq!(t.landing_outcomes, vec![true, false, false]);
+        assert_eq!(t.vehicles_lost, 1);
+        let mut s = summary(vec![Some(true)]);
+        assert!(!s.line().contains("landings"));
+        s.landing_outcomes = t.landing_outcomes.clone();
+        assert!(s.line().ends_with("landings   3 (1 intact) LXX"), "{}", s.line());
+        assert_eq!(
+            landing_curve_line(std::slice::from_ref(&s)).as_deref(),
+            Some("── landed intact: 1/3 (33.3%); by landing: 1st 100% (1/1), 2nd 0% (0/1), 3rd 0% (0/1), 4th+ -"),
+        );
     }
 }

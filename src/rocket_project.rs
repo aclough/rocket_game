@@ -50,8 +50,14 @@ impl Designable for RocketDesign {
 
     /// The project's complexity plus one opportunity per piece of EDL
     /// hardware on the landing stage (25_2_EDL_CORE.md §5.1).
-    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32, balance_cfg: &BalanceConfig) -> u32 {
-        project_complexity + crate::edl::edl_item_count(self) * balance_cfg.edl.edl_complexity_per_item
+    fn flaw_complexity(&self, _spec: &NoSpec, project_complexity: u32, _balance_cfg: &BalanceConfig) -> u32 {
+        project_complexity
+    }
+
+    /// Each EDL item (a landing burn, a shield, a canopy, legs) is its
+    /// own opportunity for flaws on the way down.
+    fn edl_flaw_complexity(&self, balance_cfg: &BalanceConfig) -> u32 {
+        crate::edl::edl_complexity(self, &balance_cfg.edl)
     }
 
     fn improvement_chance(_cfg: &FlawsConfig) -> Option<f64> {

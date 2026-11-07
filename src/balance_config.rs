@@ -53,6 +53,23 @@ impl Default for BodiesConfig {
 /// throttle floors, the landing burn's gravity loss, touchdown excess
 /// acceleration — is in `edl.rs`; these are the limits it is judged
 /// against.
+/// The EDL complexity each item is worth (25_2_EDL_CORE.md §2.2). A
+/// landing burn is the most to get right on the way down.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EdlComplexity {
+    pub landing_burn: u32,
+    pub legs: u32,
+    pub heat_shield: u32,
+    pub canopy: u32,
+}
+
+impl Default for EdlComplexity {
+    fn default() -> Self {
+        EdlConfig::default().edl_complexity
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EdlConfig {
@@ -62,11 +79,11 @@ pub struct EdlConfig {
     /// (excess ≤ 0) hovers; between the two the landing is a hoverslam
     /// that gets harder with every m/s² of excess, whatever the body.
     pub landing_max_excess_m_s2: f64,
-    /// What each piece of EDL hardware — landing burn, heat shield,
-    /// canopy, legs — adds to the complexity a design's flaw count is
-    /// drawn from (25_2_EDL_CORE.md §5.1): its own opportunity for
-    /// flaws, on top of the ascent's rather than instead.
-    pub edl_complexity_per_item: u32,
+    /// What each piece of EDL hardware adds to the complexity a second
+    /// count of flaws — on the way down — is drawn from (25_2_EDL_CORE.md
+    /// §2.2): its own opportunity for flaws, on top of the ascent's
+    /// rather than instead.
+    pub edl_complexity: EdlComplexity,
     /// Fraction of the shed kinetic energy per m² of face that reaches
     /// the vehicle at `heat_speed_ref_m_s`; it grows linearly with
     /// speed, so the heat load goes as β v³ (25_2_EDL_CORE.md §2.2).
@@ -117,7 +134,10 @@ impl Default for EdlConfig {
     fn default() -> Self {
         EdlConfig {
             landing_max_excess_m_s2: 20.0,
-            edl_complexity_per_item: 1,
+            // A landing burn worth three: measured at 25_2 step 7, one
+            // each landed the lander bot's first landing 53 % of the
+            // time, three for the burn 46 %, four 26 %.
+            edl_complexity: EdlComplexity { landing_burn: 3, legs: 1, heat_shield: 1, canopy: 1 },
             heat_fraction_ref: 0.01,
             heat_speed_ref_m_s: 7_800.0,
             ablation_j_per_kg: 2.5e6,
@@ -993,6 +1013,12 @@ pub struct FlawsConfig {
     /// flight lasted at least this many days: a LEO delivery does not
     /// review a year's wear.
     pub flight_review_min_days: u32,
+    /// Added to the ground discovery exponent of an `Entry`, `Descent`
+    /// or `Landing` flaw (25_2_EDL_CORE.md step 7): the stand and the
+    /// review see the way down dimly, so a landing flaw hides until a
+    /// landing's flight review covers it. 0 treats EDL flaws like any
+    /// other; the knob the landing curves are tuned with.
+    pub edl_discovery_penalty: f64,
 }
 
 impl FlawsConfig {
@@ -1094,6 +1120,7 @@ impl Default for FlawsConfig {
             flight_review_cycles: 3,
             discovery_exponent_flight_review: 0.5,
             flight_review_min_days: 30,
+            edl_discovery_penalty: 0.0,
         }
     }
 }

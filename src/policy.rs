@@ -17,7 +17,8 @@ use crate::flight::Payload;
 use crate::game_state::GameState;
 use crate::project::{ProjectKind, ProjectRef};
 use crate::rocket_project::{RocketDesignStatus, RocketProjectId};
-use crate::stage::{Stage, StageId};
+use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
+use crate::structure::StructuralMaterial;
 
 pub trait CompanyPolicy {
     /// Take today's actions. Called once per day before `advance_day`.
@@ -66,8 +67,9 @@ impl CompanyPolicy for NullPolicy {
 pub struct BasicPolicy {
     /// What this bot builds and staffs (`MEDIUM` for `basic`).
     template: BotTemplate,
-    booster: Option<EngineProjectId>,
-    upper: Option<EngineProjectId>,
+    /// The engine project of each family in `template.engines`, once
+    /// started.
+    engines: Vec<Option<EngineProjectId>>,
     rocket: Option<RocketProjectId>,
     auto_build_set: bool,
     /// Standing bid rules installed yet? (Done once; the game's rule
@@ -91,29 +93,67 @@ pub struct BotEngine {
     pub scale: f64,
 }
 
-/// One stage of a bot's stack: how many engines under how much
-/// propellant. Structure comes from the model (`recompute_structural_masses`).
+/// What a bot's stage brings for the way down (25_2_EDL_CORE.md §2.6):
+/// the landing editor's rows, fixed per template. `fit_edl` sizes the
+/// shield, canopy and legs the way the designer does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BotStage {
-    pub engine_count: u32,
-    pub propellant_kg: f64,
+pub struct BotEdl {
+    pub material: StructuralMaterial,
+    pub shield: Option<EntryRating>,
+    pub canopy: Option<RecoveryKind>,
+    pub legs: bool,
+    /// A landing burn on one engine, designed for this surface.
+    pub lands_on: Option<&'static str>,
 }
 
-/// What a bot builds and staffs: its engine families, its two-stage
-/// stack and its payroll. One `BasicPolicy` loop drives every
-/// template; the templates are the strategies the band test exercises
-/// (24_STRATEGIES.md §3).
+impl BotEdl {
+    /// A stage that stays up or burns up: the launch bots' stages.
+    pub const NONE: BotEdl = BotEdl {
+        material: StructuralMaterial::Aluminium, shield: None, canopy: None, legs: false, lands_on: None,
+    };
+}
+
+/// One stage of a bot's stack: which engine family, how many engines
+/// under how much propellant, and what it carries for the way down.
+/// Structure comes from the model (`recompute_structural_masses`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotStage {
+    /// Index into the template's `engines`.
+    pub engine: usize,
+    pub engine_count: u32,
+    pub propellant_kg: f64,
+    pub edl: BotEdl,
+}
+
+impl BotStage {
+    /// A plain stage of a launch vehicle.
+    pub const fn plain(engine: usize, engine_count: u32, propellant_kg: f64) -> BotStage {
+        BotStage { engine, engine_count, propellant_kg, edl: BotEdl::NONE }
+    }
+}
+
+/// What a bot builds and staffs: its engine families, its stack and
+/// its payroll. One `BasicPolicy` loop drives every template; the
+/// templates are the strategies the band test exercises
+/// (24_STRATEGIES.md §3, 25_2_EDL_CORE.md §2.6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BotTemplate {
     /// CLI / reporting name.
     pub policy_name: &'static str,
     pub rocket_name: &'static str,
-    pub booster: BotEngine,
-    /// The upper stage's family; `None` flies the booster family's
-    /// vacuum bell, one engine programme for the whole vehicle.
-    pub upper: Option<BotEngine>,
-    /// First stage, upper stage.
-    pub stages: [BotStage; 2],
+    /// The engine families the bot designs, in order; a stage names
+    /// its family by index.
+    pub engines: &'static [BotEngine],
+    /// Bottom up. The first stage flies its family's sea-level bell,
+    /// every stage above it the vacuum bell.
+    pub stages: &'static [BotStage],
+    /// The payload the EDL kit is fitted for (shield, canopy): the
+    /// heaviest the bot means to bring down.
+    pub edl_payload_kg: f64,
+    /// Vehicles kept on the shelf (`set_auto_build_target`). Two lets a
+    /// rejected bid not stall the pipeline for a bid window; a dear
+    /// vehicle keeps one.
+    pub stock_target: u32,
     pub engineering_teams: usize,
     pub manufacturing_teams: usize,
     /// Markup of the standing bid rules: bid = cost × (1 + this).
@@ -126,15 +166,18 @@ pub struct BotTemplate {
 /// hydrogen engines' build premium (21_ENGINES.md step 5) three left
 /// the upper-stage engine the bottleneck; a fifth costs more in salary
 /// than it saves in latency.
+pub const BLV_BOOSTER: BotEngine =
+    BotEngine { name: "BLV Booster", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 1.0 };
+pub const BLV_UPPER: BotEngine =
+    BotEngine { name: "BLV Upper", cycle: EngineCycle::Expander, preset: PropellantPreset::Hydrolox, scale: 1.0 };
+
 pub const MEDIUM: BotTemplate = BotTemplate {
     policy_name: "basic",
     rocket_name: "BLV-1",
-    booster: BotEngine { name: "BLV Booster", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 1.0 },
-    upper: Some(BotEngine { name: "BLV Upper", cycle: EngineCycle::Expander, preset: PropellantPreset::Hydrolox, scale: 1.0 }),
-    stages: [
-        BotStage { engine_count: 2, propellant_kg: 90_000.0 },
-        BotStage { engine_count: 1, propellant_kg: 15_000.0 },
-    ],
+    engines: &[BLV_BOOSTER, BLV_UPPER],
+    stages: &[BotStage::plain(0, 2, 90_000.0), BotStage::plain(1, 1, 15_000.0)],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
     engineering_teams: 3,
     manufacturing_teams: 4,
     bid_margin: DEFAULT_BID_MARGIN,
@@ -148,12 +191,10 @@ pub const MEDIUM: BotTemplate = BotTemplate {
 pub const SMALLSAT: BotTemplate = BotTemplate {
     policy_name: "smallsat",
     rocket_name: "SLV-1",
-    booster: BotEngine { name: "SLV Engine", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 25.0 / 900.0 },
-    upper: None,
-    stages: [
-        BotStage { engine_count: 9, propellant_kg: 15_300.0 },
-        BotStage { engine_count: 1, propellant_kg: 2_100.0 },
-    ],
+    engines: &[BotEngine { name: "SLV Engine", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 25.0 / 900.0 }],
+    stages: &[BotStage::plain(0, 9, 15_300.0), BotStage::plain(0, 1, 2_100.0)],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
     engineering_teams: 2,
     manufacturing_teams: 2,
     // A thin business: Electron sells at ~25 % over cost.
@@ -166,12 +207,10 @@ pub const SMALLSAT: BotTemplate = BotTemplate {
 pub const ALPHA: BotTemplate = BotTemplate {
     policy_name: "alpha",
     rocket_name: "ALV-1",
-    booster: BotEngine { name: "ALV Engine", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 190.0 / 900.0 },
-    upper: None,
-    stages: [
-        BotStage { engine_count: 4, propellant_kg: 53_400.0 },
-        BotStage { engine_count: 1, propellant_kg: 5_800.0 },
-    ],
+    engines: &[BotEngine { name: "ALV Engine", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 190.0 / 900.0 }],
+    stages: &[BotStage::plain(0, 4, 53_400.0), BotStage::plain(0, 1, 5_800.0)],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
     engineering_teams: 2,
     manufacturing_teams: 2,
     bid_margin: 0.5,
@@ -185,12 +224,13 @@ pub const ALPHA: BotTemplate = BotTemplate {
 pub const METHALOX: BotTemplate = BotTemplate {
     policy_name: "methalox",
     rocket_name: "MLV-1",
-    booster: BotEngine { name: "MLV Booster", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Methalox, scale: 750.0 / 700.0 },
-    upper: Some(BotEngine { name: "MLV Upper", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Methalox, scale: 100.0 / 700.0 }),
-    stages: [
-        BotStage { engine_count: 2, propellant_kg: 90_000.0 },
-        BotStage { engine_count: 1, propellant_kg: 12_000.0 },
+    engines: &[
+        BotEngine { name: "MLV Booster", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Methalox, scale: 750.0 / 700.0 },
+        BotEngine { name: "MLV Upper", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Methalox, scale: 100.0 / 700.0 },
     ],
+    stages: &[BotStage::plain(0, 2, 90_000.0), BotStage::plain(1, 1, 12_000.0)],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
     engineering_teams: 3,
     manufacturing_teams: 4,
     bid_margin: DEFAULT_BID_MARGIN,
@@ -203,13 +243,76 @@ pub const METHALOX: BotTemplate = BotTemplate {
 pub const SOLID: BotTemplate = BotTemplate {
     policy_name: "solid",
     rocket_name: "SBV-1",
-    booster: BotEngine { name: "SBV Motor", cycle: EngineCycle::PressureFed, preset: PropellantPreset::Solid, scale: 1_500.0 / 300.0 },
-    upper: Some(BotEngine { name: "SBV Upper", cycle: EngineCycle::Expander, preset: PropellantPreset::Hydrolox, scale: 1.0 }),
-    stages: [
-        BotStage { engine_count: 1, propellant_kg: 58_400.0 },
-        BotStage { engine_count: 1, propellant_kg: 8_000.0 },
+    engines: &[
+        BotEngine { name: "SBV Motor", cycle: EngineCycle::PressureFed, preset: PropellantPreset::Solid, scale: 1_500.0 / 300.0 },
+        BotEngine { name: "SBV Upper", cycle: EngineCycle::Expander, preset: PropellantPreset::Hydrolox, scale: 1.0 },
     ],
+    stages: &[BotStage::plain(0, 1, 58_400.0), BotStage::plain(1, 1, 8_000.0)],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
     engineering_teams: 3,
+    manufacturing_teams: 4,
+    bid_margin: DEFAULT_BID_MARGIN,
+};
+
+/// The capsule bot (25_2_EDL_CORE.md §2.6): the medium vehicle under a
+/// third, capsule stage — steel skin, a LEO-return shield, parachutes,
+/// the upper family's bell for the deorbit burn — that bids the
+/// Orbital Foundry and NASA Cargo Return and splashes down.
+pub const CAPSULE: BotTemplate = BotTemplate {
+    policy_name: "capsule",
+    rocket_name: "CLV-1",
+    engines: &[BLV_BOOSTER, BLV_UPPER],
+    stages: &[
+        BotStage::plain(0, 2, 90_000.0),
+        BotStage::plain(1, 1, 15_000.0),
+        BotStage {
+            engine: 1, engine_count: 1, propellant_kg: 300.0,
+            edl: BotEdl {
+                material: StructuralMaterial::Steel, shield: Some(EntryRating::LeoReturn),
+                canopy: Some(RecoveryKind::Parachutes), legs: false, lands_on: None,
+            },
+        },
+    ],
+    edl_payload_kg: 1_500.0,
+    stock_target: 2,
+    engineering_teams: 3,
+    manufacturing_teams: 4,
+    bid_margin: DEFAULT_BID_MARGIN,
+};
+
+/// The lander bot (25_2_EDL_CORE.md §2.6): the medium bot's engine
+/// families on a heavier stack — four boosters under 200 t, two upper
+/// bells under 40 t, so the upper stage still has the Moon in it after
+/// orbit — under a pressure-fed hypergolic lander stage with legs that
+/// bids the Lunar Surface Program. The medium vehicle itself lands
+/// nothing: its upper stage is spent reaching orbit and a 3 t
+/// hypergolic stage cannot do the 6 km/s from there alone. ~820 kg to
+/// the lunar surface, a hoverslam 1 m/s² over hover.
+pub const LANDER: BotTemplate = BotTemplate {
+    policy_name: "lander",
+    rocket_name: "LLV-1",
+    engines: &[
+        BLV_BOOSTER, BLV_UPPER,
+        BotEngine { name: "LLV Lander", cycle: EngineCycle::PressureFed, preset: PropellantPreset::Hypergolic, scale: 0.7 },
+    ],
+    stages: &[
+        BotStage::plain(0, 3, 140_000.0),
+        BotStage::plain(1, 1, 25_000.0),
+        BotStage {
+            engine: 2, engine_count: 1, propellant_kg: 2_500.0,
+            edl: BotEdl {
+                material: StructuralMaterial::Aluminium, shield: None, canopy: None,
+                legs: true, lands_on: Some("lunar_surface"),
+            },
+        },
+    ],
+    edl_payload_kg: 500.0,
+    stock_target: 1,
+    // One team per project: three engine families and the rocket. With
+    // three, the family left idle never gets its flaw revised and the
+    // readiness gate never opens.
+    engineering_teams: 4,
     manufacturing_teams: 4,
     bid_margin: DEFAULT_BID_MARGIN,
 };
@@ -284,8 +387,7 @@ impl BasicPolicy {
     pub fn with_template(template: BotTemplate) -> Self {
         BasicPolicy {
             template,
-            booster: None,
-            upper: None,
+            engines: vec![None; template.engines.len()],
             rocket: None,
             auto_build_set: false,
             bid_rules_set: false,
@@ -317,7 +419,7 @@ impl BasicPolicy {
         // of the time for exactly that reason (24_STRATEGIES.md step 6).
         let quiet = self.launch_after_quiet_cycles.unwrap_or(0);
         let company = &game.player_company;
-        let engines_ready = [self.booster, self.upper].iter().flatten().all(|id| {
+        let engines_ready = self.engines.iter().flatten().all(|id| {
             company.engine_projects.iter().find(|ep| ep.project_id == *id).is_some_and(|ep| {
                 matches!(ep.status, EngineDesignStatus::Testing { .. })
                     && ep.discovered_flaw_count() == 0 && ep.quiet_cycles >= quiet
@@ -404,23 +506,15 @@ impl BasicPolicy {
         if game.player_company.money < MONEY_FLOOR {
             return;
         }
-        if self.booster.is_none() {
-            let e = self.template.booster;
-            if let Some(evt) = game.player_company.start_engine_project(
-                e.name.into(), e.cycle, e.preset, e.scale, None, &game.balance,
-            ) {
-                game.log(evt);
-                self.booster = game.player_company.engine_projects.last()
-                    .map(|p| p.project_id);
+        for (slot, e) in self.engines.iter_mut().zip(self.template.engines) {
+            if slot.is_some() {
+                continue;
             }
-        }
-        if let (None, Some(e)) = (self.upper, self.template.upper) {
             if let Some(evt) = game.player_company.start_engine_project(
                 e.name.into(), e.cycle, e.preset, e.scale, None, &game.balance,
             ) {
                 game.log(evt);
-                self.upper = game.player_company.engine_projects.last()
-                    .map(|p| p.project_id);
+                *slot = game.player_company.engine_projects.last().map(|p| p.project_id);
             }
         }
     }
@@ -455,30 +549,23 @@ impl BasicPolicy {
         }
     }
 
-    /// Fixed two-stage template: one kerolox booster engine under a
-    /// 60 t first stage, one hydrolox engine under an 8 t upper stage.
-    /// Sized to put a small-sat class payload into LEO with margin.
+    /// The template's stack, once every engine family is designed.
     ///
-    /// Sized for the ascent model. The first stage was 42 t until the
-    /// planner started charging gravity losses, then 60 t on one engine
-    /// to buy a near-horizontal handover under the pure gravity turn —
-    /// which turned out to be that model levelling a TWR-1.22 vehicle off
-    /// at 11 km. With the pitch program (17_3_PHYSICS.md D7) staging at
-    /// 65–85 km, the same template lifted 1.7 t to LEO instead of 2.8 t,
-    /// and adding propellant to one engine only made it slower and worse.
-    /// Two booster engines under 90 t and a 15 t upper stage put it back
-    /// at ~3.4 t to LEO; GEO stays lower (~200 kg vs 380) because the
-    /// upper stage now pays real gravity on the way up.
+    /// Sized for the ascent model. The medium first stage was 42 t until
+    /// the planner started charging gravity losses, then 60 t on one
+    /// engine to buy a near-horizontal handover under the pure gravity
+    /// turn — which turned out to be that model levelling a TWR-1.22
+    /// vehicle off at 11 km. With the pitch program (17_3_PHYSICS.md D7)
+    /// staging at 65–85 km, the same template lifted 1.7 t to LEO instead
+    /// of 2.8 t, and adding propellant to one engine only made it slower
+    /// and worse. Two booster engines under 90 t and a 15 t upper stage
+    /// put it back at ~3.4 t to LEO; GEO stays lower (~200 kg vs 380)
+    /// because the upper stage now pays real gravity on the way up.
     fn build_template(&self, game: &GameState) -> Option<(String, Vec<Vec<Stage>>)> {
         let company = &game.player_company;
-        let booster = company.engine_projects.iter()
-            .find(|p| Some(p.project_id) == self.booster)?;
-        // The upper stage's family, or the booster's when the template
-        // flies one programme's two bells.
-        let upper = match self.template.upper {
-            Some(_) => company.engine_projects.iter().find(|p| Some(p.project_id) == self.upper)?,
-            None => booster,
-        };
+        let families: Vec<&crate::engine_project::EngineProject> = self.engines.iter()
+            .map(|id| company.engine_projects.iter().find(|p| Some(p.project_id) == *id))
+            .collect::<Option<_>>()?;
         // The engine design exists once it's out of the design phase —
         // Testing *or* Revising both qualify (the revision loop keeps
         // engines cycling between the two, so requiring simultaneous
@@ -487,44 +574,44 @@ impl BasicPolicy {
             status,
             EngineDesignStatus::Proposed { .. } | EngineDesignStatus::InDesign { .. },
         );
-        if !design_done(&booster.status) || !design_done(&upper.status) {
+        if families.iter().any(|f| !design_done(&f.status)) {
             return None;
         }
 
-        let [first, second] = self.template.stages;
-        let s1 = Stage {
-            id: StageId(1),
-            name: format!("{} S1", self.template.rocket_name),
-            // First stage lights at sea level; upper stage flies the
-            // vacuum bell of its own engine family.
-            engine: booster.design_variant(false, &game.balance.nozzle),
-            engine_count: first.engine_count,
-            propellant_mass_kg: first.propellant_kg,
-            structural_mass_kg: 0.0, // from the model below
-            fairing: None,
-            material: crate::structure::StructuralMaterial::Aluminium,
-            power_sources: Vec::new(),
-            landing: None, heat_shield: None, legs: None, recovery: None,
-        };
-        let s2 = Stage {
-            id: StageId(2),
-            name: format!("{} S2", self.template.rocket_name),
-            engine: upper.design_variant(true, &game.balance.nozzle),
-            engine_count: second.engine_count,
-            propellant_mass_kg: second.propellant_kg,
-            structural_mass_kg: 0.0,
-            fairing: None,
-            material: crate::structure::StructuralMaterial::Aluminium,
-            power_sources: Vec::new(),
-            landing: None, heat_shield: None, legs: None, recovery: None,
-        };
+        let name = self.template.rocket_name;
+        let mut groups: Vec<Vec<Stage>> = self.template.stages.iter().enumerate().map(|(i, st)| {
+            let edl = &st.edl;
+            vec![Stage {
+                id: StageId(i as u64 + 1),
+                name: format!("{name} S{}", i + 1),
+                // First stage lights at sea level; every stage above
+                // flies the vacuum bell of its own engine family.
+                engine: families[st.engine].design_variant(i > 0, &game.balance.nozzle),
+                engine_count: st.engine_count,
+                propellant_mass_kg: st.propellant_kg,
+                structural_mass_kg: 0.0, // from the model below
+                fairing: None,
+                material: edl.material,
+                power_sources: Vec::new(),
+                landing: edl.lands_on.map(|on| LandingBurn {
+                    engines: 1,
+                    on: crate::location::LocationId::parse(on).expect("a bot lands on a surface the graph has"),
+                }),
+                heat_shield: edl.shield.map(|rating| HeatShield {
+                    rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0,
+                }),
+                legs: edl.legs.then_some(Legs { mass_kg: 0.0 }),
+                recovery: edl.canopy.map(|kind| Recovery { kind, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 }),
+            }]
+        }).collect();
         // Structure from the model the designer uses, so the bot's
         // vehicle tracks it (24_STRATEGIES.md step 3) instead of the
         // 6 450 / 1 500 kg it carried when the model was heavier.
-        let mut groups = vec![vec![s1], vec![s2]];
-        // The upper stage's bell is the one its own diameter allows.
+        // Each upper stage's bell is the one its own diameter allows.
         let fineness = game.balance.bodies.tank_fineness;
-        groups[1][0].fit_vacuum_bell(&upper.design, &game.balance.nozzle, fineness);
+        for (i, st) in self.template.stages.iter().enumerate().skip(1) {
+            groups[i][0].fit_vacuum_bell(&families[st.engine].design, &game.balance.nozzle, fineness);
+        }
         crate::stage::recompute_structural_masses(&mut groups);
         // Cover housekeeping power like the designer's default panels —
         // sized after the structure, which sets the demand.
@@ -532,7 +619,14 @@ impl BasicPolicy {
             let panel = crate::power::solar_panel_for_stage_demand(stage);
             stage.power_sources.push(panel);
         }
-        Some((self.template.rocket_name.into(), groups))
+        // Then the way down, sized to what comes down: the designer's
+        // `refresh_derived` order (bells, structure, EDL).
+        for (i, st) in self.template.stages.iter().enumerate() {
+            if st.edl != BotEdl::NONE {
+                groups[i][0].fit_edl(self.template.edl_payload_kg, &game.balance.edl, &game.balance.bodies);
+            }
+        }
+        Some((name.into(), groups))
     }
 
     fn maybe_design_rocket(&mut self, game: &mut GameState) {
@@ -554,21 +648,21 @@ impl BasicPolicy {
             return;
         }
         let Some(rid) = self.rocket else { return };
-        // Two on the shelf: the readiness gate allows one outstanding
-        // bid per free rocket, so a single rejected bid no longer
-        // stalls the whole pipeline for a bid window.
-        if game.player_company.set_auto_build_target(rid, 2) {
+        // Two on the shelf for most: the readiness gate allows one
+        // outstanding bid per free rocket, so a single rejected bid no
+        // longer stalls the whole pipeline for a bid window.
+        if game.player_company.set_auto_build_target(rid, self.template.stock_target) {
             self.auto_build_set = true;
         }
     }
 
-    /// Whether the template can serve a delivery, by the game's own
-    /// rule — the one the bid engine and the contract colours use.
-    fn template_can_serve(&self, game: &GameState, dest: &str, payload_kg: f64) -> bool {
+    /// Whether the template can fly a mission, by the game's own rule —
+    /// the one the bid engine and the contract colours use.
+    fn template_can_serve(&self, game: &GameState, mission: &crate::contract::Mission, payload_kg: f64) -> bool {
         self.rocket
             .and_then(|rid| game.player_company.rocket_projects.iter()
                 .find(|p| p.project_id == rid))
-            .is_some_and(|p| game.project_can_serve(p, dest, payload_kg))
+            .is_some_and(|p| game.mission_can_serve(p, mission, payload_kg))
     }
 
     /// Contract ids currently being carried by a flight in transit.
@@ -625,13 +719,13 @@ impl BasicPolicy {
                 //    contract the template can lift (campaign missions
                 //    and pre-M3 saves).
                 let mut best: Option<(usize, f64)> = None;
-                let candidates: Vec<(usize, String, f64, f64)> = game.available_contracts
+                let candidates: Vec<(usize, crate::contract::Mission, f64, f64)> = game.available_contracts
                     .iter().enumerate()
                     .filter(|(_, c)| !c.is_solicitation())
-                    .map(|(i, c)| (i, c.destination.clone(), c.payload_kg, c.payment))
+                    .map(|(i, c)| (i, c.mission(), c.payload_kg, c.payment))
                     .collect();
-                for (i, dest, payload_kg, payment) in candidates {
-                    if !self.template_can_serve(game, &dest, payload_kg) {
+                for (i, mission, payload_kg, payment) in candidates {
+                    if !self.template_can_serve(game, &mission, payload_kg) {
                         continue;
                     }
                     if best.is_none_or(|(_, p)| payment > p) {
@@ -710,42 +804,49 @@ pub fn policy_by_name(name: &str) -> Option<Box<dyn CompanyPolicy>> {
         let (teams, cycles) = rest.split_once(',')?;
         return Some(Box::new(BasicPolicy::prudent(teams.parse().ok()?, cycles.parse().ok()?)));
     }
-    // `<template>:<engineering teams>,<manufacturing teams>[,<S1 kg>,<S2 kg>]`
+    // `<template>:<engineering teams>,<manufacturing teams>[,<kg per stage>…]`
     // — the payroll and tank sweep for a templated bot.
-    for (prefix, base) in [("smallsat:", SMALLSAT), ("alpha:", ALPHA), ("methalox:", METHALOX), ("solid:", SOLID)] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            let parts: Vec<&str> = rest.split(',').collect();
-            if parts.len() != 2 && parts.len() != 4 {
-                return None;
-            }
-            let mut template = BotTemplate {
-                engineering_teams: parts[0].parse().ok()?,
-                manufacturing_teams: parts[1].parse().ok()?,
-                ..base
-            };
-            if parts.len() == 4 {
-                template.stages[0].propellant_kg = parts[2].parse().ok()?;
-                template.stages[1].propellant_kg = parts[3].parse().ok()?;
-            }
-            return Some(Box::new(BasicPolicy::with_template(template)));
+    for base in TEMPLATES {
+        let Some(rest) = name.strip_prefix(base.policy_name).and_then(|r| r.strip_prefix(':')) else { continue };
+        let parts: Vec<&str> = rest.split(',').collect();
+        if parts.len() != 2 && parts.len() != 2 + base.stages.len() {
+            return None;
         }
+        let mut template = BotTemplate {
+            engineering_teams: parts[0].parse().ok()?,
+            manufacturing_teams: parts[1].parse().ok()?,
+            ..*base
+        };
+        if parts.len() > 2 {
+            let mut stages = base.stages.to_vec();
+            for (stage, kg) in stages.iter_mut().zip(&parts[2..]) {
+                stage.propellant_kg = kg.parse().ok()?;
+            }
+            // A swept template lives for the run; the slice is leaked
+            // once per policy, a few dozen bytes.
+            template.stages = Box::leak(stages.into_boxed_slice());
+        }
+        return Some(Box::new(BasicPolicy::with_template(template)));
+    }
+    if let Some(t) = TEMPLATES.iter().find(|t| t.policy_name == name) {
+        return Some(Box::new(BasicPolicy::with_template(*t)));
     }
     match name {
         "none" => Some(Box::new(NullPolicy)),
         "basic" => Some(Box::new(BasicPolicy::new())),
         "prudent" => Some(Box::new(BasicPolicy::prudent(6, 3))),
-        "smallsat" => Some(Box::new(BasicPolicy::with_template(SMALLSAT))),
-        "alpha" => Some(Box::new(BasicPolicy::with_template(ALPHA))),
-        "methalox" => Some(Box::new(BasicPolicy::with_template(METHALOX))),
-        "solid" => Some(Box::new(BasicPolicy::with_template(SOLID))),
         _ => None,
     }
 }
 
+/// The templated strategies, by their CLI names (`basic` is `MEDIUM`).
+pub const TEMPLATES: &[BotTemplate] = &[SMALLSAT, ALPHA, METHALOX, SOLID, CAPSULE, LANDER];
+
 /// Names accepted by `policy_by_name`, for CLI help text.
 pub const POLICY_NAMES: &[&str] = &[
     "none", "basic", "basic:<margin>", "prudent", "prudent:<teams>,<cycles>",
-    "smallsat", "alpha", "methalox", "solid", "<template>:<eng teams>,<mfg teams>[,<S1 kg>,<S2 kg>]",
+    "smallsat", "alpha", "methalox", "solid", "capsule", "lander",
+    "<template>:<eng teams>,<mfg teams>[,<kg per stage>…]",
 ];
 
 #[cfg(test)]
@@ -783,7 +884,7 @@ mod tests {
     #[test]
     fn test_basic_policy_template_lifts_smallsats_to_leo() {
         let (gs, policy) = run(42, 730);
-        assert!(policy.template_can_serve(&gs, "leo", 500.0),
+        assert!(policy.template_can_serve(&gs, &crate::contract::Mission::to("leo"), 500.0),
             "template should serve a 500 kg smallsat to LEO by the game's own rule");
     }
 
@@ -792,6 +893,42 @@ mod tests {
         let (gs, _) = run(42, 1460);
         assert!(!gs.player_company.launch_history.is_empty(),
             "bot should have launched at least once in 4 years");
+    }
+
+    /// The EDL bots build three stages: the capsule carries its shield
+    /// and canopy on steel, the lander its legs and a landing burn, both
+    /// sized by `fit_edl`; the sweep syntax takes one tank per stage.
+    #[test]
+    fn the_edl_bots_build_a_third_stage_with_its_kit() {
+        for (template, seed) in [(CAPSULE, 42), (LANDER, 42)] {
+            let mut policy = BasicPolicy::with_template(template);
+            let mut gs = GameState::new("BotCorp".into(), seed);
+            for _ in 0..730 {
+                policy.act(&mut gs);
+                gs.advance_day();
+                if policy.rocket.is_some() { break; }
+            }
+            let rp = gs.player_company.rocket_projects.first().expect("a rocket project within two years");
+            assert_eq!(rp.design.stage_groups.len(), 3, "{}", template.policy_name);
+            let top = &rp.design.stage_groups[2][0];
+            assert_eq!(gs.player_company.engine_projects.len(), template.engines.len());
+            match template.policy_name {
+                "capsule" => {
+                    assert_eq!(top.material, StructuralMaterial::Steel);
+                    assert!(top.heat_shield.as_ref().is_some_and(|h| h.rating == EntryRating::LeoReturn && h.mass_kg > 0.0));
+                    assert!(top.recovery.as_ref().is_some_and(|r| r.kind == RecoveryKind::Parachutes && r.mass_kg > 0.0));
+                    assert!(top.legs.is_none() && top.landing.is_none());
+                }
+                _ => {
+                    assert!(top.legs.as_ref().is_some_and(|l| l.mass_kg > 0.0));
+                    assert!(top.landing.as_ref().is_some_and(|b| b.on.name() == "lunar_surface" && b.engines == 1));
+                    assert!(top.heat_shield.is_none() && top.recovery.is_none());
+                }
+            }
+        }
+        assert!(policy_by_name("lander").is_some());
+        assert!(policy_by_name("capsule:3,4,90000,15000,300").is_some());
+        assert!(policy_by_name("capsule:3,4,90000").is_none(), "one tank per stage or none");
     }
 
     #[test]

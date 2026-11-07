@@ -1263,7 +1263,7 @@ mod testing_coverage {
             for seed in 0..2000u64 {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
                 let mut ids = rocket_tycoon::id::IdAllocator::<FlawId>::starting_at(1);
-                let mut flaws = flaw::generate_flaws(domain, cx, groups, &features, &mut rng, &mut ids, &bal.flaws);
+                let mut flaws = flaw::generate_flaws(domain, cx, 0, groups, &features, &mut rng, &mut ids, &bal.flaws);
                 for f in &flaws {
                     let i = match f.exposure { FlawExposure::Bench => 0, FlawExposure::Integrated => 1, FlawExposure::Analysis => 2 };
                     totals[i] += 1.0; totals[3] += 1.0; totals[4] += f.activation_chance;
@@ -1439,6 +1439,150 @@ mod materials {
                     line_days * bal.costs.daily_manufacturing_salary() / 1e6,
                     state.player_company.nominal_build_days(&rp, &bal));
             }
+        }
+    }
+}
+
+mod edl_bots {
+    //! The capsule and lander bots' vehicles (25_2_EDL_CORE.md step 7):
+    //! what each stage weighs with its EDL kit, what the stack lifts,
+    //! and the verdicts the bid gate reads for the programs they are
+    //! meant to bid.
+
+    use rocket_tycoon::contract::{Itinerary, Mission};
+    use rocket_tycoon::game_state::GameState;
+    use rocket_tycoon::location::LocationId;
+    use rocket_tycoon::policy::{BasicPolicy, BotTemplate, CompanyPolicy, CAPSULE, LANDER};
+    use rocket_tycoon::rocket_perf::max_payload_to;
+
+    fn report(template: BotTemplate, seed: u64) {
+        let mut policy = BasicPolicy::with_template(template);
+        let mut game = GameState::new("Probe".into(), seed);
+        for _ in 0..1_095 {
+            policy.act(&mut game);
+            game.advance_day();
+            if game.player_company.rocket_projects.iter().any(|rp| !matches!(rp.status, rocket_tycoon::rocket_project::RocketDesignStatus::InDesign { .. })) {
+                break;
+            }
+        }
+        let Some(rp) = game.player_company.rocket_projects.first() else {
+            println!("{}: no rocket project by day 1095", template.policy_name);
+            return;
+        };
+        println!("── {} ({}) on seed {seed}, {}", template.policy_name, rp.design.name, game.date.iso());
+        for (gi, g) in rp.design.stage_groups.iter().enumerate() {
+            let st = &g[0];
+            println!(
+                "   S{} {:<10} prop {:>7.0}  struct {:>6.0}  dry {:>6.0}  engine {:>6.0} N x{}  min thrust {:>6.0} N  shield {:>5.0}  legs {:>4.0}  canopy {:>4.0}",
+                gi + 1, st.engine.name, st.propellant_mass_kg, st.structural_mass_kg, st.dry_mass_kg(),
+                st.engine.thrust_n, st.engine_count, st.landing_min_thrust_n(),
+                st.heat_shield.as_ref().map_or(0.0, |h| h.mass_kg),
+                st.legs.as_ref().map_or(0.0, |l| l.mass_kg),
+                st.recovery.as_ref().map_or(0.0, |r| r.mass_kg),
+            );
+        }
+        for to in ["leo", "lunar_orbit", "lunar_surface"] {
+            println!("   max payload to {to:<14} {:>7.0} kg", max_payload_to(&rp.design, "earth_surface", to));
+        }
+        let missions = [
+            ("foundry: LEO 45 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 45 }) }),
+            ("cargo return: LEO 60 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 60 }) }),
+            ("lunar surface", Mission::to("lunar_surface")),
+        ];
+        for (label, m) in &missions {
+            let cap = game.mission_capability(&rp.design, "earth_surface", m);
+            let payloads = [200.0, 500.0, 1_000.0, 1_500.0];
+            let serves: Vec<String> = payloads.iter()
+                .map(|&kg| format!("{kg:.0}:{}", if game.mission_can_serve(rp, m, kg) { "yes" } else { "no" }))
+                .collect();
+            let landing = rocket_tycoon::edl::landing_verdict(&rp.design, 500.0, &m.destination, &game.balance.edl, &game.balance.bodies)
+                .map(|v| v.summary()).unwrap_or_else(|| "-".into());
+            let entry = game.entry_verdict_for(&rp.design, "earth_surface", &m.destination, 500.0)
+                .map(|v| format!("{v:?}")).unwrap_or_else(|| "-".into());
+            println!("   {label:<32} capability {cap:>6.0} kg  serves {}  landing(500) {landing}  entry(500) {entry}", serves.join(" "));
+        }
+        println!("   money ${:.0}M, engine projects {}, date {}", game.player_company.money / 1e6, game.player_company.engine_projects.len(), game.date.iso());
+    }
+
+    #[test]
+    #[ignore = "prints the EDL bots' vehicles and verdicts; run with --ignored --nocapture"]
+    fn edl_bot_vehicles() {
+        for seed in [1, 2] {
+            report(CAPSULE, seed);
+            report(LANDER, seed);
+        }
+    }
+
+    /// The EDL bots' flaws by phase when the run ends: how many the
+    /// design had in each phase, how many it found, and the landings.
+    #[test]
+    #[ignore = "prints the EDL bots' flaws by phase; run with --ignored --nocapture"]
+    fn edl_bot_flaws() {
+        for (template, seed, years) in [(LANDER, 3, 10), (LANDER, 2, 10), (CAPSULE, 3, 12), (CAPSULE, 7, 12)] {
+            let mut policy = BasicPolicy::with_template(template);
+            let mut game = GameState::new("Probe".into(), seed);
+            let mut landings: Vec<String> = Vec::new();
+            for _ in 0..(365 * years) {
+                policy.act(&mut game);
+                game.advance_day();
+                if game.player_company.money < rocket_tycoon::sim::SIM_DEBT_LIMIT { break; }
+            }
+            for r in &game.player_company.landing_history {
+                landings.push(format!("{} {} {}", r.date.iso(), r.rocket_name, r.outcome.summary()));
+            }
+            println!("── {} seed {seed}: {} landings", template.policy_name, landings.len());
+            for l in &landings { println!("   {l}"); }
+            for rp in &game.player_company.rocket_projects {
+                let mut by_phase: std::collections::BTreeMap<String, (usize, usize, usize)> = Default::default();
+                for f in &rp.flaws {
+                    let e = by_phase.entry(format!("{:?}", f.phase)).or_default();
+                    e.0 += 1;
+                    if f.discovered { e.1 += 1; }
+                }
+                println!("   {} flaws (total/discovered): {:?}", rp.design.name, by_phase);
+                for f in rp.flaws.iter().filter(|f| matches!(f.phase, rocket_tycoon::flaw::FlawPhase::Entry | rocket_tycoon::flaw::FlawPhase::Descent | rocket_tycoon::flaw::FlawPhase::Landing)) {
+                    println!("      {:?} {:<60} p={:.3} {:?} discovered {} arms {:?}", f.phase, f.description, f.activation_chance, f.exposure, f.discovered, f.arms);
+                }
+            }
+            for ep in &game.player_company.engine_projects {
+                let landing: Vec<&rocket_tycoon::flaw::Flaw> = ep.flaws.iter().filter(|f| matches!(f.phase, rocket_tycoon::flaw::FlawPhase::Landing)).collect();
+                if !landing.is_empty() {
+                    println!("   {} landing flaws: {}", ep.design.name, landing.iter().map(|f| format!("{} d={}", f.description, f.discovered)).collect::<Vec<_>>().join("; "));
+                }
+            }
+        }
+    }
+
+    /// Candidate lander stacks: what each lifts to the lunar surface.
+    #[test]
+    #[ignore = "sizes the lander bot's stack; run with --ignored --nocapture"]
+    fn lander_candidates() {
+        use rocket_tycoon::engine::EngineCycle;
+        use rocket_tycoon::engine_project::PropellantPreset;
+        use rocket_tycoon::policy::{BotEdl, BotEngine, BotStage, BLV_BOOSTER, BLV_UPPER};
+        use rocket_tycoon::structure::StructuralMaterial;
+        const LEGS: BotEdl = BotEdl {
+            material: StructuralMaterial::Aluminium, shield: None, canopy: None, legs: true, lands_on: Some("lunar_surface"),
+        };
+        const fn lander_engine(scale: f64) -> BotEngine {
+            BotEngine { name: "LLV Lander", cycle: EngineCycle::PressureFed, preset: PropellantPreset::Hypergolic, scale }
+        }
+        fn leak<T>(v: Vec<T>) -> &'static [T] { Box::leak(v.into_boxed_slice()) }
+        let candidates: [(&str, &'static [BotEngine], &'static [BotStage]); 5] = [
+            ("A 4x180t / 2x30t / 2.5t @1.0", leak(vec![BLV_BOOSTER, BLV_UPPER, lander_engine(1.0)]),
+                leak(vec![BotStage::plain(0, 4, 180_000.0), BotStage::plain(1, 2, 30_000.0), BotStage { engine: 2, engine_count: 1, propellant_kg: 2_500.0, edl: LEGS }])),
+            ("B 4x200t / 2x40t / 3t @1.0", leak(vec![BLV_BOOSTER, BLV_UPPER, lander_engine(1.0)]),
+                leak(vec![BotStage::plain(0, 4, 200_000.0), BotStage::plain(1, 2, 40_000.0), BotStage { engine: 2, engine_count: 1, propellant_kg: 3_000.0, edl: LEGS }])),
+            ("C 3x140t / 1x25t / 2.5t @0.7", leak(vec![BLV_BOOSTER, BLV_UPPER, lander_engine(0.7)]),
+                leak(vec![BotStage::plain(0, 3, 140_000.0), BotStage::plain(1, 1, 25_000.0), BotStage { engine: 2, engine_count: 1, propellant_kg: 2_500.0, edl: LEGS }])),
+            ("D 2x90t / 1x15t / 2t @0.7", leak(vec![BLV_BOOSTER, BLV_UPPER, lander_engine(0.7)]),
+                leak(vec![BotStage::plain(0, 2, 90_000.0), BotStage::plain(1, 1, 15_000.0), BotStage { engine: 2, engine_count: 1, propellant_kg: 2_000.0, edl: LEGS }])),
+            ("E 3x130t / 2x30t / 2.5t @0.7", leak(vec![BLV_BOOSTER, BLV_UPPER, lander_engine(0.7)]),
+                leak(vec![BotStage::plain(0, 3, 130_000.0), BotStage::plain(1, 2, 30_000.0), BotStage { engine: 2, engine_count: 1, propellant_kg: 2_500.0, edl: LEGS }])),
+        ];
+        for (label, engines, stages) in candidates {
+            let t = BotTemplate { policy_name: label, rocket_name: "LLV-X", engines, stages, ..LANDER };
+            report(t, 1);
         }
     }
 }
