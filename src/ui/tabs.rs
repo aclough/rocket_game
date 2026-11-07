@@ -626,7 +626,7 @@ mod market_discovery_render_tests {
 
         // Inject a live campaign mission alongside whatever the first
         // month generated.
-        let campaign = crate::contract::Campaign {
+        let campaign = crate::contract::Campaign { itinerary: None,
             id: crate::contract::CampaignId(1),
             name: "Pathfinder Series".into(),
             market_id: crate::contract::MARKET_SMALLSAT,
@@ -898,7 +898,7 @@ mod market_discovery_render_tests {
         let mut game = crate::game_state::GameState::with_money("Programs Test".into(), 100_000_000.0, 7);
         // Distinctive hidden numbers: if either renders anywhere the
         // leak assertions below trip.
-        let mk = |id: u64, name: &str, status: CampaignStatus| Campaign {
+        let mk = |id: u64, name: &str, status: CampaignStatus| Campaign { itinerary: None,
             id: CampaignId(id),
             name: name.into(),
             market_id: MARKET_GEO_COMSATS,

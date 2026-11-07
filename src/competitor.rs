@@ -437,7 +437,7 @@ mod tests {
             payload_kg: 5_000.0,
             ..crate::contract::test_support::solicitation_fixture()
         };
-        let campaign = crate::contract::Campaign {
+        let campaign = crate::contract::Campaign { itinerary: None,
             id: crate::contract::CampaignId(1),
             name: "Discount Probe".into(),
             market_id: crate::contract::MarketId(1),

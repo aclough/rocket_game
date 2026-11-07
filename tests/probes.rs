@@ -1104,6 +1104,30 @@ mod small_launch {
             let sso = small.iter().filter(|r| r.3 == "sso").count();
             println!("   ≤500 kg over 4 years: {} ({} to SSO), total pay ${:.0}M", small.len(), sso, small.iter().map(|r| r.2).sum::<f64>() / 1e6);
         }
+        // The programs a world announces over twelve years, with their
+        // lead times (25_2_EDL_CORE.md §2.5): what an EDL strategy has to
+        // aim at.
+        for seed in [1u64, 2, 3] {
+            let mut state = GameState::with_money("Probe".into(), 1e9, seed);
+            let mut announced: Vec<String> = Vec::new();
+            for _ in 0..(365 * 12) {
+                let events = state.advance_day();
+                for e in &events {
+                    if let rocket_tycoon::event::GameEvent::CampaignAnnounced { program, destination, payload_kg, missions, .. } = e {
+                        let c = state.active_campaigns.iter().find(|c| c.name == *program);
+                        let lead = c.map_or(0, |c| state.date.days_until(&c.next_issue_date));
+                        let market = c.and_then(|c| state.markets.iter().find(|m| m.id == c.market_id)).map_or("?", |m| m.name.as_str());
+                        announced.push(format!("{}  {:<26} {:<22} {:>5.0} kg x{}  {:<20} lead {:>4} d  ${:.0}M/ea",
+                            state.date.iso(), program, market, payload_kg, missions, destination,
+                            lead, c.map_or(0.0, |c| c.payment_per_mission) / 1e6));
+                    }
+                }
+            }
+            println!("\n── seed {seed}: programs announced over 12 years");
+            for line in announced.iter().filter(|l| l.contains("Lunar") || l.contains("Foundry") || l.contains("Prospector") || l.contains("Cargo Return")) {
+                println!("   {line}");
+            }
+        }
     }
 }
 

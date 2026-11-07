@@ -38,7 +38,7 @@ fn rigged_spec() -> CampaignSpec {
             "Sample Series".into(),
             "Fixture Fleet".into(),
         ],
-        bid_window_days: 20,
+        bid_window_days: 20, lead_days_range: (0, 0),
     }
 }
 
@@ -138,7 +138,7 @@ fn block_buy_price_is_discounted() {
         interval_days_range: (60, 120),
         discount_range: (0.25, 0.25),
         program_names: vec!["Fixed Discount Program".into()],
-        bid_window_days: 20,
+        bid_window_days: 20, lead_days_range: (0, 0),
     };
     let current_date = GameDate::new(2001, 1, 1);
 
@@ -246,7 +246,7 @@ fn campaign_balance(competitor_enabled: bool) -> BalanceConfig {
         interval_days_range: (30, 30),
         discount_range: (0.1, 0.1),
         program_names: vec!["End To End Program".into()],
-        bid_window_days: 20,
+        bid_window_days: 20, lead_days_range: (0, 0),
     });
     config
 }
@@ -555,7 +555,7 @@ fn bids_only_land_on_soliciting_campaigns() {
 /// with a chosen mission count and daily issue cadence, so clause
 /// tests can march missions out and expire them quickly.
 fn won_campaign_fixture(gs: &GameState, id: u64, missions: u32) -> rocket_tycoon::contract::Campaign {
-    rocket_tycoon::contract::Campaign {
+    rocket_tycoon::contract::Campaign { itinerary: None,
         id: rocket_tycoon::contract::CampaignId(id),
         name: "Clause Probe".into(),
         market_id: MARKET_SMALLSAT,
@@ -753,7 +753,7 @@ fn announcement_pauses_only_when_liftable() {
         interval_days_range: (30, 30),
         discount_range: (0.1, 0.1),
         program_names: vec!["Liftable Program".into()],
-        bid_window_days: 20,
+        bid_window_days: 20, lead_days_range: (0, 0),
     });
     let mut gs = GameState::with_balance("Test".into(), 61, config.clone());
     let dino = rocket_tycoon::competitor::realize_dinosoar(&gs.seed, &config);
@@ -832,7 +832,7 @@ fn slow_campaign_world(seed: u64) -> GameState {
         interval_days_range: (60, 60),
         discount_range: (0.1, 0.1),
         program_names: vec!["End To End Program".into()],
-        bid_window_days: 45,
+        bid_window_days: 45, lead_days_range: (0, 0),
     });
     GameState::with_balance("Test".into(), seed, config)
 }

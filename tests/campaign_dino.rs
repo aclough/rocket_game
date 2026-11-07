@@ -42,7 +42,7 @@ use common::{fresh_game, temp_save_path};
 /// reference, a $240M ceiling, 3 missions on a 30-day cadence, and a
 /// sealed bid window closing at `bid_deadline`.
 fn contested_campaign(id: u64, name: &str, bid_deadline: GameDate, next_issue_date: GameDate) -> Campaign {
-    Campaign {
+    Campaign { itinerary: None,
         id: CampaignId(id),
         name: name.into(),
         market_id: MARKET_GEO_COMSATS,
@@ -297,7 +297,7 @@ fn dino_ignores_small_payload_blocks() {
     let bid_deadline = gs.date.add_days(2);
     let cid = CampaignId(7004);
     let ceiling = 4_800_000.0;
-    let campaign = Campaign {
+    let campaign = Campaign { itinerary: None,
         id: cid,
         name: "Cubesat Rideshare Co-op".into(),
         market_id: MARKET_SMALLSAT,

@@ -25,10 +25,20 @@ pub struct CampaignSpec {
     /// deliberation time.
     #[serde(default = "default_campaign_bid_window_days")]
     pub bid_window_days: u32,
+    /// Days between the announcement and the first mission, drawn once
+    /// per campaign (25_2_EDL_CORE.md §2.5): a program announced in 2004
+    /// for 2006 is the bidder's two years to design, build and test.
+    /// `(0, 0)` issues the first mission on award, as before.
+    #[serde(default = "zero_days")]
+    pub lead_days_range: (u32, u32),
 }
 
 fn default_campaign_bid_window_days() -> u32 {
     30
+}
+
+fn zero_days() -> (u32, u32) {
+    (0, 0)
 }
 
 /// A live anchor-customer program: a block of correlated missions
@@ -60,6 +70,17 @@ pub struct Campaign {
     pub interval_days: u32,
     #[serde(default = "pre_redesign_campaign_status")]
     pub status: CampaignStatus,
+    /// A program that brings its missions back (25_2_EDL_CORE.md §2.5):
+    /// the stop and the dwell every mission carries.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub itinerary: Option<Itinerary>,
+}
+
+impl Campaign {
+    /// The trip each mission of this program is.
+    pub fn mission(&self) -> Mission {
+        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone() }
+    }
 }
 
 /// Lifecycle of a campaign after announcement.
@@ -122,6 +143,14 @@ pub fn spawn_campaign(
         rng.gen_range(spec.mission_count_range.0..=spec.mission_count_range.1);
     let interval_days =
         rng.gen_range(spec.interval_days_range.0..=spec.interval_days_range.1);
+    // Draws only where there is something to draw, so programs without a
+    // lead or a stop roll exactly what they always did.
+    let lead_days = if spec.lead_days_range.1 > 0 {
+        rng.gen_range(spec.lead_days_range.0..=spec.lead_days_range.1)
+    } else {
+        0
+    };
+    let itinerary = dest.draw_itinerary(rng);
     // Prefer a name nobody's using. Falling back to the full pool rather
     // than declining to announce keeps a busy market from going quiet
     // because it ran out of names — with the still-issuing interlock in
@@ -149,13 +178,14 @@ pub fn spawn_campaign(
         missions_total,
         missions_issued: 0,
         missions_missed: 0,
-        next_issue_date: current_date,
+        next_issue_date: current_date.add_days(lead_days),
         interval_days,
         status: CampaignStatus::Soliciting {
             bid_deadline: current_date.add_days(spec.bid_window_days),
             budget_ceiling_per_mission: payment_per_mission * market.budget_tolerance,
             player_bid: None,
         },
+        itinerary,
     })
 }
 
@@ -192,6 +222,60 @@ pub fn campaign_contract(
         // bidding.
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None, itinerary: None,
+        player_bid: None,
+        itinerary: campaign.itinerary.clone(),
+    }
+}
+
+#[cfg(test)]
+mod edl_tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    /// A program with a lead issues its first mission that long after
+    /// the announcement; a program whose destination comes back carries
+    /// the stop and a dwell from the range onto every mission; a program
+    /// without either rolls exactly what it always did.
+    #[test]
+    fn a_program_with_a_lead_and_a_stop_carries_both() {
+        let market = crate::contract::event_market_templates().into_iter()
+            .find(|m| m.id == crate::contract::MARKET_ORBITAL_FOUNDRY).expect("the foundry");
+        let spec = CampaignSpec {
+            spawn_chance_per_month: 1.0,
+            mission_count_range: (3, 3),
+            interval_days_range: (90, 90),
+            discount_range: (0.1, 0.1),
+            program_names: vec!["Foundry Series A".into()],
+            bid_window_days: 45,
+            lead_days_range: (365, 730),
+        };
+        let mut rng = StdRng::seed_from_u64(4);
+        let mut ids = crate::id::IdAllocator::<CampaignId>::starting_at(1);
+        let today = GameDate::new(2010, 3, 1);
+        let c = spawn_campaign(&market, &spec, &mut rng, &mut ids, today, 1.0, &[]).expect("announced");
+        let lead = today.days_until(&c.next_issue_date);
+        assert!((365..=730).contains(&lead), "lead {lead}");
+        let it = c.itinerary.as_ref().expect("a stop");
+        assert_eq!(it.via.name(), "leo");
+        assert!((30..=60).contains(&it.dwell_days), "{}", it.dwell_days);
+        assert_eq!(c.destination, "earth_surface");
+        let mut cids = crate::id::IdAllocator::<ContractId>::starting_at(1);
+        let mission = campaign_contract(&c, &mut cids, c.next_issue_date);
+        assert_eq!(mission.itinerary, c.itinerary);
+        assert_eq!(mission.mission().describe(), c.mission().describe());
+
+        // No lead, no stop: the draw is untouched by the new fields.
+        let geo = crate::contract::initial_markets().into_iter().find(|m| m.id == crate::contract::MARKET_GEO_COMSATS).unwrap();
+        let plain = CampaignSpec { lead_days_range: (0, 0), ..spec.clone() };
+        let draw = |spec: &CampaignSpec| {
+            let mut rng = StdRng::seed_from_u64(4);
+            let mut ids = crate::id::IdAllocator::<CampaignId>::starting_at(1);
+            spawn_campaign(&geo, spec, &mut rng, &mut ids, today, 1.0, &[]).expect("announced")
+        };
+        let a = draw(&plain);
+        assert_eq!(a.next_issue_date, today);
+        assert!(a.itinerary.is_none());
+        let b = draw(&plain);
+        assert_eq!(a, b);
     }
 }

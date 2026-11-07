@@ -473,6 +473,20 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 )));
                 lines.push(Line::from(format!("        {status}"))
                     .style(Style::default().fg(color)));
+                // What the block needs: the trip, the stop and its
+                // dwell, the entry speed a return meets, and when the
+                // first mission is due (25_2_EDL_CORE.md §2.5).
+                let mut needs = vec![format!("{:.0} kg to {}", c.payload_kg, c.destination_display)];
+                if let Some(it) = &c.itinerary {
+                    needs.push(format!("via {} for {} days", it.via.location().display_name, it.dwell_days));
+                    if let Some(v) = crate::edl::return_entry_speed_from(it.via.name()) {
+                        needs.push(format!("entry at ~{:.0} m/s", v));
+                    }
+                }
+                if c.missions_issued == 0 {
+                    needs.push(format!("first flight due {}", c.next_issue_date.iso()));
+                }
+                lines.push(hint_line(format!("        needs: {}", needs.join(" · "))));
             }
             if app.game.active_campaigns.is_empty() {
                 lines.push(Line::from("  (no active programs — announcements appear in Events)"));

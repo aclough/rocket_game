@@ -103,6 +103,20 @@ pub fn entry_verdict(
     }
 }
 
+/// The entry speed a return from `via` meets Earth's air at, for a
+/// program's requirements (25_2_EDL_CORE.md §2.5): a stop bound to
+/// Earth comes in at its own entry speed; a stop at another body comes
+/// home through its transfer node at escape speed plus the arrival burn
+/// skipped. `None` when the graph has no such way home.
+pub fn return_entry_speed_from(via: &str) -> Option<f64> {
+    let stop = DELTA_V_MAP.location(via)?;
+    if stop.aero_body == Some("earth") {
+        return stop.entry_speed_m_s;
+    }
+    let transfer = format!("{}_transfer", stop.parent_body);
+    DELTA_V_MAP.aerobrake_entry_speed(&transfer, "earth_escape")
+}
+
 /// The entry speed a route's final descent starts at: the first leg of
 /// the trailing run of aerobraked legs. `None` when the route ends
 /// without aerobraking (an airless body, or a stage that burned its

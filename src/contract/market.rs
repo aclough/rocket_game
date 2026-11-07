@@ -44,6 +44,29 @@ pub struct MarketDestination {
     /// step 5). Zero means pure per-kilogram pricing.
     #[serde(default)]
     pub min_payment: f64,
+    /// A mission that comes back (25_2_EDL_CORE.md §2.4): out to `via`,
+    /// a dwell drawn from the range, then on to `location_id` — which is
+    /// then the surface the customer wants its cargo on.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub return_via: Option<ReturnLeg>,
+}
+
+/// The stop of a return mission and how long it holds there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReturnLeg {
+    pub via: String,
+    pub dwell_days_range: (u32, u32),
+}
+
+impl MarketDestination {
+    /// The itinerary of a contract here: `None` for a delivery, else the
+    /// stop with a dwell drawn for this mission.
+    pub fn draw_itinerary(&self, rng: &mut StdRng) -> Option<Itinerary> {
+        let leg = self.return_via.as_ref()?;
+        let via = crate::location::LocationId::parse(&leg.via)?;
+        let dwell_days = rng.gen_range(leg.dwell_days_range.0..=leg.dwell_days_range.1);
+        Some(Itinerary { via, dwell_days })
+    }
 }
 
 /// An active modifier on a market (from events, competition, etc.).
@@ -411,6 +434,7 @@ fn generate_single_contract(
 
     let prefix = &market.name_prefixes[rng.gen_range(0..market.name_prefixes.len())];
     let name = format!("{} to {}", prefix, dest.display_name);
+    let itinerary = dest.draw_itinerary(rng);
 
     let id = next_contract_id.mint();
 
@@ -426,7 +450,7 @@ fn generate_single_contract(
         campaign_id: None,
         bid_deadline: Some(current_date.add_days(markets_cfg.bid_window_days)),
         budget_ceiling: payment * market.budget_tolerance,
-        player_bid: None, itinerary: None,
+        player_bid: None, itinerary,
     })
 }
 
@@ -451,7 +475,7 @@ mod tests {
     #[test]
     fn test_initial_markets_count() {
         let markets = initial_markets();
-        assert_eq!(markets.len(), 3);
+        assert_eq!(markets.len(), 4, "GEO, science, smallsat and the lunar program");
         assert!(markets.iter().all(|m| m.active));
     }
 

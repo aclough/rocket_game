@@ -198,7 +198,7 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
                     "Orion Direct Broadcast".into(),
                     "Concordia Comms Block".into(),
                 ],
-                bid_window_days: 40,
+                bid_window_days: 40, lead_days_range: (0, 0),
             }),
             by_id(MARKET_GEO_COMSATS, &base),
         ),
@@ -246,7 +246,7 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
                     "Station Logistics Block".into(),
                     "Crew & Cargo Demonstration".into(),
                 ],
-                bid_window_days: 45,
+                bid_window_days: 45, lead_days_range: (0, 0),
             }),
             template: by_id(MARKET_COTS, &event),
         },
@@ -285,7 +285,7 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
                     "Loom Constellation Build-out".into(),
                     "Skynet Mesh Phase 1".into(),
                 ],
-                bid_window_days: 40,
+                bid_window_days: 40, lead_days_range: (0, 0),
             }),
             template: by_id(MARKET_LEO_CONSTELLATION, &event),
         },
@@ -347,5 +347,147 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
             campaign: None,
             template: by_id(MARKET_EARTH_OBS, &event),
         },
+        // The EDL programs (25_2_EDL_CORE.md §2.5), appended after every
+        // older archetype so the campaign stream the older ones draw from
+        // is unchanged. Each announces with a lead: years to design, build
+        // and test before the first mission is due.
+        pinned(
+            "market_lunar_surface",
+            (0.0, 0.0),
+            Some(CampaignSpec {
+                spawn_chance_per_month: 0.03,
+                mission_count_range: (3, 5),
+                interval_days_range: (180, 360),
+                discount_range: (0.05, 0.15),
+                program_names: vec![
+                    "Artemis Surface Delivery".into(),
+                    "Lunar Outpost Logistics".into(),
+                    "Selene Science Landers".into(),
+                    "Polar Prospecting Program".into(),
+                ],
+                bid_window_days: 60,
+                lead_days_range: (730, 1_095),
+            }),
+            by_id(MARKET_LUNAR_SURFACE, &base),
+        ),
+        MarketArchetype {
+            key: "market_orbital_foundry".into(),
+            presence_probability: 1.0,
+            volume_mult_range: (1.0, 1.0),
+            rate_mult_range: (0.9, 1.1),
+            annual_growth_range: (0.0, 0.0),
+            weight_tilt_strength: 0.0,
+            exclusive_group: None,
+            emergence: Some(EmergenceSpec {
+                year_range: (2009, 2012),
+                flavor: "An orbital manufacturing start-up is buying round trips: product made in \
+                         microgravity, brought home in one piece".into(),
+                cross_effects: Vec::new(),
+            }),
+            campaign: Some(CampaignSpec {
+                spawn_chance_per_month: 0.04,
+                mission_count_range: (3, 6),
+                interval_days_range: (90, 180),
+                discount_range: (0.05, 0.15),
+                program_names: vec![
+                    "Foundry Series A".into(),
+                    "Fibre Furnace Flights".into(),
+                    "Crystal Return Block".into(),
+                ],
+                bid_window_days: 45,
+                lead_days_range: (365, 730),
+            }),
+            template: by_id(MARKET_ORBITAL_FOUNDRY, &event),
+        },
+        MarketArchetype {
+            key: "market_prospector".into(),
+            presence_probability: 0.8,
+            volume_mult_range: (1.0, 1.0),
+            rate_mult_range: (0.9, 1.2),
+            annual_growth_range: (0.0, 0.0),
+            weight_tilt_strength: 0.0,
+            exclusive_group: None,
+            emergence: Some(EmergenceSpec {
+                year_range: (2011, 2014),
+                flavor: "A mining company wants asteroid samples on its bench and will pay for the \
+                         round trip".into(),
+                cross_effects: Vec::new(),
+            }),
+            campaign: Some(CampaignSpec {
+                spawn_chance_per_month: 0.02,
+                mission_count_range: (1, 2),
+                interval_days_range: (365, 540),
+                discount_range: (0.0, 0.10),
+                program_names: vec![
+                    "Prospector Sample Return".into(),
+                    "Regolith Assay Mission".into(),
+                ],
+                bid_window_days: 60,
+                lead_days_range: (730, 1_095),
+            }),
+            template: by_id(MARKET_PROSPECTOR, &event),
+        },
+        MarketArchetype {
+            key: "market_cots_downmass".into(),
+            presence_probability: 0.7,
+            volume_mult_range: (1.0, 1.0),
+            rate_mult_range: (0.9, 1.1),
+            annual_growth_range: (0.0, 0.0),
+            weight_tilt_strength: 0.0,
+            exclusive_group: None,
+            emergence: Some(EmergenceSpec {
+                year_range: (2006, 2010),
+                flavor: "NASA opens cargo return from the station to commercial bids".into(),
+                cross_effects: Vec::new(),
+            }),
+            campaign: Some(CampaignSpec {
+                spawn_chance_per_month: 0.04,
+                mission_count_range: (2, 4),
+                interval_days_range: (60, 120),
+                discount_range: (0.10, 0.20),
+                program_names: vec![
+                    "Cargo Return Cycle A".into(),
+                    "Cargo Return Cycle B".into(),
+                    "Station Downmass Block".into(),
+                ],
+                bid_window_days: 45,
+                lead_days_range: (180, 365),
+            }),
+            template: by_id(MARKET_COTS_DOWNMASS, &event),
+        },
     ]
+}
+
+#[cfg(test)]
+mod edl_tests {
+    use super::*;
+
+    /// The four EDL programs are archetypes appended after every older
+    /// one, campaign-only (no steady volume), each with a lead; the
+    /// return programs' destinations carry their stop.
+    #[test]
+    fn the_edl_programs_are_campaign_only_markets_with_leads() {
+        let all = default_archetypes();
+        let keys: Vec<&str> = all.iter().map(|a| a.key.as_str()).collect();
+        let edl = ["market_lunar_surface", "market_orbital_foundry", "market_prospector", "market_cots_downmass"];
+        let first_edl = keys.iter().position(|k| *k == edl[0]).expect("lunar archetype");
+        assert_eq!(&keys[first_edl..], &edl, "appended, in order: {keys:?}");
+        for arch in all.iter().filter(|a| edl.contains(&a.key.as_str())) {
+            assert_eq!(arch.template.base_volume, 0.0, "{}: campaign-only", arch.key);
+            let spec = arch.campaign.as_ref().expect("a program spec");
+            assert!(spec.lead_days_range.1 >= 180, "{}: a lead", arch.key);
+            for d in &arch.template.destinations {
+                let returns = d.return_via.is_some();
+                assert_eq!(returns, d.location_id == "earth_surface", "{}: a return lands on Earth", arch.key);
+                if let Some(leg) = &d.return_via {
+                    assert!(crate::location::LocationId::parse(&leg.via).is_some(), "{}: {}", arch.key, leg.via);
+                }
+            }
+        }
+        let ids: Vec<u64> = all.iter().map(|a| a.template.id.0).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "ids unique: {ids:?}");
+    }
 }

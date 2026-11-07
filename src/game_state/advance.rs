@@ -341,9 +341,9 @@ impl GameState {
             // colours use — a program worth pausing for is one you
             // could actually bid on. A block commitment is a decision,
             // not a ticker item.
-            let dest = campaign.destination.clone();
+            let mission = campaign.mission();
             let liftable = self.player_company.rocket_projects.iter()
-                .any(|rp| self.project_can_serve(rp, &dest, campaign.payload_kg));
+                .any(|rp| self.mission_can_serve(rp, &mission, campaign.payload_kg));
             if liftable {
                 self.speed = GameSpeed::Paused;
             }

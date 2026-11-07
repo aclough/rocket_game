@@ -851,3 +851,41 @@ The `[T] [G] [H] [K] [R]` keys and their help entries are gone. Checks:
 the editor cycles each row and only on the selected stage, the site
 picker lists surfaces alone and comes back to the editor, the render
 smoke draws it; UI only, no oracle.
+
+**Step 6 — campaigns with lead time.** `CampaignSpec.lead_days_range`
+(serde default `(0, 0)`): the first mission is due that long after the
+announcement, drawn once per program and only when the range is set,
+so older programs roll exactly what they did. `MarketDestination.
+return_via: Option<ReturnLeg { via, dwell_days_range }>` makes a
+destination a return: the contract's destination is the surface it
+lands on and `draw_itinerary` gives every mission its stop and dwell;
+`Campaign.itinerary` is drawn at announcement and copied onto each
+mission, `Campaign::mission()` is what the bot and the liftable check
+judge. Four markets, campaign-only (base volume 0), with ids 9–12 and
+archetypes appended after every older one so the shared campaign
+stream is unchanged: Lunar Surface Program (start, 500–2 000 kg to the
+Moon at $100k/kg, floor $120M, 3–5 missions every 180–360 d, lead
+2–3 years, severity 1.8), Orbital Foundry (emerges 2009–2012, 200–600
+kg to LEO for 30–60 days and home, $40k/kg floor $12M, 3–6 every
+90–180 d, lead 1–2 years), Prospector Sample Return (2011–2014, Bennu
+or Eros per program, 300–800 kg, $300k/kg floor $150M, 1–2 missions a
+year or so apart, lead 2–3 years, severity 1.9) and NASA Cargo Return
+(2006–2010, 500–1 500 kg to the ISS for 30–90 days and home, $60k/kg
+floor $30M, 2–4 every 60–120 d, lead 6–12 months, severity 1.9). The
+crew market stays the strictly harshest (`severity_data_shape`), so the
+programs sit just under its 2.0. The Programs modal reads what each
+block needs — payload, trip, the stop and its dwell, the entry speed a
+return meets (`edl::return_entry_speed_from`), the first flight's due
+date. Old saves adopt the new archetypes and markets on load
+(`refresh_market_pricing`), emerging at their trigger year like any
+other. The supply probe prints the programs three worlds announce over
+twelve years: seed 1 sees five lunar programs (500–2 000 kg, $106–174M a
+mission, leads of 2.2–2.8 years), three cargo-return blocks from 2009
+($56–80M, leads 7–12 months), a foundry series in 2012 (200 kg, $11M)
+and an Eros sample return ($149M, lead 2.5 years); seed 2 three lunar
+programs and a foundry series; seed 3 four lunar, two cargo-return and
+three foundry — a lander program is worth a year of the medium bot's
+income, as the plan asked. Checks: a foundry program carries a lead in range and a
+LEO stop with a dwell in range onto its missions, a plain program is
+unchanged; the four archetypes are appended, campaign-only, with leads
+and valid stops; 100 seeds byte-identical.

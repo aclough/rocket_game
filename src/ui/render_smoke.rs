@@ -77,7 +77,7 @@ fn rich_app() -> App {
     // A campaign soliciting bids.
     let market = &game.markets[0];
     let today = game.date;
-    game.active_campaigns.push(Campaign {
+    game.active_campaigns.push(Campaign { itinerary: None,
         id: CampaignId(7_001),
         name: "Smoke Constellation".into(),
         market_id: market.id,

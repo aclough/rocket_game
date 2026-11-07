@@ -343,7 +343,7 @@ impl BasicPolicy {
             game.active_campaigns.iter()
                 .filter_map(|c| match c.status {
                     crate::contract::CampaignStatus::Soliciting { player_bid: None, .. } =>
-                        Some((c.id, crate::contract::Mission::to(&c.destination), c.payload_kg)),
+                        Some((c.id, c.mission(), c.payload_kg)),
                     _ => None,
                 })
                 .collect();

@@ -144,7 +144,8 @@ fn sanitize(state: &mut GameState) {
 /// Added when "Rideshare / Smallsat" became "Smallsat Launch" with
 /// per-launch floors (24_STRATEGIES.md step 5).
 fn refresh_market_pricing(state: &mut GameState) {
-    let current = crate::contract::realize_markets(&state.seed, &crate::contract::default_archetypes());
+    let defaults = crate::contract::default_archetypes();
+    let current = crate::contract::realize_markets(&state.seed, &defaults);
     for market in &mut state.markets {
         let Some(fresh) = current.iter().map(|r| &r.market).find(|m| m.id == market.id) else { continue };
         market.name = fresh.name.clone();
@@ -154,6 +155,23 @@ fn refresh_market_pricing(state: &mut GameState) {
                 dest.rate_per_kg = f.rate_per_kg;
                 dest.min_payment = f.min_payment;
             }
+        }
+    }
+    // Markets the save predates — the EDL programs (25_2_EDL_CORE.md
+    // §2.5) — join it as the seed would always have had them: their
+    // archetypes into the balance the save carries, their markets into
+    // the world, emerging at their trigger year like any other.
+    for (arch, realized) in defaults.iter().zip(&current) {
+        if state.balance.markets.archetypes.iter().any(|a| a.key == arch.key) {
+            continue;
+        }
+        state.balance.markets.archetypes.push(arch.clone());
+        if !state.markets.iter().any(|m| m.id == realized.market.id) {
+            let mut market = realized.market.clone();
+            if market.active {
+                market.activation_date = Some(state.date);
+            }
+            state.markets.push(market);
         }
     }
 }
