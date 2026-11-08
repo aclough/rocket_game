@@ -119,6 +119,13 @@ pub struct AscentGroupResult {
     /// Altitude when the group's burn ended (m): where the next group
     /// lights, and the check that the climb is a climb.
     pub burnout_altitude_m: f64,
+    /// Speed when the group's burn ended (m/s): what a flyback booster
+    /// has to come back from (25_3_REUSE.md §2.2).
+    pub burnout_speed_m_s: f64,
+    /// Pitch above the horizon when the group's burn ended, rad.
+    pub burnout_pitch_rad: f64,
+    /// Ground distance from the pad when the group's burn ended, m.
+    pub downrange_m: f64,
 }
 
 /// Thrust-weighted Isp fraction of the thrusters firing at `pressure_pa`.
@@ -187,6 +194,8 @@ pub fn simulate_ascent_with(
     // values stalls the pitch-over — which is what made upper stages look
     // like they were burning most of their delta-v straight up.
     let mut altitude = 0.0_f64;
+    // Ground track flown: ∫ v cos(pitch) dt, for a booster's way back.
+    let mut downrange = 0.0_f64;
     let mut results = Vec::with_capacity(groups.len());
 
     let mut kicked_over = false;
@@ -258,6 +267,7 @@ pub fn simulate_ascent_with(
                 velocity += net_accel * dt;
                 velocity = velocity.max(0.0); // can't go backwards
                 altitude = (altitude + velocity * pitch.sin() * dt).max(0.0);
+                downrange += velocity * pitch.cos() * dt;
 
                 if velocity > kick_velocity {
                     let commanded = match *profile {
@@ -317,7 +327,10 @@ pub fn simulate_ascent_with(
         } else {
             1.0
         };
-        results.push(AscentGroupResult { gravity_loss: group_loss, isp_fraction, burnout_altitude_m: altitude });
+        results.push(AscentGroupResult {
+            gravity_loss: group_loss, isp_fraction, burnout_altitude_m: altitude,
+            burnout_speed_m_s: velocity, burnout_pitch_rad: pitch, downrange_m: downrange,
+        });
         // Next group inherits velocity and pitch
     }
 

@@ -118,6 +118,9 @@ against player feedback.
 - Entry, Descent, and Landing features with as much detail and risk as launch
   has right now.  Heat shields, parachuets, and retropropulsion.  Reusable
   rocket stages.  Different rocket structure materials maybe.
+- **Rocket improvements** — rocket projects find improvements in
+  testing the way engines do; the first vein is `Turnaround`, cutting
+  a flown booster's refurbishment work (25_3 Q4, deferred here).
 - **Cargo transfer between spacecraft** — a mission satisfied by a
   combination of vehicles rather than one: a booster to orbit, a tug
   out to the asteroid carrying a lander, the lander down for the sample

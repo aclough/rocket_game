@@ -25,6 +25,87 @@ pub struct LandingBurn {
     pub engines: u32,
     /// The surface the landing is designed for.
     pub on: crate::location::LocationId,
+    /// A first stage that comes back after separation and lands on this
+    /// burn (25_3_REUSE.md §2.1); `None` for a stage that lands where
+    /// the mission ends.
+    #[serde(default)]
+    pub flyback: Option<Flyback>,
+}
+
+/// Where a flyback booster comes down (25_3_REUSE.md §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlybackMode {
+    /// Onto a recovery ship downrange: entry and landing burns only.
+    Downrange,
+    /// Back to the launch site: a boost-back burn as well.
+    ReturnToSite,
+}
+
+impl FlybackMode {
+    pub const ALL: [FlybackMode; 2] = [FlybackMode::Downrange, FlybackMode::ReturnToSite];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FlybackMode::Downrange => "downrange",
+            FlybackMode::ReturnToSite => "return to site",
+        }
+    }
+
+    /// The stage line's tag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            FlybackMode::Downrange => "ASDS",
+            FlybackMode::ReturnToSite => "RTLS",
+        }
+    }
+
+    pub fn next(self) -> Option<Self> {
+        match self {
+            FlybackMode::Downrange => Some(FlybackMode::ReturnToSite),
+            FlybackMode::ReturnToSite => None,
+        }
+    }
+}
+
+/// A flyback stage's way back, as last fitted (`edl::fit_flyback`):
+/// the mode, the propellant held back for it, and the budget that set
+/// the reserve — solved with the staging point it produces
+/// (25_3_REUSE.md §2.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flyback {
+    pub mode: FlybackMode,
+    /// Propellant kept back for the way down, kg: dead mass on the
+    /// ascent, what the booster flies back on.
+    #[serde(default)]
+    pub reserve_kg: f64,
+    /// The budget the reserve was solved from; `None` until fitted, or
+    /// when the stage cannot hold one (`FlybackBudget::fits`).
+    #[serde(default)]
+    pub budget: Option<FlybackBudget>,
+}
+
+/// What a flyback booster's way back costs, from where it stages
+/// (25_3_REUSE.md §2.2). Every figure m/s but the masses and distances.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FlybackBudget {
+    pub staging_speed_m_s: f64,
+    pub staging_altitude_m: f64,
+    pub staging_pitch_rad: f64,
+    pub downrange_m: f64,
+    /// Return to site only: cancel the horizontal speed and come back.
+    pub boost_back_m_s: f64,
+    /// What brings the return speed down to what the skin survives.
+    pub entry_burn_m_s: f64,
+    /// The speed the bare skin survives entering at.
+    pub skin_speed_m_s: f64,
+    /// Killing what is left near the ground, plus the gravity it costs.
+    pub landing_burn_m_s: f64,
+    /// The three with the margin on.
+    pub total_m_s: f64,
+    /// The reserve the total comes to at the booster's exhaust velocity.
+    pub reserve_kg: f64,
+    /// Whether the stage can hold the reserve at all.
+    pub fits: bool,
 }
 
 /// What a heat shield is rated to enter from (25_2_EDL_CORE.md §2.2):
@@ -207,6 +288,29 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// The way back of a flyback stage, if it is one.
+    pub fn flyback(&self) -> Option<&Flyback> {
+        self.landing.as_ref().and_then(|b| b.flyback.as_ref())
+    }
+
+    /// Propellant held back for the way down, kg (25_3_REUSE.md §2.2):
+    /// zero for every stage that is not a flyback booster.
+    pub fn flyback_reserve_kg(&self) -> f64 {
+        self.flyback().map_or(0.0, |f| f.reserve_kg).min(self.propellant_mass_kg).max(0.0)
+    }
+
+    /// What the stage may burn on the way up: its tanks less the reserve.
+    pub fn usable_propellant_kg(&self) -> f64 {
+        (self.propellant_mass_kg - self.flyback_reserve_kg()).max(0.0)
+    }
+
+    /// What the stage weighs when its usable propellant is gone: dry
+    /// mass plus the reserve it carries home — the "dry" mass every
+    /// delta-v and every ascent integration ends a burn at.
+    pub fn burnout_mass_kg(&self) -> f64 {
+        self.dry_mass_kg() + self.flyback_reserve_kg()
+    }
+
     /// The least thrust the landing engines can hold at touchdown, N:
     /// the lit engines at their cycle's throttle floor. Zero without a
     /// landing burn.
@@ -450,13 +554,13 @@ impl Stage {
         self.engine.mass_flow_rate() * self.engine_count as f64
     }
 
-    /// Burn time in seconds (all propellant, all engines firing).
+    /// Burn time in seconds (all usable propellant, all engines firing).
     pub fn burn_time_s(&self) -> f64 {
         let flow_rate = self.engine.mass_flow_rate() * self.engine_count as f64;
         if flow_rate <= 0.0 {
             return 0.0;
         }
-        self.propellant_mass_kg / flow_rate
+        self.usable_propellant_kg() / flow_rate
     }
 
     /// Delta-v this stage provides, given a payload mass sitting above it.
@@ -464,7 +568,7 @@ impl Stage {
     /// where m0 = wet + payload, mf = dry + payload.
     pub fn delta_v(&self, payload_mass_kg: f64) -> f64 {
         let m0 = self.wet_mass_kg() + payload_mass_kg;
-        let mf = self.dry_mass_kg() + payload_mass_kg;
+        let mf = self.burnout_mass_kg() + payload_mass_kg;
         if mf <= 0.0 {
             return 0.0;
         }

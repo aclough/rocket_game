@@ -70,6 +70,41 @@ impl Default for EdlComplexity {
     }
 }
 
+/// A flyback booster's way back (25_3_REUSE.md §2.2): the budget is
+/// solved from the ascent and 25_2's heat and drag models; these are
+/// the constants that are not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlybackConfig {
+    /// Where the air begins to bite on the way back: the pressure the
+    /// entry interface is taken at (the pitch program's schedule
+    /// pressure, ~65 km on Earth).
+    pub entry_interface_pressure_pa: f64,
+    /// The landing burn starts faster than terminal velocity — the
+    /// booster comes in steep into thickening air — by this factor
+    /// (Falcon 9's ~300 m/s burn against a ~170 m/s terminal).
+    pub landing_burn_speed_factor: f64,
+    /// The last-second correction every landing keeps, m/s.
+    pub landing_divert_m_s: f64,
+    /// Margin on the whole budget.
+    pub flyback_margin: f64,
+    /// Bisection steps for the reserve (a halving each; 40 pins it to
+    /// a trillionth of the tank, the 0.5 % stop comes first).
+    pub max_iterations: u32,
+}
+
+impl Default for FlybackConfig {
+    fn default() -> Self {
+        FlybackConfig {
+            entry_interface_pressure_pa: 50.0,
+            landing_burn_speed_factor: 1.75,
+            landing_divert_m_s: 50.0,
+            flyback_margin: 1.1,
+            max_iterations: 40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EdlConfig {
@@ -181,6 +216,7 @@ pub struct BalanceConfig {
     pub third_party: ThirdPartyConfig,
     pub bodies: BodiesConfig,
     pub edl: EdlConfig,
+    pub flyback: FlybackConfig,
 }
 
 impl BalanceConfig {

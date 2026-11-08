@@ -265,6 +265,12 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 }
                 if let Some(b) = &stage.landing {
                     parts.push(format!("lands on {} engine{} ({})", b.engines, if b.engines == 1 { "" } else { "s" }, b.on.location().display_name));
+                    if let Some(f) = &b.flyback {
+                        parts.push(match &f.budget {
+                            Some(bu) if bu.fits => format!("{} — stages at {:.1} km/s, reserve {:.0} kg", f.mode.tag(), bu.staging_speed_m_s / 1000.0, f.reserve_kg),
+                            _ => format!("{} — cannot hold its reserve", f.mode.tag()),
+                        });
+                    }
                 }
                 if let Some(l) = &stage.legs {
                     parts.push(format!("legs ({:.0} kg)", l.mass_kg));

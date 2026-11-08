@@ -435,7 +435,7 @@ fn edl_hardware_is_its_own_opportunity_for_flaws() {
     assert_eq!(design.edl_flaw_complexity(&gs.balance), 0);
     let mut lander = design.clone();
     let top = &mut lander.stage_groups[2][0];
-    top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
+    top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface"), flyback: None });
     top.legs = Some(Legs { mass_kg: 20.0 });
     assert_eq!(lander.flaw_complexity(&crate::project::NoSpec {}, 5, &gs.balance), 5, "the ascent's complexity is untouched");
     let w = gs.balance.edl.edl_complexity;

@@ -566,6 +566,30 @@ mod falcon9 {
             stage(1, sl.clone(), 9, P1, 22_200.0 - 9.0 * sl.mass_kg, None),
             stage(2, vac.clone(), 1, P2, 4_000.0 - vac.mass_kg, Some(1_700.0)),
         ));
+
+        // The way back (25_3_REUSE.md §2.2): A with legs and a landing
+        // burn, flown back downrange and to the site. Falcon 9 does
+        // ~15.6 t to LEO landing downrange against 22.8 expendable,
+        // stages at ~2.3 km/s for a drone ship and ~1.7 for a return,
+        // and burns ~1 km/s of boost-back, ~0.5 of entry, ~0.3 landing.
+        use rocket_tycoon::stage::{Flyback, FlybackMode, LandingBurn, Legs};
+        for mode in [FlybackMode::Downrange, FlybackMode::ReturnToSite] {
+            let mut s1 = stage(1, m1d.clone(), 9, P1, 22_200.0 - 9.0 * 470.0, None);
+            s1.legs = Some(Legs { mass_kg: 2_000.0 });
+            s1.landing = Some(LandingBurn {
+                engines: 1, on: rocket_tycoon::location::LocationId::of("earth_surface"),
+                flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
+            });
+            let mut d = design(s1, stage(2, mvac.clone(), 1, P2, 4_000.0 - 600.0, Some(1_700.0)));
+            rocket_tycoon::edl::fit_flyback(&mut d, 10_000.0, "earth_surface", &bal);
+            let f = d.stage_groups[0][0].flyback().unwrap();
+            println!("\n== E: A flown back, {}", mode.name());
+            println!("   {}", f.budget.map(|b| b.summary()).unwrap_or_default());
+            if let Some(b) = f.budget {
+                println!("   skin survives {:.0} m/s; pitch at staging {:.0}°; total {:.0} m/s", b.skin_speed_m_s, b.staging_pitch_rad.to_degrees(), b.total_m_s);
+            }
+            println!("   max payload: LEO {:>6.0} kg   GTO {:>5.0} kg", max_payload_to(&d, "earth_surface", "leo"), max_payload_to(&d, "earth_surface", "gto"));
+        }
     }
 }
 
@@ -1583,6 +1607,48 @@ mod edl_bots {
         for (label, engines, stages) in candidates {
             let t = BotTemplate { policy_name: label, rocket_name: "LLV-X", engines, stages, ..LANDER };
             report(t, 1);
+        }
+    }
+}
+
+mod flyback_save {
+    //! A save's rockets flown back (25_3_REUSE.md §2.2): each design's
+    //! first stage with legs and a landing burn, fitted downrange and
+    //! to the site, and what each leaves for LEO. Reads `RT_SAVE` or the
+    //! FooCo playtest save; prints nothing if neither is there.
+
+    #[test]
+    #[ignore = "prints a save's flyback budgets; run with --ignored --nocapture"]
+    fn flyback_on_save() {
+        use rocket_tycoon::stage::{Flyback, FlybackMode, LandingBurn, Legs};
+        let path = std::env::var("RT_SAVE").unwrap_or_else(|_| {
+            format!("{}/.rocket_tycoon/saves/FooCo.report.json", std::env::var("HOME").unwrap_or_default())
+        });
+        let Ok(state) = rocket_tycoon::save::load_game(std::path::Path::new(&path)) else {
+            println!("no save at {path}");
+            return;
+        };
+        for rp in &state.player_company.rocket_projects {
+            if rp.design.stage_groups.len() < 2 { continue; }
+            println!("── {} ({} stages)", rp.design.name, rp.design.stage_groups.len());
+            let s1 = &rp.design.stage_groups[0][0];
+            println!("   S1 {} ×{}: prop {:.0} t, dry {:.0} t, {}", s1.engine.name, s1.engine_count, s1.propellant_mass_kg / 1e3, s1.dry_mass_kg() / 1e3, s1.material.name());
+            let expendable = rocket_tycoon::rocket_perf::max_payload_to(&rp.design, "earth_surface", "leo");
+            println!("   expendable: LEO {expendable:.0} kg");
+            for mode in [FlybackMode::Downrange, FlybackMode::ReturnToSite] {
+                let mut d = rp.design.clone();
+                let s1 = &mut d.stage_groups[0][0];
+                s1.legs.get_or_insert(Legs { mass_kg: 0.0 });
+                s1.landing = Some(LandingBurn {
+                    engines: 1, on: rocket_tycoon::location::LocationId::of("earth_surface"),
+                    flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
+                });
+                s1.fit_edl(5_000.0, &state.balance.edl, &state.balance.bodies);
+                rocket_tycoon::edl::fit_flyback(&mut d, 5_000.0, "earth_surface", &state.balance);
+                let f = d.stage_groups[0][0].flyback().unwrap();
+                let b = f.budget.unwrap();
+                println!("   {:<15} {}  fits {}  LEO {:.0} kg", mode.name(), b.summary(), b.fits, rocket_tycoon::rocket_perf::max_payload_to(&d, "earth_surface", "leo"));
+            }
         }
     }
 }

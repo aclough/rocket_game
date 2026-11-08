@@ -603,8 +603,8 @@ impl App {
         stage_index: usize,
         mut cursor: usize,
     ) {
-        use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
-        const ROWS: usize = 5;
+        use crate::stage::{EntryRating, Flyback, FlybackMode, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
+        const ROWS: usize = 6;
         if state.stage_groups.get(group_index).and_then(|g| g.get(stage_index)).is_none() {
             self.input_mode = InputMode::designer(state);
             return;
@@ -686,18 +686,48 @@ impl App {
                             (Some(b), true) => if b.engines < count { b.engines + 1 } else { 0 },
                             (Some(b), false) => b.engines - 1,
                         };
-                        stage.landing = (next > 0).then_some(LandingBurn { engines: next, on });
+                        // The way back survives a change of engine count.
+                        let flyback = stage.landing.as_ref().and_then(|b| b.flyback.clone());
+                        stage.landing = (next > 0).then_some(LandingBurn { engines: next, on, flyback });
                         match &stage.landing {
                             Some(b) => format!("Landing burn: {} engine(s) lit, designed for {}", b.engines, b.on.location().display_name),
                             None => "No landing burn".to_string(),
                         }
                     }
-                    _ => {
+                    4 => {
                         stage.legs = match stage.legs {
                             None => Some(Legs { mass_kg: 0.0 }),
                             Some(_) => None,
                         };
                         if stage.legs.is_some() { "Landing legs fitted".to_string() } else { "No landing legs".to_string() }
+                    }
+                    _ => {
+                        // Flyback (25_3_REUSE.md §2.1): none → downrange →
+                        // return to site; a first stage only, and it
+                        // needs a landing burn to fly back on, lit on
+                        // one engine if there was none.
+                        if group_index != 0 {
+                            "Only a first stage flies back".to_string()
+                        } else {
+                            let current = stage.flyback().map(|f| f.mode);
+                            let next = match (current, forward) {
+                                (None, true) => Some(FlybackMode::Downrange),
+                                (None, false) => Some(FlybackMode::ReturnToSite),
+                                (Some(m), true) => m.next(),
+                                (Some(FlybackMode::Downrange), false) => None,
+                                (Some(FlybackMode::ReturnToSite), false) => Some(FlybackMode::Downrange),
+                            };
+                            let launch_site = crate::location::LocationId::of(state.launch_from);
+                            let burn = stage.landing.get_or_insert(LandingBurn { engines: 1, on: launch_site, flyback: None });
+                            burn.flyback = next.map(|mode| Flyback { mode, reserve_kg: 0.0, budget: None });
+                            if next.is_some() {
+                                burn.on = launch_site;
+                            }
+                            match next {
+                                Some(m) => format!("Flyback: {} — the first stage lands back on {}", m.name(), launch_site.location().display_name),
+                                None => "No flyback: the first stage is expended".to_string(),
+                            }
+                        }
                     }
                 };
                 super::designer::refresh_derived(&mut state, &self.game.player_company, &self.game.balance);

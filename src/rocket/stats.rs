@@ -237,7 +237,10 @@ pub fn design_ascent(
 ) -> Vec<location::AscentGroupResult> {
     let n = design.stage_groups.len();
     let Some(props) = DELTA_V_MAP.surface_properties(launch_from) else {
-        return vec![location::AscentGroupResult { gravity_loss: 0.0, isp_fraction: 1.0, burnout_altitude_m: 0.0 }; n];
+        return vec![location::AscentGroupResult {
+            gravity_loss: 0.0, isp_fraction: 1.0, burnout_altitude_m: 0.0,
+            burnout_speed_m_s: 0.0, burnout_pitch_rad: 0.0, downrange_m: 0.0,
+        }; n];
     };
     // Each group as its burn phases, so a booster that runs dry early
     // takes its thrust and its structure out of the integration when it

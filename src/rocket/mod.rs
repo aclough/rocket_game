@@ -49,12 +49,25 @@ pub struct RocketDesign {
 pub struct StageState {
     pub propellant_remaining_kg: f64,
     pub attached: bool,
+    /// Propellant this stage keeps for its way back (25_3_REUSE.md
+    /// §2.2): the ascent cannot burn below it. 0 for every stage that
+    /// is not a flyback booster.
+    #[serde(default)]
+    pub reserve_kg: f64,
     /// Energy stored in this stage's batteries, in kilowatt-days. Sum
     /// across all `Battery`-kind power sources on the stage; the per-day
     /// power tick drains or recharges this from the supply/demand
     /// balance. Default 0.0 for legacy saves.
     #[serde(default)]
     pub battery_kwd_remaining: f64,
+}
+
+impl StageState {
+    /// What the stage can still burn on the way up: what it has above
+    /// its reserve.
+    pub fn usable_kg(&self) -> f64 {
+        (self.propellant_remaining_kg - self.reserve_kg).max(0.0)
+    }
 }
 
 /// Result of a sequential burn operation.
@@ -139,7 +152,7 @@ impl Rocket {
     /// Whether group `gi` still has an attached stage with propellant.
     pub fn group_has_propellant(&self, gi: usize) -> bool {
         self.stage_states.get(gi)
-            .is_some_and(|g| g.iter().any(|ss| ss.attached && ss.propellant_remaining_kg > 0.0))
+            .is_some_and(|g| g.iter().any(|ss| ss.attached && ss.usable_kg() > 0.0))
     }
 
     /// Whether group `gi` has an attached solar-sail stage: unbounded delta-v.
@@ -295,6 +308,7 @@ impl RocketDesign {
                     StageState {
                         propellant_remaining_kg: stage.propellant_mass_kg,
                         attached: true,
+                        reserve_kg: stage.flyback_reserve_kg(),
                         battery_kwd_remaining: battery_capacity,
                     }
                 }).collect()

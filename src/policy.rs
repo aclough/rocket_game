@@ -595,8 +595,7 @@ impl BasicPolicy {
                 power_sources: Vec::new(),
                 landing: edl.lands_on.map(|on| LandingBurn {
                     engines: 1,
-                    on: crate::location::LocationId::parse(on).expect("a bot lands on a surface the graph has"),
-                }),
+                    on: crate::location::LocationId::parse(on).expect("a bot lands on a surface the graph has"), flyback: None }),
                 heat_shield: edl.shield.map(|rating| HeatShield {
                     rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0,
                 }),

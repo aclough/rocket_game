@@ -436,7 +436,10 @@ pub(super) fn draw_landing_editor_modal(
     let stage_label = RocketDesignerState::stage_name(group_index, stage_index, group_len);
     let bal = &app.game.balance;
 
-    let rows: [(&str, String, String); 5] = [
+    let flyback_verdict = crate::edl::flyback_verdict(&crate::rocket::RocketDesign {
+        id: crate::rocket::RocketDesignId(0), name: String::new(), stage_groups: state.stage_groups.clone(),
+    }, group_index, stage_index);
+    let rows: [(&str, String, String); 6] = [
         ("Material", stage.material.name().to_string(), format!("structure {}", format_mass(stage.structural_mass_kg))),
         ("Heat shield", match &stage.heat_shield {
             Some(h) => h.rating.name().to_string(),
@@ -461,6 +464,14 @@ pub(super) fn draw_landing_editor_modal(
         }),
         ("Legs", if stage.legs.is_some() { "fitted".to_string() } else { "none".to_string() },
             stage.legs.as_ref().map_or(String::new(), |l| format_mass(l.mass_kg))),
+        ("Flyback", match stage.flyback() {
+            Some(f) => f.mode.name().to_string(),
+            None => if group_index == 0 { "none".to_string() } else { "—".to_string() },
+        }, match (&flyback_verdict, stage.flyback()) {
+            (Some(crate::edl::FlybackVerdict::Ok(b)), _) => format!("reserve {}", format_mass(b.reserve_kg)),
+            (Some(v), _) => v.summary(),
+            (None, _) => String::new(),
+        }),
     ];
 
     let mut lines = vec![
@@ -507,8 +518,32 @@ pub(super) fn draw_landing_editor_modal(
         let style = if bad { Style::default().fg(Color::Red) } else { Style::default() };
         Line::from(Span::styled(format!("  On {}: {}", name, parts.join(" · ")), style))
     };
+    // A flyback booster's way back, in words (25_3_REUSE.md §2.2), and
+    // what the reserve costs the mission.
+    if let Some(v) = &flyback_verdict {
+        match v {
+            crate::edl::FlybackVerdict::Ok(b) => {
+                lines.push(Line::from(format!("  Way back: {}", b.summary())));
+                let mut expendable = design.clone();
+                if let Some(burn) = expendable.stage_groups[group_index][stage_index].landing.as_mut() {
+                    burn.flyback = None;
+                }
+                let with = crate::rocket_perf::max_payload_to(&design, state.launch_from, state.destination);
+                let without = crate::rocket_perf::max_payload_to(&expendable, state.launch_from, state.destination);
+                lines.push(hint_line(format!(
+                    "  To {}: {} with the booster coming back, {} expended",
+                    crate::contract::destination_display_name(state.destination), format_mass(with), format_mass(without),
+                )));
+            }
+            other => lines.push(Line::from(Span::styled(
+                format!("  ▲ flyback: {}", other.summary()), Style::default().fg(Color::Red),
+            ))),
+        }
+    }
     if !is_top {
-        lines.push(hint_line("  (the top stage is what lands; this one is below it)"));
+        if flyback_verdict.is_none() {
+            lines.push(hint_line("  (the top stage is what lands; this one is below it)"));
+        }
     } else {
         let entry_kit = stage.heat_shield.is_some() || stage.recovery.is_some();
         let landing_kit = stage.landing.is_some() || stage.legs.is_some();
@@ -526,5 +561,8 @@ pub(super) fn draw_landing_editor_modal(
     }
     lines.push(Line::from(""));
     lines.push(hint_line("  [↑↓] Row  [←→/Enter] Change  [M] Landing site  [Esc] Back"));
+    if is_top && flyback_verdict.is_none() && group_index == 0 {
+        lines.push(hint_line("  Flyback is for a first stage under something: add a stage above."));
+    }
     render_modal(frame, area, format!(" Landing — {} ", stage_label), lines);
 }

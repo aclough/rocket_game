@@ -66,8 +66,10 @@ pub fn burn_phases(stages: &[Stage], remaining_kg: &[f64], payload_above_kg: f64
 
     while !remaining.is_empty() {
         // Current total mass: payload + all remaining stages (dry + remaining propellant)
+        // A flyback booster's reserve rides along as part of its burnout
+        // mass and leaves with it (25_3_REUSE.md §2.2).
         let stages_mass: f64 = remaining.iter()
-            .map(|(i, prop)| stages[*i].dry_mass_kg() + prop)
+            .map(|(i, prop)| stages[*i].burnout_mass_kg() + prop)
             .sum();
         let m_initial = payload_above_kg + stages_mass;
 
@@ -100,7 +102,7 @@ pub fn burn_phases(stages: &[Stage], remaining_kg: &[f64], payload_above_kg: f64
             } else {
                 consumed += prop;
                 jettisoned.push(i);
-                dry_dropped += stages[i].dry_mass_kg();
+                dry_dropped += stages[i].burnout_mass_kg();
             }
         }
         let m_final = m_initial - consumed;
@@ -130,7 +132,7 @@ impl RocketDesign {
     /// `payload_above_kg` (upper groups plus payload) on top.
     pub fn burn_phases(&self, gi: usize, payload_above_kg: f64) -> Vec<BurnPhase> {
         let Some(group) = self.stage_groups.get(gi) else { return Vec::new() };
-        let full: Vec<f64> = group.iter().map(|s| s.propellant_mass_kg).collect();
+        let full: Vec<f64> = group.iter().map(|s| s.usable_propellant_kg()).collect();
         burn_phases(group, &full, payload_above_kg)
     }
 }
@@ -138,7 +140,7 @@ impl RocketDesign {
 /// Delta-v of a group of parallel stages with phased burnout: the sum
 /// over its phases.
 pub(super) fn phased_parallel_delta_v(stages: &[Stage], payload_above_kg: f64) -> f64 {
-    let full: Vec<f64> = stages.iter().map(|s| s.propellant_mass_kg).collect();
+    let full: Vec<f64> = stages.iter().map(|s| s.usable_propellant_kg()).collect();
     burn_phases(stages, &full, payload_above_kg).iter().map(|p| p.delta_v()).sum()
 }
 
@@ -160,7 +162,7 @@ impl Rocket {
         for (gi, group) in design.stage_groups.iter().enumerate() {
             let is_active = self.stage_states.get(gi)
                 .is_some_and(|ss| ss.iter().any(|s| s.attached && (
-                    s.propellant_remaining_kg > 0.0
+                    s.usable_kg() > 0.0
                     || group.iter().any(|st| st.engine.is_solar_sail())
                 )));
             if is_active {
@@ -269,8 +271,10 @@ impl Rocket {
         let payload_above = self.mass_above_group(design, gi);
 
         let active_stages: Vec<Stage> = self.attached_stages_in(design, gi)
-            .filter(|(_, _, ss)| ss.propellant_remaining_kg > 0.0)
+            .filter(|(_, _, ss)| ss.usable_kg() > 0.0)
             .map(|(_, s, ss)| {
+                // What it has left in the tank; the reserve comes off
+                // again inside `usable_propellant_kg`.
                 let mut s = s.clone();
                 s.propellant_mass_kg = ss.propellant_remaining_kg;
                 s
@@ -308,7 +312,7 @@ impl Rocket {
             // Stages still firing, with what they have left.
             let active: Vec<usize> = self.stage_states[gi].iter()
                 .enumerate()
-                .filter(|(_, ss)| ss.attached && ss.propellant_remaining_kg > 0.0)
+                .filter(|(_, ss)| ss.attached && ss.usable_kg() > 0.0)
                 .map(|(i, _)| i)
                 .collect();
             if active.is_empty() || dv_remaining <= 0.0 {
@@ -316,7 +320,7 @@ impl Rocket {
             }
             let subset: Vec<Stage> = active.iter().map(|&si| group[si].clone()).collect();
             let remaining: Vec<f64> = active.iter()
-                .map(|&si| self.stage_states[gi][si].propellant_remaining_kg)
+                .map(|&si| self.stage_states[gi][si].usable_kg())
                 .collect();
             let Some(phase) = burn_phases(&subset, &remaining, payload_above).into_iter().next() else {
                 break;
@@ -346,7 +350,7 @@ impl Rocket {
                 let si = active[k];
                 let fraction = subset[k].mass_flow_kg_s() / total_flow;
                 let ss = &mut self.stage_states[gi][si];
-                ss.propellant_remaining_kg = (ss.propellant_remaining_kg - prop_used * fraction).max(0.0);
+                ss.propellant_remaining_kg = (ss.propellant_remaining_kg - prop_used * fraction).max(ss.reserve_kg);
             }
             let mf_actual = m0 - prop_used;
             if mf_actual <= 0.0 {
@@ -375,6 +379,49 @@ impl Rocket {
 
 #[cfg(test)]
 mod tests {
+    /// A flyback booster's reserve is dead mass on the way up: the
+    /// design's delta-v ends at the burnout mass, and the flying rocket
+    /// cannot burn below the reserve (25_3_REUSE.md §2.2).
+    #[test]
+    fn the_reserve_is_not_burned_on_the_way_up() {
+        use crate::stage::{Flyback, FlybackMode, LandingBurn, Legs};
+        let engine = kerolox_engine(1, 2_000_000.0, 500.0, 300.0);
+        let mut s1 = Stage {
+            id: StageId(1), name: "S1".into(), engine: engine.clone(), engine_count: 1,
+            propellant_mass_kg: 100_000.0, structural_mass_kg: 5_000.0, fairing: None,
+            material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
+            landing: None, heat_shield: None, legs: None, recovery: None,
+        };
+        let plain = s1.clone();
+        s1.legs = Some(Legs { mass_kg: 300.0 });
+        s1.landing = Some(LandingBurn {
+            engines: 1, on: crate::location::LocationId::of("earth_surface"),
+            flyback: Some(Flyback { mode: FlybackMode::Downrange, reserve_kg: 20_000.0, budget: None }),
+        });
+        assert_eq!(s1.flyback_reserve_kg(), 20_000.0);
+        assert_eq!(s1.usable_propellant_kg(), 80_000.0);
+        assert_eq!(s1.burnout_mass_kg(), s1.dry_mass_kg() + 20_000.0);
+        assert!(s1.delta_v(1_000.0) < plain.delta_v(1_000.0));
+
+        let design = RocketDesign { id: RocketDesignId(1), name: "R".into(), stage_groups: vec![vec![s1.clone()]] };
+        let phases = design.burn_phases(0, 1_000.0);
+        assert_eq!(phases.len(), 1);
+        assert!((phases[0].propellant_kg - 80_000.0).abs() < 1e-6);
+        assert!((phases[0].mass_end_kg - (s1.burnout_mass_kg() + 1_000.0)).abs() < 1e-6);
+
+        let mut rocket = design.instantiate(RocketId(1), 1_000.0);
+        assert_eq!(rocket.stage_states[0][0].reserve_kg, 20_000.0);
+        let dv = rocket.remaining_delta_v(&design);
+        assert!((dv - s1.delta_v(1_000.0)).abs() < 1e-6);
+        // Burn a little: what is left is above the reserve.
+        let result = rocket.burn_sequential(&design, 500.0, "leo");
+        assert!((result.dv_achieved - 500.0).abs() < 1e-6);
+        assert!(rocket.stage_states[0][0].propellant_remaining_kg > 20_000.0);
+        // Burn everything: the stage empties to its reserve and leaves.
+        let result = rocket.burn_sequential(&design, 1.0e6, "leo");
+        assert!((result.dv_achieved - (dv - 500.0)).abs() < 1e-6, "{} vs {}", result.dv_achieved, dv - 500.0);
+        assert_eq!(result.stages_jettisoned, vec![(0, 0)]);
+    }
     use super::*;
     use crate::rocket::*;
     use crate::engine::*;

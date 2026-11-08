@@ -3,7 +3,7 @@
 //! land at all. The limits are `EdlConfig`; the throttle floors are the
 //! engine cycles'.
 
-use crate::balance_config::EdlConfig;
+use crate::balance_config::{EdlConfig, FlybackConfig};
 use crate::location::DELTA_V_MAP;
 use crate::rocket::RocketDesign;
 
@@ -226,6 +226,229 @@ pub fn burn_through_risk(actual_heat_j_m2: f64, rated_heat_j_m2: f64, cfg: &EdlC
     ((actual_heat_j_m2 / rated_heat_j_m2 - 1.0) / cfg.burn_through_overshoot.max(1e-9)).clamp(0.0, 1.0)
 }
 
+// ─── Flyback: a booster's way back (25_3_REUSE.md §2.2) ─────────────
+
+/// Why a stage cannot fly back, or the budget it flies back on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlybackVerdict {
+    /// Only a first-group stage separates early enough to come back.
+    NotFirstStage,
+    /// No landing burn to come back on.
+    NoBurn,
+    /// Nothing to stand on at the end of it.
+    NoLegs,
+    /// The way back costs more propellant than the stage holds.
+    NoReserve { needed_kg: f64, has_kg: f64 },
+    /// With the reserve held the stage never leaves the pad: nothing
+    /// to come back from.
+    NoAscent,
+    Ok(crate::stage::FlybackBudget),
+}
+
+impl FlybackVerdict {
+    pub fn summary(&self) -> String {
+        match self {
+            FlybackVerdict::NotFirstStage => "only a first stage flies back".to_string(),
+            FlybackVerdict::NoBurn => "no landing burn to fly back on".to_string(),
+            FlybackVerdict::NoLegs => "no landing legs".to_string(),
+            FlybackVerdict::NoReserve { needed_kg, has_kg } =>
+                format!("cannot hold the reserve: needs {needed_kg:.0} kg of {has_kg:.0}"),
+            FlybackVerdict::NoAscent => "the first stage does not fly with the reserve held".to_string(),
+            FlybackVerdict::Ok(b) => b.summary(),
+        }
+    }
+}
+
+impl crate::stage::FlybackBudget {
+    /// The budget in words, for the landing editor and the probe.
+    pub fn summary(&self) -> String {
+        let mut burns: Vec<String> = Vec::new();
+        if self.boost_back_m_s > 0.0 {
+            burns.push(format!("boost-back {:.0}", self.boost_back_m_s));
+        }
+        burns.push(format!("entry {:.0}", self.entry_burn_m_s));
+        burns.push(format!("landing {:.0} m/s", self.landing_burn_m_s));
+        format!(
+            "stages at {:.1} km/s, {:.0} km, {:.0} km downrange; {}; reserve {:.1} t",
+            self.staging_speed_m_s / 1000.0, self.staging_altitude_m / 1000.0, self.downrange_m / 1000.0,
+            burns.join(", "), self.reserve_kg / 1000.0,
+        )
+    }
+}
+
+/// The speed a bare wall of `skin_kg_m2` of `material` survives
+/// entering at, m/s: where `entry_heat_j_m2` meets the wall's capacity.
+/// The heat goes as v³, so this is a cube root.
+pub fn skin_entry_speed_m_s(skin_kg_m2: f64, material: crate::structure::StructuralMaterial, beta_kg_m2: f64, cfg: &EdlConfig) -> f64 {
+    let capacity = wall_heat_capacity_j_m2(skin_kg_m2, material);
+    let k = 0.5 * beta_kg_m2 * cfg.heat_fraction_ref / cfg.heat_speed_ref_m_s.max(1.0);
+    if k <= 0.0 || !beta_kg_m2.is_finite() {
+        return 0.0;
+    }
+    (capacity / k).cbrt()
+}
+
+/// A flyback booster's way back from the staging state `staging`, on
+/// `surface` (where it launched from), for a stage keeping `reserve_kg`
+/// (25_3_REUSE.md §2.2): boost-back for a return to site, the entry
+/// burn down to what the skin survives, the landing burn over terminal
+/// velocity with its gravity loss and divert, the margin on the sum,
+/// and the reserve the sum comes to.
+#[allow(clippy::too_many_arguments)]
+pub fn flyback_budget_at(
+    stage: &crate::stage::Stage, mode: crate::stage::FlybackMode, staging: &crate::location::AscentGroupResult,
+    surface_id: &str, surface: &crate::location::SurfaceProperties, reserve_kg: f64,
+    cfg: &EdlConfig, fb: &FlybackConfig, bodies: &crate::balance_config::BodiesConfig,
+) -> crate::stage::FlybackBudget {
+    use crate::stage::FlybackMode;
+    let g = surface.gravity_m_s2.max(1e-6);
+    let v_s = staging.burnout_speed_m_s.max(0.0);
+    let pitch = staging.burnout_pitch_rad;
+    let h_s = staging.burnout_altitude_m.max(0.0);
+    let (v_h, v_v) = (v_s * pitch.cos(), v_s * pitch.sin());
+
+    // Return to site: cancel the horizontal speed, then come back over
+    // the distance flown in the time the fall from apogee allows.
+    let boost_back = match mode {
+        FlybackMode::Downrange => 0.0,
+        FlybackMode::ReturnToSite => {
+            let h_apo = h_s + v_v * v_v / (2.0 * g);
+            let t = v_v / g + (2.0 * h_apo / g).sqrt();
+            let v_back = if t > 0.0 { staging.downrange_m.max(0.0) / t } else { 0.0 };
+            v_h + v_back
+        }
+    };
+
+    // Back into the air at the speed the fall from staging gives, less
+    // what the skin survives.
+    let m_entry = stage.dry_mass_kg() + reserve_kg;
+    let area = stage.base_area_m2(bodies);
+    let beta = ballistic_coefficient(m_entry, area, cfg);
+    let h_interface = surface.altitude_where_pressure_falls_to(fb.entry_interface_pressure_pa);
+    let h_interface = if h_interface.is_finite() { h_interface } else { 0.0 };
+    let v_entry = (v_s * v_s + 2.0 * g * (h_s - h_interface).max(0.0)).sqrt();
+    let v_skin = skin_entry_speed_m_s(stage.skin_kg_per_m2(bodies), stage.material, beta, cfg);
+    let entry_burn = (v_entry - v_skin).max(0.0);
+
+    // What is left to kill near the ground: a factor over terminal
+    // velocity, the gravity the burn costs, and the divert.
+    let m_land = stage.dry_mass_kg();
+    let v_t = terminal_velocity_m_s(m_land, area, cfg.capsule_drag_coefficient, g, surface.atmosphere_density);
+    let v_t = if v_t.is_finite() { v_t } else { 0.0 };
+    let kill = fb.landing_burn_speed_factor * v_t;
+    let lit = stage.landing.as_ref().map_or(1, |b| b.engines.min(stage.engine_count).max(1)) as f64;
+    let accel = if m_land > 0.0 { lit * stage.engine.thrust_n / m_land } else { 0.0 };
+    let landing_burn = kill + landing_gravity_loss(surface_id, kill, accel) + fb.landing_divert_m_s;
+
+    let total = (boost_back + entry_burn + landing_burn) * fb.flyback_margin;
+    let ve = stage.engine.exhaust_velocity();
+    let reserve = if ve > 0.0 { stage.dry_mass_kg() * ((total / ve).exp() - 1.0) } else { f64::INFINITY };
+    crate::stage::FlybackBudget {
+        staging_speed_m_s: v_s, staging_altitude_m: h_s, staging_pitch_rad: pitch, downrange_m: staging.downrange_m,
+        boost_back_m_s: boost_back, entry_burn_m_s: entry_burn, skin_speed_m_s: v_skin, landing_burn_m_s: landing_burn,
+        total_m_s: total, reserve_kg: reserve,
+        fits: reserve.is_finite() && reserve < stage.propellant_mass_kg,
+    }
+}
+
+/// Fit every flyback stage of `design`'s first group for a launch from
+/// `from` with `payload_kg`: the reserve and the staging point solved
+/// together (25_3_REUSE.md §2.2). Holding more back stages the booster
+/// slower and leaves it less to come back from, so the reserve the
+/// way back needs falls as the reserve held rises: one crossing, found
+/// by bisection on the tank (a plain iteration overshoots — a first
+/// round that cannot fit asks for the whole tank, the stage never
+/// lights, and the budget collapses to a landing burn from the pad).
+/// Writes `reserve_kg` and the budget onto the stage; a stage that
+/// cannot hold its reserve even with the whole tank keeps the budget
+/// (so the editor can say why) and a reserve of all its propellant.
+/// Nothing happens to a design without a flyback stage.
+pub fn fit_flyback(design: &mut RocketDesign, payload_kg: f64, from: &str, bal: &crate::balance_config::BalanceConfig) {
+    let Some(first) = design.stage_groups.first() else { return };
+    let flyback: Vec<(usize, crate::stage::FlybackMode)> = first.iter().enumerate()
+        .filter_map(|(si, s)| s.flyback().map(|f| (si, f.mode)))
+        .collect();
+    if flyback.is_empty() {
+        return;
+    }
+    let Some(surface) = crate::location::DELTA_V_MAP.surface_properties(from) else { return };
+    let fb = &bal.flyback;
+    for (si, mode) in flyback {
+        let tank = design.stage_groups[0][si].propellant_mass_kg;
+        // The way back priced with `reserve` held back, and how far the
+        // reserve it needs sits above what is held (the crossing is 0).
+        let price = |design: &mut RocketDesign, reserve: f64| -> (crate::stage::FlybackBudget, f64) {
+            if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
+                f.reserve_kg = reserve;
+            }
+            let staging = crate::rocket::design_ascent(design, payload_kg, from);
+            let state = staging.first().copied().unwrap_or(crate::location::AscentGroupResult {
+                gravity_loss: 0.0, isp_fraction: 1.0, burnout_altitude_m: 0.0,
+                burnout_speed_m_s: 0.0, burnout_pitch_rad: 0.0, downrange_m: 0.0,
+            });
+            let stage = &design.stage_groups[0][si];
+            let b = flyback_budget_at(stage, mode, &state, from, surface, reserve, &bal.edl, fb, &bal.bodies);
+            let excess = if b.reserve_kg.is_finite() { b.reserve_kg - reserve } else { f64::INFINITY };
+            (b, excess)
+        };
+        let (mut budget, excess_at_full) = price(design, tank);
+        let reserve = if excess_at_full >= 0.0 {
+            // Even the whole tank is not enough: no way back.
+            tank
+        } else {
+            let (b0, excess_at_zero) = price(design, 0.0);
+            if excess_at_zero <= 0.0 {
+                budget = b0;
+                b0.reserve_kg.max(0.0)
+            } else {
+                let (mut lo, mut hi) = (0.0_f64, tank);
+                for _ in 0..fb.max_iterations.max(1) {
+                    let mid = 0.5 * (lo + hi);
+                    let (_, excess) = price(design, mid);
+                    if excess > 0.0 { lo = mid } else { hi = mid }
+                    if hi - lo <= 0.005 * tank.max(1.0) {
+                        break;
+                    }
+                }
+                // `hi` holds at least what its own budget asks, so the
+                // booster is never short by design.
+                let (b, _) = price(design, hi);
+                budget = b;
+                hi
+            }
+        };
+        // The figures the editor reads: what is held, and whether the
+        // stage still flies with it held.
+        budget.reserve_kg = reserve;
+        budget.fits = reserve < tank && budget.staging_speed_m_s > 0.0;
+        if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
+            f.reserve_kg = reserve;
+            f.budget = Some(budget);
+        }
+    }
+}
+
+/// Whether the stage at (`gi`, `si`) can fly back, and on what.
+pub fn flyback_verdict(design: &RocketDesign, gi: usize, si: usize) -> Option<FlybackVerdict> {
+    let stage = design.stage_groups.get(gi)?.get(si)?;
+    let flyback = stage.flyback()?;
+    if gi != 0 {
+        return Some(FlybackVerdict::NotFirstStage);
+    }
+    if stage.landing.is_none() {
+        return Some(FlybackVerdict::NoBurn);
+    }
+    if stage.legs.is_none() {
+        return Some(FlybackVerdict::NoLegs);
+    }
+    Some(match &flyback.budget {
+        Some(b) if b.fits => FlybackVerdict::Ok(*b),
+        Some(b) if b.staging_speed_m_s <= 0.0 => FlybackVerdict::NoAscent,
+        Some(b) => FlybackVerdict::NoReserve { needed_kg: b.reserve_kg, has_kg: stage.propellant_mass_kg },
+        None => FlybackVerdict::NoReserve { needed_kg: f64::INFINITY, has_kg: stage.propellant_mass_kg },
+    })
+}
+
 /// What the designer, the bid rule and the flight say about setting a
 /// stage down on an airless body.
 #[derive(Debug, Clone, PartialEq)]
@@ -395,6 +618,89 @@ pub fn landing_verdict_at_mass(
 
 #[cfg(test)]
 mod tests {
+    /// A Falcon 9 shaped booster with legs and a landing burn pays for
+    /// its way back out of its own tanks (25_3_REUSE.md §2.2): the
+    /// budget is solved with the staging point, a return to site costs
+    /// a boost-back on top, a steel skin burns less on entry, and the
+    /// reserve comes out of the payload.
+    #[test]
+    fn a_booster_pays_for_its_way_back() {
+        use crate::stage::{Flyback, FlybackMode, LandingBurn, Legs, Stage, StageId};
+        use crate::structure::StructuralMaterial;
+        use crate::test_util::kerolox_engine;
+        let bal = crate::balance_config::BalanceConfig::default();
+        let booster = |mode: Option<FlybackMode>, material: StructuralMaterial| Stage {
+            id: StageId(1), name: "S1".into(), engine: kerolox_engine(1, 914_000.0, 470.0, 311.0), engine_count: 9,
+            propellant_mass_kg: 411_000.0, structural_mass_kg: 18_000.0, fairing: None, material,
+            power_sources: Vec::new(),
+            landing: Some(LandingBurn {
+                engines: 1, on: LocationId::of("earth_surface"),
+                flyback: mode.map(|mode| Flyback { mode, reserve_kg: 0.0, budget: None }),
+            }),
+            heat_shield: None, legs: Some(Legs { mass_kg: 900.0 }), recovery: None,
+        };
+        let upper = Stage {
+            id: StageId(2), name: "S2".into(), engine: kerolox_engine(2, 981_000.0, 600.0, 348.0), engine_count: 1,
+            propellant_mass_kg: 107_500.0, structural_mass_kg: 3_400.0, fairing: None,
+            material: StructuralMaterial::Aluminium, power_sources: Vec::new(),
+            landing: None, heat_shield: None, legs: None, recovery: None,
+        };
+        let design = |mode: Option<FlybackMode>, material: StructuralMaterial| {
+            let mut d = RocketDesign { id: crate::rocket::RocketDesignId(1), name: "F9".into(), stage_groups: vec![vec![booster(mode, material)], vec![upper.clone()]] };
+            fit_flyback(&mut d, 10_000.0, "earth_surface", &bal);
+            d
+        };
+        let expendable = design(None, StructuralMaterial::Aluminium);
+        assert!(expendable.stage_groups[0][0].flyback().is_none());
+        assert_eq!(expendable.stage_groups[0][0].flyback_reserve_kg(), 0.0);
+
+        let downrange = design(Some(FlybackMode::Downrange), StructuralMaterial::Aluminium);
+        let d = downrange.stage_groups[0][0].flyback().expect("fitted").clone();
+        let b = d.budget.expect("a budget");
+        assert!(b.fits, "{}", b.summary());
+        assert_eq!(b.boost_back_m_s, 0.0, "no boost-back downrange");
+        assert!((1_500.0..3_500.0).contains(&b.staging_speed_m_s), "stages at {:.0} m/s", b.staging_speed_m_s);
+        assert!(b.entry_burn_m_s > 0.0 && b.entry_burn_m_s < 2_000.0, "entry {:.0}", b.entry_burn_m_s);
+        assert!((150.0..800.0).contains(&b.landing_burn_m_s), "landing {:.0}", b.landing_burn_m_s);
+        assert!((d.reserve_kg - b.reserve_kg).abs() < 1.0 && d.reserve_kg > 5_000.0 && d.reserve_kg < 80_000.0, "reserve {:.0}", d.reserve_kg);
+        assert_eq!(downrange.stage_groups[0][0].usable_propellant_kg(), 411_000.0 - d.reserve_kg);
+        assert_eq!(flyback_verdict(&downrange, 0, 0), Some(FlybackVerdict::Ok(b)));
+
+        // The fixed point is a fixed point: fitting again moves nothing.
+        let mut again = downrange.clone();
+        fit_flyback(&mut again, 10_000.0, "earth_surface", &bal);
+        let r2 = again.stage_groups[0][0].flyback_reserve_kg();
+        assert!((r2 - d.reserve_kg).abs() <= 0.02 * d.reserve_kg, "{r2} vs {}", d.reserve_kg);
+
+        // A return to site adds the boost-back and keeps more back.
+        let rtls = design(Some(FlybackMode::ReturnToSite), StructuralMaterial::Aluminium);
+        let r = rtls.stage_groups[0][0].flyback().unwrap().clone();
+        let rb = r.budget.unwrap();
+        assert!(rb.boost_back_m_s > 300.0, "boost-back {:.0}", rb.boost_back_m_s);
+        assert!(r.reserve_kg > d.reserve_kg, "{:.0} > {:.0}", r.reserve_kg, d.reserve_kg);
+        assert!(rb.staging_speed_m_s < b.staging_speed_m_s, "more reserve stages slower");
+
+        // A steel skin survives a faster entry and burns less for it.
+        let steel = design(Some(FlybackMode::Downrange), StructuralMaterial::Steel);
+        let sb = steel.stage_groups[0][0].flyback().unwrap().budget.unwrap();
+        assert!(sb.skin_speed_m_s > b.skin_speed_m_s);
+        assert!(sb.entry_burn_m_s < b.entry_burn_m_s, "{:.0} < {:.0}", sb.entry_burn_m_s, b.entry_burn_m_s);
+
+        // The reserve comes out of the payload, through the same arithmetic.
+        let with = crate::rocket_perf::max_payload_to(&downrange, "earth_surface", "leo");
+        let without = crate::rocket_perf::max_payload_to(&expendable, "earth_surface", "leo");
+        let rtls_payload = crate::rocket_perf::max_payload_to(&rtls, "earth_surface", "leo");
+        assert!(with < without && rtls_payload < with, "{rtls_payload:.0} < {with:.0} < {without:.0}");
+        assert!(with > 0.4 * without, "downrange keeps most of the payload: {with:.0} of {without:.0}");
+
+        // Not a first stage, no legs: no way back.
+        let mut wrong = downrange.clone();
+        wrong.stage_groups.swap(0, 1);
+        assert_eq!(flyback_verdict(&wrong, 1, 0), Some(FlybackVerdict::NotFirstStage));
+        let mut legless = downrange.clone();
+        legless.stage_groups[0][0].legs = None;
+        assert_eq!(flyback_verdict(&legless, 0, 0), Some(FlybackVerdict::NoLegs));
+    }
     use super::*;
     use crate::engine::EngineCycle;
     use crate::stage::{LandingBurn, Stage};
@@ -407,7 +713,7 @@ mod tests {
             id: crate::stage::StageId(1), name: "Lander".into(), engine, engine_count: engines,
             propellant_mass_kg: 2_350.0, structural_mass_kg: 2_000.0, fairing: None,
             material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
-            landing: landing.map(|n| LandingBurn { engines: n, on: LocationId::of("lunar_surface") }), heat_shield: None, legs: None, recovery: None,
+            landing: landing.map(|n| LandingBurn { engines: n, on: LocationId::of("lunar_surface"), flyback: None }), heat_shield: None, legs: None, recovery: None,
         }
     }
 
@@ -575,7 +881,7 @@ mod tests {
             LandingVerdict::TooFast { speed_m_s, risk, .. } => { assert!((30.0..70.0).contains(&speed_m_s), "{speed_m_s}"); assert_eq!(risk, 1.0); }
             other => panic!("{other:?}"),
         }
-        mars.landing = Some(LandingBurn { engines: 1, on: LocationId::of("mars_surface") });
+        mars.landing = Some(LandingBurn { engines: 1, on: LocationId::of("mars_surface"), flyback: None });
         assert!(landing_verdict(&design_with(mars), 0.0, "mars_surface", &cfg, &bodies).unwrap().can_land());
         let mut brick = capsule.clone();
         brick.structural_mass_kg = 5_000.0;

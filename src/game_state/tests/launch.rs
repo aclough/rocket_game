@@ -229,7 +229,7 @@ fn landing_flaws_roll_on_the_way_down() {
             let top = &mut gs.player_company.rocket_projects[0].design.stage_groups[2][0];
             top.engine.thrust_n = thrust_n;
             top.engine.cycle = cycle;
-            top.landing = Some(LandingBurn { engines, on: crate::location::LocationId::of("lunar_surface") });
+            top.landing = Some(LandingBurn { engines, on: crate::location::LocationId::of("lunar_surface"), flyback: None });
             top.legs = Some(crate::stage::Legs { mass_kg: 20.0 });
         }
         gs.player_company.active_contracts.push(contract(7));
@@ -272,7 +272,7 @@ fn landing_flaws_roll_on_the_way_down() {
         let top = &mut gs.player_company.rocket_projects[0].design.stage_groups[2][0];
         top.engine.thrust_n = 5_000.0;
         top.engine.cycle = crate::engine::EngineCycle::PressureFed;
-        top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface") });
+        top.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface"), flyback: None });
         gs.player_company.active_contracts.push(contract(7));
         let (dest, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
         gs.launch_mission(item, &dest, payloads, false).expect("launched");
@@ -339,7 +339,7 @@ fn an_earth_return_needs_a_shield_rated_for_it() {
         // bare capsule is charged the whole 7 800 m/s and needs the
         // tanks to match, to reach the entry it will not survive.
         capsule.propellant_mass_kg = if rating.is_some() { 400.0 } else { 20_000.0 };
-        capsule.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("earth_surface") });
+        capsule.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("earth_surface"), flyback: None });
         capsule.legs = Some(Legs { mass_kg: 0.0 });
         capsule.heat_shield = rating.map(|rating| HeatShield { rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
         capsule.fit_edl(0.0, &gs.balance.edl, &gs.balance.bodies);
@@ -475,7 +475,7 @@ fn canopies_bring_a_capsule_down() {
         capsule.heat_shield = Some(HeatShield { rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
         capsule.recovery = Some(Recovery { kind, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
         if burn_and_legs {
-            capsule.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of(to) });
+            capsule.landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of(to), flyback: None });
             capsule.legs = Some(Legs { mass_kg: 0.0 });
         }
         capsule.fit_edl(0.0, &gs.balance.edl, &gs.balance.bodies);

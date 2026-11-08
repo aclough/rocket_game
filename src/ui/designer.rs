@@ -370,7 +370,9 @@ pub(super) fn refresh_derived(state: &mut RocketDesignerState, company: &crate::
     if DELTA_V_MAP.surface_properties(state.destination).is_some() {
         let on = crate::location::LocationId::of(state.destination);
         for stage in state.stage_groups.iter_mut().flatten() {
-            if let Some(burn) = stage.landing.as_mut() {
+            // A flyback booster lands where it launched from, not where
+            // the mission ends.
+            if let Some(burn) = stage.landing.as_mut().filter(|b| b.flyback.is_none()) {
                 burn.on = on;
             }
         }
@@ -391,6 +393,15 @@ pub(super) fn refresh_derived(state: &mut RocketDesignerState, company: &crate::
     let payload_kg = state.payload_kg;
     for stage in state.stage_groups.iter_mut().flatten() {
         stage.fit_edl(payload_kg, &bal.edl, &bal.bodies);
+    }
+    // And a flyback booster's way back, solved with its staging point
+    // (25_3_REUSE.md §2.2) on the whole stack.
+    if state.stage_groups.first().is_some_and(|g| g.iter().any(|s| s.flyback().is_some())) {
+        let mut design = crate::rocket::RocketDesign {
+            id: crate::rocket::RocketDesignId(0), name: state.rocket_name.clone(), stage_groups: std::mem::take(&mut state.stage_groups),
+        };
+        crate::edl::fit_flyback(&mut design, payload_kg, state.launch_from, bal);
+        state.stage_groups = design.stage_groups;
     }
 }
 
@@ -1652,6 +1663,68 @@ mod nozzle_variant_tests {
     /// counted in the dry mass; the burn is designed for the Moon until
     /// an airless surface is the destination; `Esc` returns to the
     /// design.
+    /// The Flyback row (25_3_REUSE.md §2.1): a first stage set to fly
+    /// back gets a landing burn on the launch site if it had none, its
+    /// reserve is solved on the spot, and the stage above cannot.
+    #[test]
+    fn the_landing_editor_sets_a_flyback() {
+        use crate::stage::{FlybackMode, Legs};
+        use crate::structure::StructuralMaterial as M;
+        let (mut app, pid) = app_with_engine();
+        let ep = app.game.player_company.find_engine_project(pid).unwrap();
+        let mut state = Box::new(RocketDesignerState::new("Reusable".into()));
+        for gi in 0..2 {
+            let stage = Stage {
+                id: StageId(gi as u64 + 1), name: format!("S{}", gi + 1),
+                engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: if gi == 0 { 9 } else { 1 },
+                propellant_mass_kg: if gi == 0 { 400_000.0 } else { 100_000.0 }, structural_mass_kg: 0.0, fairing: None,
+                material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            };
+            state.push_new_group(stage, EngineSource::PlayerDesign(pid));
+        }
+        state.stage_groups[0][0].legs = Some(Legs { mass_kg: 0.0 });
+        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
+        state.destination = "leo";
+        state.selected_group = 0;
+        state.selected_inner = 0;
+        app.input_mode = InputMode::designer(state);
+        let first = |app: &App| match &app.input_mode {
+            InputMode::RocketDesigner { state, sub: DesignerSubMode::LandingEditor { .. } } => state.stage_groups[0][0].clone(),
+            other => panic!("should be in the landing editor, got {other:?}"),
+        };
+        app.handle_key(KeyCode::Char('e'));
+        for _ in 0..5 {
+            app.handle_key(KeyCode::Down);
+        }
+        app.handle_key(KeyCode::Enter);
+        let s = first(&app);
+        let burn = s.landing.as_ref().expect("a landing burn to fly back on");
+        assert_eq!(burn.on.name(), "earth_surface");
+        let f = burn.flyback.as_ref().expect("flyback set");
+        assert_eq!(f.mode, FlybackMode::Downrange);
+        assert!(f.budget.is_some_and(|b| b.fits) && f.reserve_kg > 0.0, "solved on the spot: {:?}", f.budget);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(first(&app).flyback().map(|f| f.mode), Some(FlybackMode::ReturnToSite));
+        app.handle_key(KeyCode::Enter);
+        assert!(first(&app).flyback().is_none(), "and round to none");
+        assert!(first(&app).landing.is_some(), "the landing burn stays");
+        app.handle_key(KeyCode::Esc);
+        // The stage above cannot fly back.
+        if let InputMode::RocketDesigner { state, .. } = &mut app.input_mode {
+            state.selected_group = 1;
+        }
+        app.handle_key(KeyCode::Char('e'));
+        for _ in 0..5 {
+            app.handle_key(KeyCode::Down);
+        }
+        app.handle_key(KeyCode::Enter);
+        match &app.input_mode {
+            InputMode::RocketDesigner { state, .. } => assert!(state.stage_groups[1][0].flyback().is_none()),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(app.status_message.as_deref(), Some("Only a first stage flies back"));
+    }
+
     #[test]
     fn the_landing_editor_edits_the_stage() {
         use crate::stage::{EntryRating, RecoveryKind};
