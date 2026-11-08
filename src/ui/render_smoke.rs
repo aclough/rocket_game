@@ -61,6 +61,7 @@ fn rich_app() -> App {
     let inventory_id = |n: u64| crate::manufacturing::InventoryItemId(9_000 + n);
     for n in 0..2 {
         game.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id: inventory_id(n),
             rocket_project_id: rp.project_id,
             design_id: rp.design.id,

@@ -770,6 +770,7 @@ pub(super) mod help_tests {
         let rpid = company.rocket_projects[0].project_id;
         company.manufacturing.inventory.rockets.push(
             crate::manufacturing::InventoryRocket {
+                stage_costs: Vec::new(), stage_flights: Vec::new(),
                 item_id: crate::manufacturing::InventoryItemId(1),
                 rocket_project_id: rpid,
                 design_id: design.id,

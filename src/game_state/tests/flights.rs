@@ -532,8 +532,7 @@ fn a_leo_launch_on_the_first_arrives_delivers_and_checks_power_on_the_first() {
     use rand::SeedableRng;
     let mut rng = rand::rngs::StdRng::seed_from_u64(99);
     let sim = crate::launch::simulate_launch(&design, "leo", 0.0, &crate::launch::engine_snapshots_for(&design, &gs.player_company.engine_projects, &[]), &rp.flaws, &mut rng,
-        &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+        &crate::balance_config::BalanceConfig::default(),
     );
 
     let rocket_mass = sim.degraded_design.total_mass_kg();

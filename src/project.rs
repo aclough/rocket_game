@@ -255,6 +255,12 @@ pub trait Designable: Clone + fmt::Debug {
         0
     }
 
+    /// The complexity a flyback booster's flaws are drawn from
+    /// (25_3_REUSE.md §2.7); nothing for a design without one.
+    fn booster_flaw_complexity(&self, _balance_cfg: &BalanceConfig) -> u32 {
+        0
+    }
+
     /// Per-testing-cycle chance of finding an improvement, before the
     /// decay for improvements already found. `None` = this kind has no
     /// improvements and draws no roll.
@@ -518,6 +524,11 @@ impl<D: Designable> DesignProject<D> {
                             self.design.flaw_domain(), complexity, edl_complexity, self.design.flaw_stage_groups(),
                             &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
                         );
+                        let booster = self.design.booster_flaw_complexity(balance_cfg);
+                        self.flaws.extend(flaw::generate_booster_flaws(
+                            self.design.flaw_domain(), booster, self.design.flaw_stage_groups(),
+                            &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
+                        ));
                         self.flaws_drawn = true;
                     }
                     self.status = DesignStatus::Testing { work_completed: 0.0 };

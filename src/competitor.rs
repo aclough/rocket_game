@@ -306,6 +306,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
     for _ in 0..cfg.initial_stock {
         let item_id = company.manufacturing.next_inventory_id.mint();
         company.manufacturing.inventory.rockets.push(InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id,
             rocket_project_id,
             design_id,

@@ -62,6 +62,15 @@ pub struct EdlComplexity {
     pub legs: u32,
     pub heat_shield: u32,
     pub canopy: u32,
+    /// A flyback booster's way back (25_3_REUSE.md §2.7): the flip, the
+    /// entry burn, the relight at speed, the ship's deck — on top of
+    /// its legs and landing burn.
+    #[serde(default = "default_boost_back_worth")]
+    pub boost_back: u32,
+}
+
+fn default_boost_back_worth() -> u32 {
+    4
 }
 
 impl Default for EdlComplexity {
@@ -91,6 +100,10 @@ pub struct FlybackConfig {
     /// Bisection steps for the reserve (a halving each; 40 pins it to
     /// a trillionth of the tank, the 0.5 % stop comes first).
     pub max_iterations: u32,
+    /// A recovery ship for downrange landings (25_3_REUSE.md §2.3):
+    /// bought once, then busy for the turnaround after every landing.
+    pub ship_cost: f64,
+    pub ship_turnaround_days: u32,
 }
 
 impl Default for FlybackConfig {
@@ -101,6 +114,8 @@ impl Default for FlybackConfig {
             landing_divert_m_s: 50.0,
             flyback_margin: 1.1,
             max_iterations: 40,
+            ship_cost: 30_000_000.0,
+            ship_turnaround_days: 14,
         }
     }
 }
@@ -172,7 +187,7 @@ impl Default for EdlConfig {
             // A landing burn worth three: measured at 25_2 step 7, one
             // each landed the lander bot's first landing 53 % of the
             // time, three for the burn 46 %, four 26 %.
-            edl_complexity: EdlComplexity { landing_burn: 3, legs: 1, heat_shield: 1, canopy: 1 },
+            edl_complexity: EdlComplexity { landing_burn: 3, legs: 1, heat_shield: 1, canopy: 1, boost_back: 4 },
             heat_fraction_ref: 0.01,
             heat_speed_ref_m_s: 7_800.0,
             ablation_j_per_kg: 2.5e6,

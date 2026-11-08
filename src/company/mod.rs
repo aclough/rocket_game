@@ -60,6 +60,21 @@ pub struct MonthlyFinancials {
     pub expenses: f64,
 }
 
+/// A recovery ship: somewhere downrange for a flyback booster to land
+/// (25_3_REUSE.md §2.3). After a landing it is busy for the tow back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryShip {
+    pub name: String,
+    /// Busy until this day, after a landing; `None` when free.
+    pub busy_until: Option<GameDate>,
+}
+
+impl RecoveryShip {
+    pub fn is_free(&self, today: GameDate) -> bool {
+        self.busy_until.is_none_or(|d| d <= today)
+    }
+}
+
 /// A player's rocket company.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Company {
@@ -108,6 +123,10 @@ pub struct Company {
     /// Landings on surfaces, in order (25_2_EDL_CORE.md §2.1).
     #[serde(default)]
     pub landing_history: Vec<LandingRecord>,
+    /// Ships a downrange flyback booster lands on (25_3_REUSE.md §2.3),
+    /// each busy for the turnaround after a landing.
+    #[serde(default)]
+    pub recovery_ships: Vec<RecoveryShip>,
     /// Monthly financial records (rolling 12 months).
     #[serde(default)]
     pub monthly_financials: VecDeque<MonthlyFinancials>,
@@ -191,6 +210,7 @@ impl Company {
             reputation: Reputation::new(),
             launch_history: Vec::new(),
             landing_history: Vec::new(),
+            recovery_ships: Vec::new(),
             monthly_financials: VecDeque::new(),
             last_launch_date: None,
             engine_build_counts: HashMap::new(),
@@ -244,5 +264,30 @@ impl Company {
         if let Some(row) = self.monthly_financials.back_mut() {
             row.income += amount;
         }
+    }
+}
+
+impl Company {
+    /// Buy a recovery ship (25_3_REUSE.md §2.3): one more place for a
+    /// downrange flyback to land.
+    pub fn buy_recovery_ship(&mut self, balance_cfg: &BalanceConfig) -> Option<GameEvent> {
+        let cost = balance_cfg.flyback.ship_cost;
+        if self.money < cost {
+            return Some(GameEvent::InsufficientFunds { shortfall: cost - self.money });
+        }
+        self.debit(cost);
+        let name = format!("Recovery Ship {}", self.recovery_ships.len() + 1);
+        self.recovery_ships.push(RecoveryShip { name: name.clone(), busy_until: None });
+        Some(GameEvent::RecoveryShipBought { name, cost })
+    }
+
+    /// A ship free on `today`, by index.
+    pub fn free_recovery_ship(&self, today: GameDate) -> Option<usize> {
+        self.recovery_ships.iter().position(|s| s.is_free(today))
+    }
+
+    /// The day the soonest ship comes free, when none is free today.
+    pub fn next_recovery_ship_free(&self) -> Option<GameDate> {
+        self.recovery_ships.iter().filter_map(|s| s.busy_until).min()
     }
 }

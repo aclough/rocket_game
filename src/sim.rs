@@ -34,6 +34,9 @@ pub struct Tally {
     /// Every landing in order: `true` landed intact, `false` a hard
     /// landing or a crash. The landing curve (25_2_EDL_CORE.md §2.6).
     pub landing_outcomes: Vec<bool>,
+    /// Every flyback booster's way back in order: `true` recovered
+    /// (landed or damaged), `false` lost (25_3_REUSE.md §2.8).
+    pub booster_outcomes: Vec<bool>,
     /// Departed flights not yet resolved, by rocket name, oldest first.
     /// Events carry names rather than flight ids, so a name's flights
     /// resolve in departure order.
@@ -76,6 +79,8 @@ impl Tally {
             GameEvent::Landed { outcome, .. } => {
                 self.landing_outcomes.push(outcome == "landed");
             }
+            GameEvent::BoosterRecovered { .. } => self.booster_outcomes.push(true),
+            GameEvent::BoosterLost { .. } => self.booster_outcomes.push(false),
             _ => {}
         }
     }
@@ -210,6 +215,8 @@ pub struct RunSummary {
     pub launch_outcomes: Vec<Option<bool>>,
     /// Each landing in order, intact or not (see `Tally::landing_outcomes`).
     pub landing_outcomes: Vec<bool>,
+    /// Each flyback booster's way back in order, recovered or not.
+    pub booster_outcomes: Vec<bool>,
 }
 
 impl RunSummary {
@@ -365,6 +372,7 @@ pub fn run_seed(
         mean_contract_payment,
         launch_outcomes: tally.launch_outcomes,
         landing_outcomes: tally.landing_outcomes,
+        booster_outcomes: tally.booster_outcomes,
     }
 }
 
@@ -406,7 +414,7 @@ mod tests {
             launches: outcomes.len(), successes: 0, first_profitable_year: None,
             first_launch_date: None, dev_spend_at_first_launch: None,
             undiscovered_flaws_at_first_launch: None, mean_rocket_unit_cost: None,
-            mean_contract_payment: None, launch_outcomes: outcomes, landing_outcomes: Vec::new(),
+            mean_contract_payment: None, launch_outcomes: outcomes, landing_outcomes: Vec::new(), booster_outcomes: Vec::new(),
         }
     }
 

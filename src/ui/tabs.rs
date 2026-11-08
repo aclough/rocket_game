@@ -55,6 +55,11 @@ impl App {
             self.exit_modal();
             return;
         }
+        if let Some(why) = self.game.launch_blocker(rocket_item_id) {
+            self.status_message = Some(why);
+            self.exit_modal();
+            return;
+        }
         match self.game.launch_mission(rocket_item_id, &destination, payloads, persist) {
             Some((_events, Some(record))) => {
                 self.input_mode = InputMode::LaunchResult { record };
@@ -335,6 +340,14 @@ impl App {
                 if let Some(evt) = self.game.player_company.hire_manufacturing_team(name.clone(), &self.game.balance) {
                     self.game.log(evt);
                     self.status_message = Some(format!("Hired {}", name));
+                }
+            }
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                // A recovery ship for downrange flyback landings
+                // (25_3_REUSE.md §2.3).
+                if let Some(evt) = self.game.player_company.buy_recovery_ship(&self.game.balance) {
+                    self.status_message = Some(format!("{evt}"));
+                    self.game.log(evt);
                 }
             }
             KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -704,6 +717,7 @@ mod market_discovery_render_tests {
         assert!(cap > 500.0, "fixture premise: the bot's rocket lifts a smallsat, cap {cap}");
         let item_id = crate::manufacturing::InventoryItemId(9_900);
         game.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id, rocket_project_id: rp.project_id, design_id: rp.design.id,
             rocket_name: rp.design.name.clone(), build_cost: 15_000_000.0, revision: rp.revision,
             rocket_flaws: Vec::new(), grounded_until: None, stage_engine_flaws: Vec::new(),
@@ -1258,6 +1272,7 @@ mod ready_rocket_order_tests {
 
     fn stock(company: &mut Company, item_id: u64, name: &str, revision: u32) {
         company.manufacturing.inventory.rockets.push(InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id: InventoryItemId(item_id),
             rocket_project_id: RocketProjectId(1),
             design_id: RocketDesignId(1),

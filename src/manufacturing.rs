@@ -85,6 +85,12 @@ pub enum ManufacturingOrderType {
         /// The engine flaws of the stages consumed into this rocket.
         #[serde(default)]
         stage_engine_flaws: Vec<StageEngineFlaws>,
+        /// What each consumed stage cost, and how often it had flown,
+        /// in design order (25_3_REUSE.md §2.4).
+        #[serde(default)]
+        stage_costs: Vec<f64>,
+        #[serde(default)]
+        stage_flights: Vec<u32>,
     },
     /// Bring a built unit up to its designs' flaws as they were when
     /// the retrofit was ordered (22_FLAWS.md §3.5). The unit is off the
@@ -319,6 +325,8 @@ impl ManufacturingOrder {
                 revision,
                 rocket_flaws,
                 stage_engine_flaws: Vec::new(),
+                stage_costs: Vec::new(),
+                stage_flights: Vec::new(),
             },
             work_completed: 0.0,
             work_required: base_work * learning,
@@ -433,6 +441,34 @@ pub struct InventoryStage {
     /// The flaws of the engines built into this stage.
     #[serde(default)]
     pub engine_snapshot: Option<StageEngineFlaws>,
+    /// Times this unit has flown (25_3_REUSE.md §2.4): 0 for a new build.
+    #[serde(default)]
+    pub flights: u32,
+    /// Whether it can be integrated as it is, or came back needing work.
+    #[serde(default)]
+    pub condition: StageCondition,
+}
+
+/// The state of a stage on the shelf (25_3_REUSE.md §2.4–2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StageCondition {
+    /// New, or refurbished: integration takes it.
+    #[default]
+    Ready,
+    /// Flown back and landed: refurbishment before it flies again.
+    Flown,
+    /// Flown back and landed hard: refurbishment, and more of it.
+    Damaged,
+}
+
+impl StageCondition {
+    pub fn word(self) -> &'static str {
+        match self {
+            StageCondition::Ready => "ready",
+            StageCondition::Flown => "flown, awaiting refurbishment",
+            StageCondition::Damaged => "damaged, awaiting refurbishment",
+        }
+    }
 }
 
 /// An integrated rocket ready for launch.
@@ -457,6 +493,40 @@ pub struct InventoryRocket {
     /// The engine flaws built into each stage, in design order.
     #[serde(default)]
     pub stage_engine_flaws: Vec<StageEngineFlaws>,
+    /// What each stage cost, in design order (group by group, stage by
+    /// stage): what a flyback booster brings back with it
+    /// (25_3_REUSE.md §2.4). Empty for rockets from before.
+    #[serde(default)]
+    pub stage_costs: Vec<f64>,
+    /// How many times each stage had flown before this integration, in
+    /// the same order; empty means none had.
+    #[serde(default)]
+    pub stage_flights: Vec<u32>,
+}
+
+impl InventoryRocket {
+    /// What the stage at (`gi`, `si`) of `design` cost: recorded at
+    /// integration, else the rocket's cost by the stage's share of the
+    /// dry mass.
+    pub fn stage_cost(&self, design: &crate::rocket::RocketDesign, gi: usize, si: usize) -> f64 {
+        let flat: Vec<(usize, usize)> = design.stage_groups.iter().enumerate()
+            .flat_map(|(g, group)| (0..group.len()).map(move |s| (g, s)))
+            .collect();
+        let k = flat.iter().position(|&p| p == (gi, si));
+        if let Some(c) = k.and_then(|k| self.stage_costs.get(k)) {
+            return *c;
+        }
+        let dry = design.dry_mass_kg();
+        let share = design.stage_groups.get(gi).and_then(|g| g.get(si)).map_or(0.0, |s| s.dry_mass_kg());
+        if dry > 0.0 { self.build_cost * share / dry } else { 0.0 }
+    }
+
+    /// How many times the stage at `gi`, `si` had flown before this
+    /// integration.
+    pub fn stage_flights(&self, design: &crate::rocket::RocketDesign, gi: usize, si: usize) -> u32 {
+        let k = design.stage_groups.iter().take(gi).map(|g| g.len()).sum::<usize>() + si;
+        self.stage_flights.get(k).copied().unwrap_or(0)
+    }
 }
 
 /// Inventory of manufactured items.
@@ -494,7 +564,8 @@ impl Inventory {
         self.stages.iter()
             .filter(|s| s.rocket_project_id == rocket_project_id
                 && s.group_index == group_index
-                && s.stage_index == stage_index)
+                && s.stage_index == stage_index
+                && s.condition == StageCondition::Ready)
             .count()
     }
 
@@ -514,10 +585,12 @@ impl Inventory {
 
     /// Remove one stage matching the given criteria. Returns the removed item.
     pub fn take_stage(&mut self, rocket_project_id: RocketProjectId, group_index: usize, stage_index: usize) -> Option<InventoryStage> {
+        // A flown unit first: it is already paid for.
         let idx = self.stages.iter()
             .position(|s| s.rocket_project_id == rocket_project_id
                 && s.group_index == group_index
-                && s.stage_index == stage_index)?;
+                && s.stage_index == stage_index
+                && s.condition == StageCondition::Ready)?;
         Some(self.stages.remove(idx))
     }
 
@@ -637,6 +710,8 @@ impl Manufacturing {
                         stage_name: stage_name.clone(),
                         build_cost: total_build_cost,
                         engine_snapshot: engine_snapshot.clone(),
+                        flights: 0,
+                        condition: StageCondition::Ready,
                     });
                     events.push(ManufacturingEvent::StageBuilt {
                         order_id: order.id,
@@ -644,7 +719,7 @@ impl Manufacturing {
                         stage_name: stage_name.clone(),
                     });
                 }
-                ManufacturingOrderType::RocketIntegration { rocket_project_id, design_id, rocket_name, revision, rocket_flaws, stage_engine_flaws, .. } => {
+                ManufacturingOrderType::RocketIntegration { rocket_project_id, design_id, rocket_name, revision, rocket_flaws, stage_engine_flaws, stage_costs, stage_flights, .. } => {
                     self.inventory.rockets.push(InventoryRocket {
                         item_id,
                         rocket_project_id: *rocket_project_id,
@@ -655,6 +730,8 @@ impl Manufacturing {
                         rocket_flaws: rocket_flaws.clone(),
                         grounded_until: None,
                         stage_engine_flaws: stage_engine_flaws.clone(),
+                        stage_costs: stage_costs.clone(),
+                        stage_flights: stage_flights.clone(),
                     });
                     events.push(ManufacturingEvent::RocketIntegrated {
                         order_id: order.id,

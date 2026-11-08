@@ -364,15 +364,36 @@ impl FlawDomain {
 pub enum Words {
     Any,
     Edl,
+    /// A flyback booster's words (25_3_REUSE.md §2.7): EDL entries that
+    /// need `Feature::BoostBack`, which live on the first group.
+    Booster,
 }
 
 impl Words {
     fn admits(self, entry: &FlawEntry) -> bool {
         match self {
             Words::Any => true,
-            Words::Edl => entry.phase.is_edl(),
+            Words::Edl => entry.phase.is_edl() && !entry.is_booster(),
+            Words::Booster => entry.is_booster(),
         }
     }
+}
+
+/// `generate_flaws`'s second count for a flyback booster
+/// (25_3_REUSE.md §2.7): `booster_complexity` flaws worded from the way
+/// back, every one on the first group, per flight.
+pub fn generate_booster_flaws(
+    domain: FlawDomain, booster_complexity: u32, stage_groups: usize, features: &[Feature],
+    rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
+) -> Vec<Flaw> {
+    if booster_complexity == 0 {
+        return Vec::new();
+    }
+    let count = gaussian_sample(booster_complexity as f64, cfg.count_stddev, rng).round().max(0.0) as u32;
+    (0..count).map(|_| {
+        let id = next_flaw_id.mint();
+        generate_single_flaw_from(domain, id, FlawTrigger::PerFlight, stage_groups, features, Words::Booster, rng, cfg)
+    }).collect()
 }
 
 /// Generate the flaws of a newly completed design.
@@ -442,8 +463,10 @@ pub fn generate_single_flaw_from(
     let wanted = draw_exposure(&cfg.exposure_mix(domain), rng);
     let entry = pool.pick(&consequence, wanted, features, words, rng);
     let phase = if trigger == FlawTrigger::PerDay { FlawPhase::Endurance } else { entry.phase };
+    // A booster's words live on the first group, the way the top
+    // stage's EDL words live on the last.
     let stage_group = (domain == FlawDomain::Rocket && trigger == FlawTrigger::PerFlight)
-        .then(|| stage_group_for(phase, stage_groups, rng));
+        .then(|| if entry.is_booster() { 0 } else { stage_group_for(phase, stage_groups, rng) });
     // A pad abort is the first stage's moment whatever the words.
     let stage_group = if matches!(consequence, FlawConsequence::PadAbort { .. }) {
         stage_group.map(|_| 0)
@@ -491,7 +514,7 @@ fn draw_consequence(
             4 => FlawConsequence::PayloadLoss, _ => FlawConsequence::PowerDraw(0.0) };
         let has_words = match words {
             Words::Any => !pool.entries(&probe).is_empty(),
-            Words::Edl => pool.entries(&probe).iter().any(|e| words.admits(e) && e.fits(features)),
+            Words::Edl | Words::Booster => pool.entries(&probe).iter().any(|e| words.admits(e) && e.fits(features)),
         };
         if !has_words {
             *w = 0.0;
@@ -613,6 +636,9 @@ pub enum Feature {
     Legs,
     /// The top stage lands on its engines: a braking and landing burn.
     LandingBurn,
+    /// A first stage flies back after separation (25_3_REUSE.md §2.7):
+    /// the flip, the entry burn, the relight at speed, the deck.
+    BoostBack,
 }
 
 /// What an engine of `cycle` burning `propellants` has for its flaws to
@@ -663,6 +689,7 @@ pub fn rocket_features(design: &crate::rocket::RocketDesign) -> Vec<Feature> {
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.legs.is_some())) { f.push(Feature::Legs); }
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.recovery.is_some())) { f.push(Feature::Parachute); }
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.landing.is_some())) { f.push(Feature::LandingBurn); }
+    if design.stage_groups.first().is_some_and(|g| g.iter().any(|s| s.flyback().is_some())) { f.push(Feature::BoostBack); }
     f
 }
 
@@ -681,6 +708,11 @@ pub struct FlawEntry {
 }
 
 impl FlawEntry {
+    /// Words for a flyback booster's way back.
+    pub fn is_booster(&self) -> bool {
+        self.requires.contains(&Feature::BoostBack)
+    }
+
     /// Whether a design with `features` can have this flaw.
     pub fn fits(&self, features: &[Feature]) -> bool {
         self.requires.iter().all(|r| features.contains(r))
@@ -968,6 +1000,15 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Landing leg damper bottoms out on touchdown", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::Legs]),
         ea("Landing burn lights a beat late, touchdown harder than rated", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
         ea("Throttle-up overshoots, vehicle climbs before it settles", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
+        // A flyback booster's way back (25_3_REUSE.md §2.7).
+        e("Grid fins stall in the flip, booster enters off-axis", FlawPhase::Entry, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Entry burn relights late, base heats past its margin", FlawPhase::Entry, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Cold-gas thrusters run low before the flip completes", FlawPhase::Entry, FlawExposure::Integrated, &[Feature::BoostBack]),
+        e("Fins saturate in the transonic, booster drifts off the ship", FlawPhase::Descent, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Entry burn cuts off early, booster comes down hot", FlawPhase::Descent, FlawExposure::Integrated, &[Feature::BoostBack]),
+        e("Landing burn lights on two of three, touchdown harder than rated", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Leg crush core bottoms out on the deck", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::BoostBack]),
+        ea("Relight at speed hangs a beat, booster settles hard", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack], 0.0),
     ],
     part_loss: &[
         e("Propellant feed starves the outboard engine", FlawPhase::Burn, FlawExposure::Integrated, &[Feature::MultiEngine]),
@@ -986,6 +1027,9 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Propellant fails to settle before the braking burn, engine starts dry", FlawPhase::Descent, FlawExposure::Integrated, &[Feature::LandingBurn]),
         e("Landing engine ingests debris kicked up at touchdown", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn]),
         ea("Landing engine start hangs on the timed burn, cuts out at the flare", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 10.0),
+        e("Entry heating cooks a landing engine's igniter", FlawPhase::Entry, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Landing engine will not relight at speed after the entry burn", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Propellant slosh in the flip starves a landing engine", FlawPhase::Descent, FlawExposure::Integrated, &[Feature::BoostBack]),
     ],
     stage_loss: &[
         e("Interstage buckles under max-Q loading", FlawPhase::MaxQ, FlawExposure::Analysis, &[Feature::UpperStage]),
@@ -1013,6 +1057,13 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         ea("Landing burn timed off a stale altitude, vehicle impacts under power", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 0.0),
         ea("Flip to the landing attitude runs long, burn starts too low", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 5.0),
         ea("Engine start transient too slow for the timed burn, hits at speed", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::LandingBurn], 10.0),
+        e("Booster tumbles in the flip and breaks up on entry", FlawPhase::Entry, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Entry burn fails to light, booster burns up on the way down", FlawPhase::Entry, FlawExposure::Integrated, &[Feature::BoostBack]),
+        e("Grid fin actuator stalls, booster misses the landing zone", FlawPhase::Descent, FlawExposure::Analysis, &[Feature::BoostBack]),
+        e("Landing leg latch fails to lock, booster tips over on the deck", FlawPhase::Landing, FlawExposure::Integrated, &[Feature::BoostBack]),
+        e("Landing burn runs out of propellant above the deck", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack]),
+        ea("Booster hits the deck under power on a stale altitude", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack], 0.0),
+        ea("Flip runs long, landing burn starts too low to arrest the fall", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::BoostBack], 5.0),
     ],
     pad_abort: &[
         e("Hold-down release sensor reads unlatched", FlawPhase::Ignition, FlawExposure::Integrated, &[]),
@@ -1796,9 +1847,44 @@ mod description_pool_tests {
                 .chain(pool.pad_abort).chain(pool.payload_loss).chain(pool.power_draw)
             {
                 let edl = EDL_PHASES.contains(&entry.phase);
-                let needs = entry.requires.iter().any(|r| ALL_EDL_FEATURES.contains(r));
+                let needs = entry.requires.iter().any(|r| ALL_EDL_FEATURES.contains(r) || *r == Feature::BoostBack);
                 assert_eq!(edl, needs, "{:?}: an EDL phase and EDL hardware go together", entry.text);
             }
+        }
+    }
+
+    /// A flyback booster's words (25_3_REUSE.md §2.7) need
+    /// `Feature::BoostBack`, live on the first group, and are drawn by
+    /// the booster's own count — never by the top stage's EDL draw.
+    #[test]
+    fn booster_words_live_on_the_first_group() {
+        let cfg = cfg();
+        let mut all: Vec<Feature> = ALL_ROCKET_FEATURES.to_vec();
+        all.extend(ALL_EDL_FEATURES);
+        all.push(Feature::BoostBack);
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(1);
+        let booster = generate_booster_flaws(FlawDomain::Rocket, 6, 3, &all, &mut rng, &mut ids, &cfg);
+        assert!(booster.len() >= 3, "{}", booster.len());
+        for f in &booster {
+            assert!(f.phase.is_edl(), "{:?}: {}", f.phase, f.description);
+            assert_eq!(f.stage_group, Some(0), "{}", f.description);
+            assert_eq!(f.trigger, FlawTrigger::PerFlight);
+            assert!(entry_for_description(&f.description).is_some_and(|e| e.is_booster()), "{}", f.description);
+        }
+        assert!(generate_booster_flaws(FlawDomain::Rocket, 0, 3, &all, &mut rng, &mut ids, &cfg).is_empty());
+        // The top stage's EDL draw never picks booster words.
+        for i in 0..400u64 {
+            let f = generate_single_flaw_from(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &all, Words::Edl, &mut rng, &cfg);
+            assert!(entry_for_description(&f.description).is_some_and(|e| !e.is_booster()), "{}", f.description);
+            assert_eq!(f.stage_group, Some(2));
+        }
+        // A launcher without a flyback never draws them at all.
+        let mut launcher: Vec<Feature> = ALL_ROCKET_FEATURES.to_vec();
+        launcher.extend(ALL_EDL_FEATURES);
+        for i in 0..400u64 {
+            let f = generate_single_flaw(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &launcher, &mut rng, &cfg);
+            assert!(entry_for_description(&f.description).is_some_and(|e| !e.is_booster()), "{}", f.description);
         }
     }
 
@@ -1828,7 +1914,8 @@ mod description_pool_tests {
             {
                 if let Arms::HoverslamOver { excess_m_s2 } = entry.arms {
                     assert_eq!(entry.phase, FlawPhase::Landing, "{:?}", entry.text);
-                    assert!(entry.requires.contains(&Feature::LandingBurn), "{:?}", entry.text);
+                    // A flyback booster lands on its burn by construction.
+                    assert!(entry.requires.contains(&Feature::LandingBurn) || entry.requires.contains(&Feature::BoostBack), "{:?}", entry.text);
                     assert!(excess_m_s2 >= 0.0);
                 }
             }

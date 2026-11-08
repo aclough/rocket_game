@@ -552,7 +552,8 @@ impl App {
         // went the day it happened.
         if matches!(self.input_mode, InputMode::Normal)
             && day_events.iter().any(|e| matches!(
-                e, crate::event::GameEvent::Landed { .. } | crate::event::GameEvent::LandingFailed { .. },
+                e, crate::event::GameEvent::Landed { .. } | crate::event::GameEvent::LandingFailed { .. }
+                | crate::event::GameEvent::BoosterRecovered { .. } | crate::event::GameEvent::BoosterLost { .. },
             ))
         {
             if let Some(record) = self.game.player_company.landing_history.last().cloned() {

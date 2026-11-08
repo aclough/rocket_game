@@ -402,3 +402,52 @@ slower, steel burns less on entry, the reserve comes out of the
 payload, verdicts for a wrong stage and no legs; the reserve is not
 burned on the way up and the stage leaves at it; the editor row with
 the launch-site burn and the stage above refused; render smoke.
+
+**Step 2 — the booster lands.** `FlightEvent::{BoosterEntry,
+BoosterDescent, BoosterLanding}` are the first group's events
+(`group()` 0, phases Entry / Descent / Landing, "booster entry" in the
+record), so the flight review covers them on the booster's hardware;
+`simulate_launch_mission` takes the whole `BalanceConfig` and, after
+`Separation { 0 }`, `fly_booster_back` resolves the way back on a copy
+of the vehicle as it separated: the budget at the payload actually
+flown (`flyback_budget_at` from `design_ascent`) against the reserve
+held (`ve·ln((dry + reserve)/dry)`), a shortfall a crash with its
+reason; then the three events rolling the first group's flaws, the
+hoverslam words armed by the booster's own touchdown
+(`verdict_for_excess_on_legs` at dry mass), a stage loss or no engine
+left a crash, a degradation a hard landing. `LaunchSimResult.booster_
+landing: Option<BoosterLanding { stage_index, mode, outcome,
+flaws_activated }>`, `LaunchRecord.booster: Option<LandingOutcome>`
+(the launch popup's line). `launch_mission` → `booster_came_back`: a
+`LandingRecord` named "<rocket> booster" into the landing history,
+`GameEvent::BoosterRecovered { flights }` / `BoosterLost` (the landing
+popup opens on them; the sim tallies them as `booster_outcomes`), the
+ship busy for `ship_turnaround_days`, and the stage back on the shelf
+as an `InventoryStage` with `flights` and `condition:
+StageCondition::{Flown, Damaged}` (`Ready` is a new or refurbished
+unit; `stage_count` / `take_stage` see `Ready` only, so integration
+waits for step 3), its cost from `InventoryRocket::stage_cost`
+(`stage_costs` / `stage_flights` recorded at integration, a dry-mass
+share for older rockets), its engine snapshot kept. Recovery ships:
+`Company.recovery_ships: Vec<RecoveryShip { name, busy_until }>`,
+`buy_recovery_ship` (`FlybackConfig::ship_cost` $30M, `[S] Ship` on
+the Manufacturing tab, which lists them and the flown stages),
+`GameState::launch_blocker` refusing a downrange flyback without a
+free ship (the manifest says which day one is back, or to buy one).
+Flaws: `Feature::BoostBack` on a design whose first group flies back;
+19 booster entries across the three phases (the flip and the entry
+burn, fins and the deck, the relight at speed; three armed over a
+hoverslam) requiring it; `Words::Booster` draws them and only them,
+always onto group 0; `edl::booster_complexity` = `boost_back` worth
+(4, `EdlComplexity`) + the booster's legs and landing burn, drawn by
+`generate_booster_flaws` after the design's other counts
+(`Designable::booster_flaw_complexity`); a modification that changes
+the first stage's flyback rolls a booster word. 100 seeds
+byte-identical (no design has a flyback). Checks: the booster comes
+back after separation — record, event, flown stage on the shelf and
+not ready, ship busy and free again after the turnaround, the
+booster's events on the first group, the launch refused without a
+ship; a certain landing flaw on the first group loses the booster
+alone, is found, and the launch still goes; a short reserve is a crash
+that says so; booster words need `BoostBack`, live on group 0, and are
+never drawn by the top stage's EDL count or by a launcher.

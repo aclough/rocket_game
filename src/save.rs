@@ -1393,11 +1393,13 @@ mod tests {
         let rp = &state.player_company.rocket_projects[0];
         let (project_id, design_id) = (rp.project_id, rp.design.id);
         state.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id: crate::manufacturing::InventoryItemId(9), rocket_project_id: project_id, design_id,
             rocket_name: "Old".into(), build_cost: 0.0, revision: 0, rocket_flaws: Vec::new(),
             grounded_until: None, stage_engine_flaws: Vec::new(),
         });
         state.player_company.manufacturing.inventory.stages.push(crate::manufacturing::InventoryStage {
+            condition: Default::default(), flights: 0,
             item_id: crate::manufacturing::InventoryItemId(10), rocket_project_id: project_id,
             group_index: 1, stage_index: 0, stage_name: "S2".into(), build_cost: 0.0, engine_snapshot: None,
         });
@@ -1443,6 +1445,7 @@ mod tests {
         let project_id = rp.project_id;
         let design_id = rp.design.id;
         state.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id: crate::manufacturing::InventoryItemId(9), rocket_project_id: project_id, design_id,
             rocket_name: "Legacy".into(), build_cost: 0.0, revision: 0,
             rocket_flaws: vec![legacy(2, "Interstage buckles under max-Q loading")],

@@ -726,6 +726,7 @@ fn a_stage_already_in_inventory_does_not_claim_a_fresh_order() {
     // S2 (group 1) is already built and sitting on the shelf.
     let item_id = gs.player_company.manufacturing.next_inventory_id.mint();
     gs.player_company.manufacturing.inventory.stages.push(InventoryStage {
+        condition: Default::default(), flights: 0,
         item_id,
         rocket_project_id: RocketProjectId(1),
         group_index: 1,

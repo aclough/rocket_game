@@ -138,6 +138,7 @@ const MANUFACTURING: &[KeyBinding] = &[
     always("+", Some("[+/-] Team"), "Assign a manufacturing team"),
     always("-", None, "Release a manufacturing team"),
     always("M", Some("[M] Hire"), "Hire a manufacturing team"),
+    always("S", Some("[S] Ship"), "Buy a recovery ship for downrange booster landings"),
     on_item("R", Some("[R] Rush"),
         "Rush this rocket — takes every team until it's built"),
 ];

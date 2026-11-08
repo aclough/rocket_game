@@ -568,10 +568,14 @@ impl Company {
                             // their build cost and carrying their engines'
                             // flaws onto the rocket.
                             let mut snapshots = Vec::new();
+                            let mut costs = Vec::new();
+                            let mut flights = Vec::new();
                             for (gi, group) in rp.design.stage_groups.iter().enumerate() {
                                 for (si, _stage) in group.iter().enumerate() {
                                     if let Some(stg) = self.manufacturing.inventory.take_stage(*rocket_project_id, gi, si) {
                                         order.material_cost += stg.build_cost;
+                                        costs.push(stg.build_cost);
+                                        flights.push(stg.flights);
                                         if let Some(snap) = stg.engine_snapshot {
                                             snapshots.push(snap);
                                         }
@@ -579,9 +583,11 @@ impl Company {
                                 }
                             }
                             if let crate::manufacturing::ManufacturingOrderType::RocketIntegration {
-                                stage_engine_flaws, ..
+                                stage_engine_flaws, stage_costs, stage_flights, ..
                             } = &mut order.order_type {
                                 *stage_engine_flaws = snapshots;
+                                *stage_costs = costs;
+                                *stage_flights = flights;
                             }
                         }
                     }

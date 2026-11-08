@@ -35,8 +35,7 @@ fn test_flaw_scoping_by_stage_usage() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
 
     let sim = crate::launch::simulate_launch(&design, "leo", 0.0, &crate::launch::engine_snapshots_for(&design, &engine_projects, &[]), &rp.flaws, &mut rng,
-        &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+        &crate::balance_config::BalanceConfig::default(),
     );
 
     assert!(matches!(sim.outcome, crate::launch::LaunchOutcome::Success),
@@ -160,8 +159,7 @@ fn test_spacecraft_has_remaining_dv_after_leo_launch() {
     use rand::SeedableRng;
     let mut rng = rand::rngs::StdRng::seed_from_u64(99);
     let sim = crate::launch::simulate_launch(&design, "leo", 0.0, &crate::launch::engine_snapshots_for(&design, &gs.player_company.engine_projects, &[]), &rp.flaws, &mut rng,
-        &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+        &crate::balance_config::BalanceConfig::default(),
     );
 
     // Build route and instantiate rocket

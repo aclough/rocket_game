@@ -131,8 +131,9 @@ impl GameState {
         let destination = mission.destination.as_str();
         let total_payload_kg: f64 = payloads.iter().map(|p| p.mass_kg()).sum();
 
-        // A vehicle standing down after a pad abort cannot launch yet.
-        if self.rocket_grounded_until(rocket_item_id).is_some() {
+        // A vehicle standing down after a pad abort cannot launch yet,
+        // nor a downrange flyback without a ship to land on.
+        if self.rocket_grounded_until(rocket_item_id).is_some() || self.launch_blocker(rocket_item_id).is_some() {
             return None;
         }
 
@@ -158,8 +159,7 @@ impl GameState {
             &inv_rocket.stage_engine_flaws,
             rocket_flaws,
             &mut self.seed.contingent_rng,
-            &self.balance.flight,
-            &self.balance.nozzle,
+            &self.balance,
         );
 
         let mut events = Vec::new();
@@ -195,6 +195,7 @@ impl GameState {
                 rocket_name: rocket_name.clone(), reason: reason.clone(), delay_days: *delay_days,
             });
             let record = LaunchRecord {
+                booster: None,
                 launch_date: self.date,
                 rocket_name,
                 contract_id: None,
@@ -210,6 +211,12 @@ impl GameState {
         // Flight heritage: every player engine design on this rocket has
         // flown once more, whatever the outcome (21_ENGINES.md step 7).
         self.credit_engine_flights(inv_rocket.rocket_project_id);
+        // The flyback booster's way back (25_3_REUSE.md §2.3–2.4):
+        // recorded, and the stage back on the shelf if it landed.
+        let booster_outcome = sim.booster_landing.as_ref().map(|b| b.outcome.clone());
+        if let Some(b) = &sim.booster_landing {
+            self.booster_came_back(&inv_rocket, &rp_design_for_review, b, &mut events);
+        }
         // A vehicle lost on the way up is still a flight: review it now.
         if matches!(sim.outcome, LaunchOutcome::Failure { .. }) {
             self.open_flight_reviews(
@@ -262,6 +269,7 @@ impl GameState {
             self.emit(&mut events, evt);
 
             let record = LaunchRecord {
+                booster: booster_outcome,
                 launch_date: self.date,
                 rocket_name: inv_rocket.rocket_name,
                 contract_id: contract_id_for_record,
@@ -460,6 +468,7 @@ impl GameState {
                         continue;
                     }
                     self.player_company.launch_history.push(LaunchRecord {
+                        booster: None,
                         launch_date: flight.launch_date,
                         rocket_name: flight.rocket_name.clone(),
                         contract_id: manifest.first().copied(),
@@ -686,6 +695,7 @@ impl GameState {
         let (flight_rocket_flaws, flight_engine_flaws) = (flight.rocket_flaws, flight.stage_engine_flaws);
 
         let record = LaunchRecord {
+            booster: None,
             launch_date: flight.launch_date,
             rocket_name: rocket_name.clone(),
             contract_id: contract_id_for_record,
@@ -1446,6 +1456,74 @@ impl GameState {
             .find(|r| r.item_id == rocket_item_id)
             .and_then(|r| r.grounded_until)
             .filter(|until| *until > self.date)
+    }
+
+    /// Why this vehicle cannot launch today, the way the manifest says
+    /// it: a downrange flyback with no recovery ship free
+    /// (25_3_REUSE.md §2.3). `None` when nothing stands in the way.
+    pub fn launch_blocker(&self, rocket_item_id: crate::manufacturing::InventoryItemId) -> Option<String> {
+        let inv = self.player_company.manufacturing.inventory.rockets.iter().find(|r| r.item_id == rocket_item_id)?;
+        let rp = self.player_company.rocket_projects.iter().find(|rp| rp.project_id == inv.rocket_project_id)?;
+        let downrange = rp.design.stage_groups.first().into_iter().flatten()
+            .any(|s| s.flyback().is_some_and(|f| f.mode == crate::stage::FlybackMode::Downrange));
+        if !downrange || self.player_company.free_recovery_ship(self.date).is_some() {
+            return None;
+        }
+        Some(match self.player_company.next_recovery_ship_free() {
+            Some(day) => format!("No recovery ship free for the booster's downrange landing — the next is back on {day}"),
+            None => "No recovery ship for the booster's downrange landing — buy one on the Manufacturing tab".to_string(),
+        })
+    }
+
+    /// The flyback booster's way back is over (25_3_REUSE.md §2.4): the
+    /// landing record and its event, the ship busy for its turnaround,
+    /// and the stage back on the shelf — flown, or damaged — when it
+    /// came down in one piece. A crash leaves nothing to refurbish.
+    fn booster_came_back(
+        &mut self, inv_rocket: &crate::manufacturing::InventoryRocket, design: &RocketDesign,
+        landing: &launch::BoosterLanding, events: &mut Vec<GameEvent>,
+    ) {
+        use crate::manufacturing::{InventoryStage, StageCondition};
+        let Some(stage) = design.stage_groups.first().and_then(|g| g.get(landing.stage_index)) else { return };
+        let name = format!("{} booster", inv_rocket.rocket_name);
+        self.player_company.landing_history.push(LandingRecord {
+            date: self.date, rocket_name: name.clone(), contract_id: None,
+            destination: "earth_surface".to_string(), payload_kg: 0.0,
+            outcome: landing.outcome.clone(), flaws_activated: landing.flaws_activated.clone(),
+        });
+        if landing.mode == crate::stage::FlybackMode::Downrange {
+            let until = self.date.add_days(self.balance.flyback.ship_turnaround_days);
+            if let Some(i) = self.player_company.free_recovery_ship(self.date) {
+                self.player_company.recovery_ships[i].busy_until = Some(until);
+            }
+        }
+        match &landing.outcome {
+            LandingOutcome::Crashed { .. } => {
+                self.emit(events, GameEvent::BoosterLost { rocket_name: name, reason: landing.outcome.summary() });
+            }
+            outcome => {
+                let flights = inv_rocket.stage_flights(design, 0, landing.stage_index) + 1;
+                let condition = match outcome {
+                    LandingOutcome::HardLanding { .. } => StageCondition::Damaged,
+                    _ => StageCondition::Flown,
+                };
+                let item_id = self.player_company.manufacturing.next_inventory_id.mint();
+                self.player_company.manufacturing.inventory.stages.push(InventoryStage {
+                    item_id,
+                    rocket_project_id: inv_rocket.rocket_project_id,
+                    group_index: 0,
+                    stage_index: landing.stage_index,
+                    stage_name: stage.name.clone(),
+                    build_cost: inv_rocket.stage_cost(design, 0, landing.stage_index),
+                    engine_snapshot: inv_rocket.stage_engine_flaws.iter()
+                        .find(|s| s.group_index == 0 && s.stage_index == landing.stage_index)
+                        .cloned(),
+                    flights,
+                    condition,
+                });
+                self.emit(events, GameEvent::BoosterRecovered { rocket_name: name, outcome: outcome.summary(), flights });
+            }
+        }
     }
 
     /// A flight ended: open a flight review on the rocket project and on

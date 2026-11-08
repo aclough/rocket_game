@@ -540,6 +540,7 @@ mod tests {
         // A rocket on the shelf and nothing else going on.
         game.player_company.manufacturing.inventory.rockets.push(
             crate::manufacturing::InventoryRocket {
+                stage_costs: Vec::new(), stage_flights: Vec::new(),
                 item_id: crate::manufacturing::InventoryItemId(1),
                 rocket_project_id: crate::rocket_project::RocketProjectId(1),
                 design_id: crate::rocket::RocketDesignId(1),

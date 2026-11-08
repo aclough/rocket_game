@@ -304,14 +304,25 @@ fn modification_changes(
                     // or legs, or switching the structure's material, is
                     // as much a change as a new engine (25_2_EDL_CORE.md
                     // §5.1).
+                    // A first stage that flies back (or stops): a change to
+                    // the way back, worded from it (25_3_REUSE.md §2.7).
+                    let flyback_changed = gi == 0
+                        && a.landing.as_ref().and_then(|l| l.flyback.as_ref().map(|f| f.mode))
+                            != b.landing.as_ref().and_then(|l| l.flyback.as_ref().map(|f| f.mode));
+                    let landing_changed = a.landing.as_ref().map(|l| l.engines) != b.landing.as_ref().map(|l| l.engines)
+                        || a.landing.as_ref().map(|l| l.on) != b.landing.as_ref().map(|l| l.on);
                     let edl_changes = [
-                        a.landing != b.landing,
+                        landing_changed,
                         a.heat_shield.as_ref().map(|h| h.rating) != b.heat_shield.as_ref().map(|h| h.rating),
                         a.recovery.as_ref().map(|r| r.kind) != b.recovery.as_ref().map(|r| r.kind),
                         a.legs.is_some() != b.legs.is_some(),
                     ].iter().filter(|c| **c).count();
                     // A change to the way down rolls a flaw on the way down.
                     changes.extend(std::iter::repeat_n((1.0, Words::Edl), edl_changes));
+                    if flyback_changed {
+                        changes.push((1.0, Words::Booster));
+                    }
+                    let edl_changes = edl_changes + usize::from(flyback_changed);
                     let material_changed = a.material != b.material;
                     if material_changed {
                         changes.push((1.0, Words::Any));
@@ -509,19 +520,22 @@ impl GameState {
         let per_change = self.balance.flaws.modification_flaw_prob_per_change;
         let mut new_flaws = 0usize;
         let mut new_edl_flaws = 0usize;
+        let mut new_booster_flaws = 0usize;
         for (weight, words) in changes {
             if self.seed.contingent_rng.gen::<f64>() < per_change * weight {
                 match words {
                     crate::flaw::Words::Any => new_flaws += 1,
                     crate::flaw::Words::Edl => new_edl_flaws += 1,
+                    crate::flaw::Words::Booster => new_booster_flaws += 1,
                 }
             }
         }
-        let new_flaw = new_flaws + new_edl_flaws > 0;
+        let new_flaw = new_flaws + new_edl_flaws + new_booster_flaws > 0;
         // The ascent's new flaws roll their trigger; a flaw on the way
-        // down is always per flight.
+        // down (or back) is always per flight.
         let draws = std::iter::repeat_n(crate::flaw::Words::Any, new_flaws)
-            .chain(std::iter::repeat_n(crate::flaw::Words::Edl, new_edl_flaws));
+            .chain(std::iter::repeat_n(crate::flaw::Words::Edl, new_edl_flaws))
+            .chain(std::iter::repeat_n(crate::flaw::Words::Booster, new_booster_flaws));
         for words in draws {
             let id = self.player_company.next_flaw_id.mint();
             let trigger = if words == crate::flaw::Words::Any

@@ -45,6 +45,18 @@ pub fn edl_item_count(design: &RocketDesign) -> u32 {
     })
 }
 
+/// The complexity a flyback booster's flaws are drawn from
+/// (25_3_REUSE.md §2.7): its legs, its landing burn and the way back
+/// itself, when the first group has a flyback stage; zero otherwise.
+pub fn booster_complexity(design: &RocketDesign, cfg: &EdlConfig) -> u32 {
+    let w = &cfg.edl_complexity;
+    design.stage_groups.first().into_iter().flatten()
+        .filter(|s| s.flyback().is_some())
+        .map(|s| w.boost_back + s.legs.is_some() as u32 * w.legs + s.landing.is_some() as u32 * w.landing_burn)
+        .max()
+        .unwrap_or(0)
+}
+
 /// The complexity a design's flaws on the way down are drawn from: each
 /// EDL item on the top stage at its configured worth.
 pub fn edl_complexity(design: &RocketDesign, cfg: &EdlConfig) -> u32 {

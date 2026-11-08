@@ -65,6 +65,7 @@ fn test_build_launch_payloads_validates_before_consuming() {
     gs.player_company.rocket_projects.push(rp);
     gs.player_company.manufacturing.inventory.rockets.push(
         crate::manufacturing::InventoryRocket {
+            stage_costs: Vec::new(), stage_flights: Vec::new(),
             item_id: crate::manufacturing::InventoryItemId(10),
             rocket_project_id: RocketProjectId(1),
             design_id,
@@ -117,6 +118,7 @@ fn shelve_rocket(gs: &mut GameState, flaws: Vec<crate::flaw::Flaw>) -> crate::ma
     gs.player_company.rocket_projects.push(rp);
     let item_id = crate::manufacturing::InventoryItemId(10);
     gs.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+        stage_costs: Vec::new(), stage_flights: Vec::new(),
         item_id, rocket_project_id: RocketProjectId(1), design_id, rocket_name: "Shelf".into(),
         build_cost: 0.0, revision: 0, rocket_flaws: flaws, grounded_until: None, stage_engine_flaws: Vec::new(),
     });
@@ -672,4 +674,113 @@ fn auto_retrofit_orders_on_its_own_and_counts_as_stock() {
     assert_eq!(gs.player_company.manufacturing.pending_integration_orders(RocketProjectId(1)), 0,
         "a rocket in retrofit is stock, not a gap to fill");
     let _ = item;
+}
+
+/// The fixture with its first stage flying back downrange (25_3_REUSE.md
+/// §2.1–2.4): legs, a landing burn on one pressure-fed engine, the
+/// reserve solved on the stack; `flaws` on the project and the shelf.
+fn shelve_flyback_rocket(gs: &mut GameState, flaws: Vec<crate::flaw::Flaw>) -> crate::manufacturing::InventoryItemId {
+    use crate::stage::{Flyback, FlybackMode, LandingBurn, Legs};
+    let item = shelve_rocket(gs, flaws);
+    let rp = &mut gs.player_company.rocket_projects[0];
+    let s1 = &mut rp.design.stage_groups[0][0];
+    s1.engine.cycle = crate::engine::EngineCycle::PressureFed;
+    s1.legs = Some(Legs { mass_kg: 300.0 });
+    s1.landing = Some(LandingBurn {
+        engines: 1, on: crate::location::LocationId::of("earth_surface"),
+        flyback: Some(Flyback { mode: FlybackMode::Downrange, reserve_kg: 0.0, budget: None }),
+    });
+    crate::edl::fit_flyback(&mut rp.design, 10.0, "earth_surface", &gs.balance);
+    let f = rp.design.stage_groups[0][0].flyback().expect("fitted");
+    assert!(f.budget.is_some_and(|b| b.fits) && f.reserve_kg > 0.0, "the fixture's booster can fly back: {:?}", f.budget);
+    item
+}
+
+/// A flyback booster separates, flies its own way back inside the
+/// launch, and comes home: a landing record and its event, the stage
+/// back on the shelf flown once, the ship busy for its turnaround — and
+/// the launch itself goes on to orbit. Without a free ship a downrange
+/// flyback does not launch at all.
+#[test]
+fn a_flyback_booster_comes_back_after_separation() {
+    use crate::launch::LandingOutcome;
+    use crate::manufacturing::StageCondition;
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_flyback_rocket(&mut gs, Vec::new());
+    assert!(gs.launch_blocker(item).is_some_and(|w| w.contains("buy one")), "no ship yet");
+    assert!(gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).is_none(), "refused without a ship");
+    let money = gs.player_company.money;
+    let evt = gs.player_company.buy_recovery_ship(&gs.balance).expect("bought");
+    assert!(matches!(evt, GameEvent::RecoveryShipBought { .. }), "{evt:?}");
+    assert!((money - gs.player_company.money - gs.balance.flyback.ship_cost).abs() < 1.0);
+    assert!(gs.launch_blocker(item).is_none());
+
+    let (events, record) = gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
+    assert!(record.is_none(), "a clean ascent: {record:?}");
+    assert_eq!(gs.active_flights.len(), 1, "the upper stages fly on");
+    let landing = gs.player_company.landing_history.last().expect("the booster's landing record");
+    assert_eq!(landing.outcome, LandingOutcome::Landed, "{:?}", landing.outcome);
+    assert_eq!(landing.rocket_name, "Shelf booster");
+    assert_eq!(landing.destination, "earth_surface");
+    assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })), "{events:?}");
+    let shelf = &gs.player_company.manufacturing.inventory.stages;
+    assert_eq!(shelf.len(), 1);
+    assert_eq!((shelf[0].group_index, shelf[0].stage_index, shelf[0].flights, shelf[0].condition), (0, 0, 1, StageCondition::Flown));
+    assert_eq!(gs.player_company.manufacturing.inventory.stage_count(RocketProjectId(1), 0, 0), 0, "a flown stage is not ready for integration");
+    let ship = &gs.player_company.recovery_ships[0];
+    assert_eq!(ship.busy_until, Some(gs.date.add_days(gs.balance.flyback.ship_turnaround_days)));
+    // The booster's events are in the flight's record, on the first group.
+    let flight = &gs.active_flights[0];
+    assert!(flight.events_reached.contains(&crate::launch::FlightEvent::BoosterLanding));
+    assert_eq!(crate::launch::FlightEvent::BoosterLanding.group(&flight.design), 0);
+
+    // Another vehicle the same day: the ship is out.
+    let design_id = gs.player_company.rocket_projects[0].design.id;
+    let second = crate::manufacturing::InventoryItemId(11);
+    gs.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+        item_id: second, rocket_project_id: RocketProjectId(1), design_id, rocket_name: "Shelf".into(),
+        build_cost: 0.0, revision: 0, rocket_flaws: Vec::new(), grounded_until: None, stage_engine_flaws: Vec::new(),
+        stage_costs: Vec::new(), stage_flights: Vec::new(),
+    });
+    assert!(gs.launch_blocker(second).is_some_and(|w| w.contains("back on")), "{:?}", gs.launch_blocker(second));
+    assert!(gs.launch_rocket(second, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).is_none());
+    // And free again after the turnaround.
+    for _ in 0..=gs.balance.flyback.ship_turnaround_days {
+        gs.advance_day();
+    }
+    assert!(gs.launch_blocker(second).is_none());
+}
+
+/// A booster flaw on the way back is rolled on the first group and can
+/// lose the booster alone: the record says so, nothing is shelved, and
+/// the launch is still a success. A reserve too small for the way back
+/// is a crash with its reason.
+#[test]
+fn a_booster_can_be_lost_on_its_way_back() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::LandingOutcome;
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_flyback_rocket(&mut gs, vec![certain_flaw(1, FlawPhase::Landing, 0, FlawConsequence::StageLoss)]);
+    gs.player_company.buy_recovery_ship(&gs.balance);
+    let (events, record) = gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
+    assert!(record.is_none(), "the launch itself is clean: {record:?}");
+    assert_eq!(gs.active_flights.len(), 1);
+    let landing = gs.player_company.landing_history.last().expect("a record");
+    assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason == "certain flaw 1"), "{:?}", landing.outcome);
+    assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterLost { .. })));
+    assert!(gs.player_company.manufacturing.inventory.stages.is_empty(), "nothing to refurbish");
+    assert!(gs.player_company.rocket_projects[0].flaws[0].discovered, "the way back found it");
+    assert_eq!(landing.flaws_activated.len(), 1);
+    assert_eq!(landing.flaws_activated[0].event, Some(crate::launch::FlightEvent::BoosterLanding));
+
+    // The reserve held is not what the way back needs.
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_flyback_rocket(&mut gs, Vec::new());
+    gs.player_company.buy_recovery_ship(&gs.balance);
+    if let Some(f) = gs.player_company.rocket_projects[0].design.stage_groups[0][0].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
+        f.reserve_kg = 10.0;
+    }
+    gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
+    let landing = gs.player_company.landing_history.last().expect("a record");
+    assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("reserve short")), "{:?}", landing.outcome);
 }

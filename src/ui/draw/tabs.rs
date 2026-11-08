@@ -542,6 +542,15 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
     }
 
     // Inventory summary
+    // Recovery ships (25_3_REUSE.md §2.3).
+    if !company.recovery_ships.is_empty() {
+        lines.push(Line::from(""));
+        let ships: Vec<String> = company.recovery_ships.iter().map(|s| match s.busy_until {
+            Some(d) if d > app.game.date => format!("{} (back {})", s.name, d),
+            _ => format!("{} (free)", s.name),
+        }).collect();
+        lines.push(Line::from(format!("  Recovery ships: {}", ships.join(", "))));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from("  Inventory:"));
     if mfg.inventory.engines.is_empty() && mfg.inventory.stages.is_empty() && mfg.inventory.rockets.is_empty() {
@@ -564,7 +573,13 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
             }
         }
         if !mfg.inventory.stages.is_empty() {
-            lines.push(Line::from(format!("    Stages: {}", mfg.inventory.stages.len())));
+            use crate::manufacturing::StageCondition;
+            let ready = mfg.inventory.stages.iter().filter(|s| s.condition == StageCondition::Ready).count();
+            lines.push(Line::from(format!("    Stages: {}", ready)));
+            // Flown boosters on the shelf (25_3_REUSE.md §2.4).
+            for s in mfg.inventory.stages.iter().filter(|s| s.condition != StageCondition::Ready) {
+                lines.push(Line::from(format!("    {} — {}, flight {}", s.stage_name, s.condition.word(), s.flights)));
+            }
         }
         if !mfg.inventory.rockets.is_empty() {
             for rocket_inv in &mfg.inventory.rockets {

@@ -207,6 +207,12 @@ pub enum FlightEvent {
     Descent,
     /// Touchdown.
     Landing,
+    /// A flyback booster's way back after separation (25_3_REUSE.md
+    /// §2.3): the flip and the entry burn, the descent, the touchdown —
+    /// the first group's events, flown while the rest goes on.
+    BoosterEntry,
+    BoosterDescent,
+    BoosterLanding,
 }
 
 impl FlightEvent {
@@ -218,9 +224,9 @@ impl FlightEvent {
             FlightEvent::Burn { .. } => FlawPhase::Burn,
             FlightEvent::Separation { .. } => FlawPhase::Separation,
             FlightEvent::PayloadDeploy => FlawPhase::PayloadDeploy,
-            FlightEvent::Entry => FlawPhase::Entry,
-            FlightEvent::Descent => FlawPhase::Descent,
-            FlightEvent::Landing => FlawPhase::Landing,
+            FlightEvent::Entry | FlightEvent::BoosterEntry => FlawPhase::Entry,
+            FlightEvent::Descent | FlightEvent::BoosterDescent => FlawPhase::Descent,
+            FlightEvent::Landing | FlightEvent::BoosterLanding => FlawPhase::Landing,
         }
     }
 
@@ -229,7 +235,7 @@ impl FlightEvent {
     pub fn group(self, design: &RocketDesign) -> usize {
         match self {
             FlightEvent::Ignition { group } | FlightEvent::Burn { group } | FlightEvent::Separation { group } => group,
-            FlightEvent::MaxQ => 0,
+            FlightEvent::MaxQ | FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding => 0,
             FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing =>
                 design.stage_groups.len().saturating_sub(1),
         }
@@ -242,6 +248,8 @@ impl FlightEvent {
             FlightEvent::MaxQ => "max-Q".to_string(),
             FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing =>
                 self.phase().word().to_string(),
+            FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding =>
+                format!("booster {}", self.phase().word()),
             other => format!("S{} {}", other.group_index() + 1, other.phase().word()),
         }
     }
@@ -250,15 +258,25 @@ impl FlightEvent {
         match self {
             FlightEvent::Ignition { group } | FlightEvent::Burn { group } | FlightEvent::Separation { group } => group,
             FlightEvent::MaxQ | FlightEvent::PayloadDeploy
-            | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing => 0,
+            | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing
+            | FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding => 0,
         }
+    }
+
+    /// Whether this is a flyback booster's event.
+    pub fn is_booster(self) -> bool {
+        matches!(self, FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding)
     }
 
     /// Whether this is an entry, descent or landing event.
     pub fn is_landing(self) -> bool {
         matches!(self, FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing)
+            || self.is_booster()
     }
 }
+
+/// A flyback booster's events after separation (25_3_REUSE.md §2.3).
+pub const BOOSTER_EVENTS: [FlightEvent; 3] = [FlightEvent::BoosterEntry, FlightEvent::BoosterDescent, FlightEvent::BoosterLanding];
 
 /// The events of coming down onto a surface, before the payload is
 /// released: entry only where there is air to enter, then the descent
@@ -562,6 +580,11 @@ pub struct LaunchRecord {
     pub payload_kg: f64,
     pub outcome: LaunchOutcome,
     pub flaws_activated: Vec<FlawActivation>,
+    /// How the flyback booster's way back ended, when the first stage
+    /// had one (25_3_REUSE.md §2.3); its own `LandingRecord` is in the
+    /// landing history.
+    #[serde(default)]
+    pub booster: Option<LandingOutcome>,
 }
 
 /// Record of a landing on a surface: how the entry, descent and
@@ -634,6 +657,109 @@ pub struct LaunchSimResult {
     /// Set when the launch was scrubbed: the flaw's words and the
     /// stand-down.
     pub scrub: Option<(String, u32)>,
+    /// The flyback booster's way back, when the first group had one and
+    /// separated (25_3_REUSE.md §2.3).
+    pub booster_landing: Option<BoosterLanding>,
+}
+
+/// How a flyback booster's way back went, resolved in the launch sim
+/// right after it separated: the booster's flight is minutes long.
+#[derive(Debug, Clone)]
+pub struct BoosterLanding {
+    /// Which stage of the first group flew back.
+    pub stage_index: usize,
+    pub mode: crate::stage::FlybackMode,
+    pub outcome: LandingOutcome,
+    /// The flaws that fired on the way back, in order.
+    pub flaws_activated: Vec<FlawActivation>,
+}
+
+/// Fly a flyback booster's way back (25_3_REUSE.md §2.3), on a copy of
+/// the vehicle as it separated: the budget at the payload actually
+/// flown against the reserve it holds (a lighter manifest stages
+/// faster than designed and may leave it short), then entry, descent
+/// and landing rolling the first group's flaws, the hoverslam words
+/// armed by the booster's own touchdown. Discoveries go onto
+/// `engine_discoveries` / `rocket_discoveries`; the events reached are
+/// appended for the flight review.
+#[allow(clippy::too_many_arguments)]
+fn fly_booster_back(
+    rng: &mut StdRng, design: &RocketDesign, stage_index: usize, payload_kg: f64, from: &str,
+    engines: &[FlawRef], rockets: &[FlawRef],
+    engine_discoveries: &mut Vec<(EngineSource, FlawId)>, rocket_discoveries: &mut Vec<FlawId>,
+    events_reached: &mut Vec<FlightEvent>, bal: &crate::balance_config::BalanceConfig,
+) -> Option<BoosterLanding> {
+    let stage = design.stage_groups.first()?.get(stage_index)?;
+    let flyback = stage.flyback()?.clone();
+    let surface = crate::location::DELTA_V_MAP.surface_properties(from)?;
+    let mut activations: Vec<FlawActivation> = Vec::new();
+    let mut outcome = LandingOutcome::Landed;
+
+    // What the way back needs from where this launch actually staged,
+    // against what the booster holds.
+    let staging = crate::rocket::design_ascent(design, payload_kg, from);
+    if let Some(state) = staging.first() {
+        let budget = crate::edl::flyback_budget_at(
+            stage, flyback.mode, state, from, surface, flyback.reserve_kg, &bal.edl, &bal.flyback, &bal.bodies,
+        );
+        let ve = stage.engine.exhaust_velocity();
+        let dry = stage.dry_mass_kg();
+        let has_m_s = if dry > 0.0 && ve > 0.0 { ve * ((dry + flyback.reserve_kg) / dry).ln() } else { 0.0 };
+        if budget.total_m_s > has_m_s {
+            events_reached.push(FlightEvent::BoosterEntry);
+            return Some(BoosterLanding {
+                stage_index, mode: flyback.mode,
+                outcome: LandingOutcome::Crashed { reason: format!(
+                    "reserve short: the way back from {:.1} km/s needs {:.0} m/s, the booster holds {:.0}",
+                    budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
+                ) },
+                flaws_activated: activations,
+            });
+        }
+    }
+
+    // The touchdown it is designed for, at the mass it lands at.
+    let excess = crate::edl::touchdown_excess_m_s2(stage, stage.dry_mass_kg(), surface.gravity_m_s2);
+    let verdict = crate::edl::verdict_for_excess_on_legs(excess, stage.legs.is_some(), &bal.edl);
+    let landing_roll = verdict.hoverslam_excess_m_s2().map(|excess_m_s2| LandingRoll {
+        excess_m_s2, ceiling_m_s2: bal.edl.landing_max_excess_m_s2,
+    });
+
+    let mut booster = design.clone();
+    for event in BOOSTER_EVENTS {
+        events_reached.push(event);
+        if event == FlightEvent::BoosterDescent && !verdict.can_land() {
+            outcome = LandingOutcome::Crashed { reason: verdict.summary() };
+            break;
+        }
+        let roll = roll_event_flaws_in(rng, &mut booster, event, engines, rockets, false, landing_roll);
+        for (owner, _, id) in roll.discoveries {
+            match owner {
+                FlawOwner::Engine { source, .. } => engine_discoveries.push((source, id)),
+                FlawOwner::Rocket(_) => rocket_discoveries.push(id),
+                FlawOwner::Reactor(_) => {}
+            }
+        }
+        activations.extend(roll.activations.iter().cloned());
+        if let Some(words) = roll.lost {
+            outcome = LandingOutcome::Crashed { reason: words };
+            break;
+        }
+        for a in &roll.activations {
+            if matches!(a.consequence, FlawConsequence::PerformanceDegradation(_)) && outcome == LandingOutcome::Landed {
+                outcome = LandingOutcome::HardLanding { reason: a.flaw_description.clone() };
+            }
+        }
+        // The engines are the only brake at the end: none left is a crash.
+        let engines_left = booster.stage_groups.first().and_then(|g| g.get(stage_index)).map_or(0, |s| s.engine_count);
+        if engines_left == 0 {
+            if let Some(a) = roll.activations.iter().find(|a| matches!(a.consequence, FlawConsequence::EngineLoss)) {
+                outcome = LandingOutcome::Crashed { reason: format!("{} — no engine left for the landing burn", a.flaw_description) };
+                break;
+            }
+        }
+    }
+    Some(BoosterLanding { stage_index, mode: flyback.mode, outcome, flaws_activated: activations })
 }
 
 /// Simulate a launch. This does not modify any state — it returns a result
@@ -654,12 +780,11 @@ pub fn simulate_launch(
     stage_engine_flaws: &[StageEngineFlaws],
     rocket_flaws: &[crate::flaw::Flaw],
     rng: &mut StdRng,
-    flight_cfg: &crate::balance_config::FlightConfig,
-    nozzle_cfg: &crate::balance_config::NozzleConfig,
+    bal: &crate::balance_config::BalanceConfig,
 ) -> LaunchSimResult {
     simulate_launch_mission(
         design, &crate::contract::Mission::to(destination), payload_kg, stage_engine_flaws, rocket_flaws, rng,
-        flight_cfg, nozzle_cfg,
+        bal,
     )
 }
 
@@ -673,9 +798,9 @@ pub fn simulate_launch_mission(
     stage_engine_flaws: &[StageEngineFlaws],
     rocket_flaws: &[crate::flaw::Flaw],
     rng: &mut StdRng,
-    flight_cfg: &crate::balance_config::FlightConfig,
-    nozzle_cfg: &crate::balance_config::NozzleConfig,
+    bal: &crate::balance_config::BalanceConfig,
 ) -> LaunchSimResult {
+    let (flight_cfg, nozzle_cfg) = (&bal.flight, &bal.nozzle);
     let from = "earth_surface";
     let route = crate::flight::plan_mission_route(design, payload_kg, from, mission);
     let required_dv = route.as_ref().map_or(f64::INFINITY, |r| r.planner_dv);
@@ -698,6 +823,9 @@ pub fn simulate_launch_mission(
     let mut scrub: Option<(String, u32)> = None;
     let mut extra_draw_w = 0.0;
 
+    let mut booster_landing: Option<BoosterLanding> = None;
+    let flyback_stage = design.stage_groups.first()
+        .and_then(|g| g.iter().position(|s| s.flyback().is_some()));
     for event in ascent_events(&groups, ambient > 0.0) {
         events_reached.push(event);
         let roll = roll_event_flaws(rng, &mut degraded, event, &engines, &rockets, true);
@@ -716,6 +844,16 @@ pub fn simulate_launch_mission(
         if roll.scrub.is_some() {
             scrub = roll.scrub;
             break;
+        }
+        // The first stage has done its part: a flyback booster flies
+        // its own way back now, while the rest goes on (25_3 §2.3).
+        if event == (FlightEvent::Separation { group: 0 }) {
+            if let Some(si) = flyback_stage {
+                booster_landing = fly_booster_back(
+                    rng, &degraded, si, payload_kg, from, &engines, &rockets,
+                    &mut engine_discoveries, &mut rocket_flaw_discoveries, &mut events_reached, bal,
+                );
+            }
         }
         // Flow separation: the first group fires into pad pressure.
         if event == (FlightEvent::Ignition { group: 0 }) && ambient > 0.0 {
@@ -781,6 +919,7 @@ pub fn simulate_launch_mission(
         events_reached,
         extra_draw_w,
         scrub,
+        booster_landing,
     }
 }
 
@@ -1034,7 +1173,7 @@ mod tests {
             ],
         };
         let mut rng = StdRng::seed_from_u64(1);
-        let sim = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[], &[]), &[], &mut rng, &crate::balance_config::FlightConfig::default(), &crate::balance_config::NozzleConfig::default());
+        let sim = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[], &[]), &[], &mut rng, &crate::balance_config::BalanceConfig::default());
 
         // The vehicle handed to the flight is the design as built.
         assert_eq!(sim.degraded_design.stage_groups[0][0].engine.isp_s, e1.isp_s,
@@ -1067,8 +1206,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         let result = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[ep1, ep2], &[]), &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         assert!(matches!(result.outcome, LaunchOutcome::Success));
@@ -1093,8 +1231,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         let result = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[ep1, ep2], &[]), &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         assert_eq!(result.flaws_activated.len(), 1);
@@ -1169,8 +1306,7 @@ mod tests {
             &design, "leo", PAYLOAD_KG,
             &engine_snapshots_for(&design, &[make_engine_project(1, vec![flaw]), make_engine_project(2, vec![])], &[]),
             &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         let reason = match &result.outcome {
@@ -1199,8 +1335,7 @@ mod tests {
 
         // With a heavy payload, losing a stage should cause failure
         let result = simulate_launch(&design, "gto", 5000.0, &engine_snapshots_for(&design, &[ep1, ep2], &[]), &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         // Should be failure or partial failure (not success)
@@ -1225,8 +1360,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         let result = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[ep1, ep2], &[]), &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         assert_eq!(result.flaws_activated.len(), 1);
@@ -1257,8 +1391,7 @@ mod tests {
         for seed in 0..20 {
             let mut rng = StdRng::seed_from_u64(seed);
             let result = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[ep1.clone(), ep2.clone()], &[]), &rp.flaws, &mut rng,
-                &crate::balance_config::FlightConfig::default(),
-                &crate::balance_config::NozzleConfig::default(),
+                &crate::balance_config::BalanceConfig::default(),
             );
             assert!(result.flaws_activated.is_empty(), "seed {seed}: {:?}", result.flaws_activated);
             assert!(result.rocket_flaw_discoveries.is_empty());
@@ -1343,8 +1476,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         let result = simulate_launch(&design, "leo", 0.0, &engine_snapshots_for(&design, &[ep1, ep2], &[]), &rp.flaws, &mut rng,
-            &crate::balance_config::FlightConfig::default(),
-            &crate::balance_config::NozzleConfig::default(),
+            &crate::balance_config::BalanceConfig::default(),
         );
 
         assert!(result.flaws_activated.is_empty());

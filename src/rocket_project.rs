@@ -60,6 +60,10 @@ impl Designable for RocketDesign {
         crate::edl::edl_complexity(self, &balance_cfg.edl)
     }
 
+    fn booster_flaw_complexity(&self, balance_cfg: &BalanceConfig) -> u32 {
+        crate::edl::booster_complexity(self, &balance_cfg.edl)
+    }
+
     fn improvement_chance(_cfg: &FlawsConfig) -> Option<f64> {
         None
     }
