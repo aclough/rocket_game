@@ -73,6 +73,10 @@ pub enum GameEvent {
     RetrofitOrdered { item: String, flaws: u32 },
     /// A retrofit finished; the unit is back on the shelf.
     RetrofitComplete { item: String },
+    /// A flown stage went to the shop (25_3_REUSE.md §2.5).
+    RefurbishOrdered { stage_name: String, flights: u32, cost: f64 },
+    /// A refurbished stage is back on the shelf, ready to fly again.
+    StageRefurbished { stage_name: String, flights: u32 },
     PaymentReceived { amount: f64, contract_name: String },
     EngineBuildOrdered { engine_name: String },
     // Flight events
@@ -319,6 +323,10 @@ impl fmt::Display for GameEvent {
                 write!(f, "Retrofit ordered: {} ({} flaw{} to change)", item, flaws, if *flaws == 1 { "" } else { "s" }),
             GameEvent::RetrofitComplete { item } =>
                 write!(f, "Retrofit complete: {} is back on the shelf", item),
+            GameEvent::RefurbishOrdered { stage_name, flights, cost } =>
+                write!(f, "Refurbishment ordered: {} after flight {} (${:.1}M in parts)", stage_name, flights, cost / 1e6),
+            GameEvent::StageRefurbished { stage_name, flights } =>
+                write!(f, "Refurbished: {} is ready for flight {}", stage_name, flights + 1),
             GameEvent::FlightReviewOpened { rocket_name, projects, cycles } =>
                 write!(f, "Flight review of {}: the next {} test cycles on {} find what flew",
                     rocket_name, cycles, projects.join(", ")),
@@ -453,6 +461,8 @@ impl GameEvent {
             | GameEvent::FlightReviewOpened { .. }
             | GameEvent::RetrofitOrdered { .. }
             | GameEvent::RetrofitComplete { .. }
+            | GameEvent::RefurbishOrdered { .. }
+            | GameEvent::StageRefurbished { .. }
             | GameEvent::FlightArrived { .. }
             | GameEvent::Landed { .. }
             | GameEvent::BoosterRecovered { .. }

@@ -104,6 +104,16 @@ pub struct FlybackConfig {
     /// bought once, then busy for the turnaround after every landing.
     pub ship_cost: f64,
     pub ship_turnaround_days: u32,
+    /// Refurbishing a flown stage (25_3_REUSE.md §2.5): this fraction
+    /// of the stage's build work, grown by `refurbish_complexity_factor`
+    /// per point of the rocket project's complexity, and doubled (the
+    /// `damaged_work_multiplier`) for one that landed hard.
+    pub refurbish_work_fraction: f64,
+    pub refurbish_complexity_factor: f64,
+    pub damaged_work_multiplier: f64,
+    /// Parts for a refurbishment: this fraction of the stage's own
+    /// material cost (tank, assembly and EDL hardware; not the engines).
+    pub refurbish_material_fraction: f64,
 }
 
 impl Default for FlybackConfig {
@@ -116,6 +126,10 @@ impl Default for FlybackConfig {
             max_iterations: 40,
             ship_cost: 30_000_000.0,
             ship_turnaround_days: 14,
+            refurbish_work_fraction: 0.3,
+            refurbish_complexity_factor: 0.05,
+            damaged_work_multiplier: 2.0,
+            refurbish_material_fraction: 0.1,
         }
     }
 }

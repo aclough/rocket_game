@@ -444,6 +444,7 @@ fn the_manufacturing_tree_nests_integration_stages_engines() {
             T::Stage { .. } => "stage",
             T::Engine { .. } => "engine",
             T::Retrofit { .. } => "retrofit",
+            T::Refurbish { .. } => "refurbish",
         }))
         .collect();
 
@@ -898,4 +899,127 @@ fn nominal_build_days_reflects_the_learning_curve() {
 
     assert!(twenty_first < first,
         "practice makes it quicker: {twenty_first} vs {first}");
+}
+
+/// A flown stage on the shelf, as a booster that came back leaves it.
+fn shelve_flown_stage(gs: &mut GameState, condition: crate::manufacturing::StageCondition, flights: u32) -> crate::manufacturing::InventoryItemId {
+    use crate::rocket_project::RocketProjectId;
+    let item_id = gs.player_company.manufacturing.next_inventory_id.mint();
+    gs.player_company.manufacturing.inventory.stages.push(crate::manufacturing::InventoryStage {
+        item_id, rocket_project_id: RocketProjectId(1), group_index: 0, stage_index: 0,
+        stage_name: "Test S1".into(), build_cost: 1_000_000.0, engine_snapshot: None, flights, condition,
+    });
+    item_id
+}
+
+/// Refurbishment (25_3_REUSE.md §2.5) is a fraction of the stage's
+/// build work, more for a complex rocket, twice as much for a hard
+/// landing, and a tenth of its parts; the stage comes back ready with
+/// its flights and its cost grown by the work.
+#[test]
+fn a_flown_stage_is_refurbished_and_comes_back_ready() {
+    use crate::manufacturing::{ManufacturingOrderType, StageCondition};
+    let mut gs = GameState::with_money("Test".into(), 5_000_000_000.0, 42);
+    setup_buildable_rocket(&mut gs);
+    let flown = shelve_flown_stage(&mut gs, StageCondition::Flown, 1);
+    let damaged = shelve_flown_stage(&mut gs, StageCondition::Damaged, 2);
+    let bal = gs.balance.clone();
+    let rp = &gs.player_company.rocket_projects[0];
+    let s1 = &rp.design.stage_groups[0][0];
+    let build_work = bal.work.stage_build_work(s1.structural_mass_kg, s1.material);
+    let expected = bal.flyback.refurbish_work_fraction * build_work
+        * (1.0 + bal.flyback.refurbish_complexity_factor * rp.complexity as f64);
+    let parts = bal.flyback.refurbish_material_fraction
+        * (crate::resources::tank_material_cost(s1.structural_mass_kg, s1.material, &bal.costs.resource_prices)
+            + crate::resources::stage_assembly_cost(s1.material.geometry_mass_kg(s1.structural_mass_kg), &bal.costs)
+            + crate::resources::edl_hardware_cost(s1, &bal.costs.resource_prices));
+    assert!(gs.player_company.order_refurbish_stage(crate::manufacturing::InventoryItemId(999), &bal).is_none(), "nothing there");
+
+    let money = gs.player_company.money;
+    let evt = gs.player_company.order_refurbish_stage(flown, &bal).expect("the flown stage goes to the shop");
+    assert!(matches!(evt, GameEvent::RefurbishOrdered { flights: 1, .. }), "{evt:?}");
+    let order = gs.player_company.manufacturing.orders.last().unwrap();
+    assert!(matches!(order.order_type, ManufacturingOrderType::Refurbish { .. }));
+    assert!((order.work_required - expected).abs() < 1e-6, "{} vs {expected}", order.work_required);
+    assert!((order.material_cost - parts).abs() < 1.0, "{} vs {parts}", order.material_cost);
+    assert!((money - gs.player_company.money - parts).abs() < 1.0, "the parts are paid for on order");
+    assert!(!order.waiting_for_prerequisites);
+    assert_eq!(gs.player_company.manufacturing.inventory.stages.len(), 1, "off the shelf while the work runs");
+    assert_eq!(gs.player_company.uncommitted_flown_stages(crate::rocket_project::RocketProjectId(1), 0, 0), 1,
+        "in refurbishment counts as supply for the next build");
+
+    // The damaged one: the design has one more build behind it now, so
+    // the learning curve shortens it, and the damage doubles it.
+    gs.player_company.order_refurbish_stage(damaged, &bal).expect("the damaged stage too");
+    let order = gs.player_company.manufacturing.orders.last().unwrap();
+    let learning = bal.work.learning_curve_multiplier(1);
+    assert!((order.work_required - expected * bal.flyback.damaged_work_multiplier * learning).abs() < 1e-6, "{}", order.work_required);
+    assert!(gs.player_company.order_refurbish_stage(flown, &bal).is_none(), "not on the shelf any more");
+
+    run_manufacturing_to_idle(&mut gs);
+    let shelf = &gs.player_company.manufacturing.inventory.stages;
+    assert_eq!(shelf.len(), 2);
+    assert!(shelf.iter().all(|s| s.condition == StageCondition::Ready), "{shelf:?}");
+    let back = shelf.iter().find(|s| s.item_id == flown).expect("the same unit");
+    assert_eq!(back.flights, 1, "its flights are its own");
+    assert!(back.build_cost > 1_000_000.0 + parts, "the work is added to what it cost: {}", back.build_cost);
+    assert!(gs.event_log.iter().any(|(_, e)| matches!(e, GameEvent::StageRefurbished { flights: 1, .. })),
+        "{:?}", gs.event_log.iter().map(|(_, e)| e.to_string()).collect::<Vec<_>>());
+}
+
+/// A build counts on a refurbished stage in stock: no stage order and
+/// no engines for that slot, and the rocket that comes out of
+/// integration carries the unit's flights.
+#[test]
+fn a_rocket_build_takes_a_ready_flown_stage_instead_of_building_one() {
+    use crate::manufacturing::{ManufacturingOrderType, StageCondition};
+    let mut gs = GameState::with_money("Test".into(), 5_000_000_000.0, 42);
+    setup_buildable_rocket(&mut gs);
+    shelve_flown_stage(&mut gs, StageCondition::Ready, 1);
+    gs.player_company.order_rocket_build(0, &gs.balance).unwrap();
+    let stage_orders: Vec<(usize, usize)> = gs.player_company.manufacturing.orders.iter()
+        .filter_map(|o| match &o.order_type {
+            ManufacturingOrderType::Stage { group_index, stage_index, .. } => Some((*group_index, *stage_index)),
+            _ => None,
+        })
+        .collect();
+    assert!(!stage_orders.contains(&(0, 0)), "S1 is on the shelf: {stage_orders:?}");
+    assert_eq!(stage_orders.len(), 2, "S2 and S3 are built: {stage_orders:?}");
+    // S1 wants three EP1s and S2 one; only S2's and S3's engines are ordered.
+    assert_eq!(queued_engine_orders(&gs), 2, "no engines for the stage that already has its own");
+
+    // A second build has nothing flown left to count on.
+    gs.player_company.order_rocket_build(0, &gs.balance).unwrap();
+    let s1_orders = gs.player_company.manufacturing.orders.iter()
+        .filter(|o| matches!(&o.order_type, ManufacturingOrderType::Stage { group_index: 0, stage_index: 0, .. }))
+        .count();
+    assert_eq!(s1_orders, 1, "the second build orders its own S1");
+
+    run_manufacturing_to_rocket(&mut gs);
+    let rockets = &gs.player_company.manufacturing.inventory.rockets;
+    assert!(!rockets.is_empty());
+    assert!(rockets.iter().any(|r| r.stage_flights.first() == Some(&1)), "one rocket flies the flown S1: {:?}",
+        rockets.iter().map(|r| r.stage_flights.clone()).collect::<Vec<_>>());
+}
+
+/// Auto-build sends a flown booster to the shop before it orders, so
+/// the build it places counts on it.
+#[test]
+fn auto_build_refurbishes_a_flown_stage_before_it_builds() {
+    use crate::manufacturing::{ManufacturingOrderType, StageCondition};
+    let mut gs = GameState::with_money("Test".into(), 5_000_000_000.0, 42);
+    let rp_id = setup_buildable_rocket(&mut gs);
+    shelve_flown_stage(&mut gs, StageCondition::Flown, 1);
+    assert!(gs.player_company.set_auto_build_target(rp_id, 1));
+    gs.advance_day();
+    let orders = &gs.player_company.manufacturing.orders;
+    assert!(orders.iter().any(|o| matches!(o.order_type, ManufacturingOrderType::Refurbish { .. })), "refurbished first");
+    assert!(orders.iter().any(|o| matches!(o.order_type, ManufacturingOrderType::RocketIntegration { .. })), "and a build ordered");
+    assert!(!orders.iter().any(|o| matches!(o.order_type, ManufacturingOrderType::Stage { group_index: 0, stage_index: 0, .. })),
+        "which counts on the refurbished S1");
+    run_manufacturing_to_rocket(&mut gs);
+    let rockets = &gs.player_company.manufacturing.inventory.rockets;
+    assert_eq!(rockets.len(), 1);
+    assert_eq!(rockets[0].stage_flights.first(), Some(&1));
+    assert!(gs.player_company.manufacturing.inventory.stages.is_empty(), "the refurbished unit went into the rocket");
 }

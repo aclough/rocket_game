@@ -350,6 +350,21 @@ impl App {
                     self.game.log(evt);
                 }
             }
+            KeyCode::Char('f') | KeyCode::Char('F') => {
+                // Every flown booster on the shelf goes to the shop
+                // (25_3_REUSE.md §2.5).
+                let balance = self.game.balance.clone();
+                let events = self.game.player_company.refurbish_flown_stages(None, &balance);
+                let n = events.len();
+                for e in events {
+                    self.game.log(e);
+                }
+                self.status_message = Some(match n {
+                    0 => "No flown stages on the shelf".into(),
+                    1 => "1 refurbishment ordered".into(),
+                    n => format!("{n} refurbishments ordered"),
+                });
+            }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 // Rush the selected order's rocket. Reassigns immediately
                 // rather than waiting for the tick, because the whole point
@@ -1480,5 +1495,40 @@ mod retire_confirmation_tests {
             "the cursor must not be left past the end of the list");
         assert!(a.selected_project(ProjectKind::Rocket).is_some(),
             "and it should still resolve to a real project");
+    }
+}
+
+/// `F` on the Manufacturing tab sends every flown booster on the shelf
+/// to the shop (25_3_REUSE.md §2.5): the pane lists the flown unit
+/// before, the refurbishment order after, and the key says how many.
+#[cfg(test)]
+mod refurbish_key_tests {
+    use super::*;
+    use crate::ui::modals::help_tests::{app, render};
+
+    #[test]
+    fn f_refurbishes_the_flown_stages_on_the_shelf() {
+        let mut a = app();
+        a.active_tab = Tab::Manufacturing;
+        a.focused_pane = FocusedPane::Content;
+        let rpid = a.game.player_company.rocket_projects[0].project_id;
+        let item_id = a.game.player_company.manufacturing.next_inventory_id.mint();
+        a.game.player_company.manufacturing.inventory.stages.push(crate::manufacturing::InventoryStage {
+            item_id, rocket_project_id: rpid, group_index: 0, stage_index: 0,
+            stage_name: "Fixture-1 S1".into(), build_cost: 500_000.0, engine_snapshot: None,
+            flights: 1, condition: crate::manufacturing::StageCondition::Flown,
+        });
+        let screen = render(&a, 120, 50);
+        assert!(screen.contains("flown, awaiting refurbishment"), "{screen}");
+        assert!(screen.contains("[F] Refurb"), "{screen}");
+
+        a.handle_key(KeyCode::Char('f'));
+        assert_eq!(a.status_message.as_deref(), Some("1 refurbishment ordered"));
+        assert!(a.game.player_company.manufacturing.inventory.stages.is_empty(), "off the shelf");
+        let screen = render(&a, 120, 50);
+        assert!(screen.contains("Refurbish \"Fixture-1 S1\""), "{screen}");
+
+        a.handle_key(KeyCode::Char('f'));
+        assert_eq!(a.status_message.as_deref(), Some("No flown stages on the shelf"));
     }
 }

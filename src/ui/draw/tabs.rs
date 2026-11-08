@@ -521,6 +521,7 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
                 ManufacturingOrderType::Stage { .. } => Color::Blue,
                 ManufacturingOrderType::RocketIntegration { .. } => Color::Magenta,
                 ManufacturingOrderType::Retrofit { .. } => Color::Yellow,
+                ManufacturingOrderType::Refurbish { .. } => Color::Green,
             };
             gauges.push(GaugeInfo {
                 line_index: line_idx,
@@ -579,6 +580,9 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
             // Flown boosters on the shelf (25_3_REUSE.md §2.4).
             for s in mfg.inventory.stages.iter().filter(|s| s.condition != StageCondition::Ready) {
                 lines.push(Line::from(format!("    {} — {}, flight {}", s.stage_name, s.condition.word(), s.flights)));
+            }
+            for s in mfg.inventory.stages.iter().filter(|s| s.condition == StageCondition::Ready && s.flights > 0) {
+                lines.push(Line::from(format!("    {} — refurbished, ready for flight {}", s.stage_name, s.flights + 1)));
             }
         }
         if !mfg.inventory.rockets.is_empty() {

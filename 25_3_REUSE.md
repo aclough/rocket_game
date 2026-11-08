@@ -451,3 +451,43 @@ ship; a certain landing flaw on the first group loses the booster
 alone, is found, and the launch still goes; a short reserve is a crash
 that says so; booster words need `BoostBack`, live on group 0, and are
 never drawn by the top stage's EDL count or by a launcher.
+
+**Step 3 — refurbishment.** `ManufacturingOrderType::Refurbish {
+rocket_project_id, stage: InventoryStage }` holds the unit off the
+shelf while the work runs (`type_label` "Refurbish", `parent_rocket`
+the stage's project, no prerequisites). `ManufacturingOrder::
+new_refurbish`: work = `refurbish_work_fraction` (0.3) × the stage's
+build work × (1 + `refurbish_complexity_factor` (0.05) × the rocket
+project's complexity) × `damaged_work_multiplier` (2.0, `Damaged`
+only) × the learning curve at the design's build count; parts =
+`refurbish_material_fraction` (0.1) × the stage's own material cost
+(tank, assembly, EDL hardware — not the engines) × the same learning;
+all four on `FlybackConfig`. On completion the stage comes back
+`Ready` with its flights, its engine snapshot and its cost grown by
+the work (`ManufacturingEvent::StageRefurbished` →
+`GameEvent::StageRefurbished { stage_name, flights }`; ordering emits
+`GameEvent::RefurbishOrdered { stage_name, flights, cost }` and pays
+the parts). `Company::order_refurbish_stage(item_id)` (a refurbishment
+is a build of the design for the learning curve: `rocket_build_counts`
++1), `refurbish_flown_stages(Option<project>)`;
+`uncommitted_flown_stages(rp, gi, si)` = ready flown on the shelf
+(`Inventory::ready_flown_stage_count`) + in refurbishment
+(`Manufacturing::stages_in_refurbishment`) − the waiting integrations
+of the project with no stage order of their own for the slot;
+`order_rocket_build` snapshots it per slot and skips the stage order
+*and its engines* for a slot it fills; `auto_reorder_rockets` sends a
+project's flown stages to the shop before it counts stock and orders.
+UI: the Manufacturing tab lists refurbished units ("ready for flight
+N") beside the flown ones, refurbish orders draw green, `[F] Refurb`
+refurbishes every flown stage on the shelf (the plan said `[R]`, but
+`R` is Rush on that tab). 100 seeds byte-identical (no flown stage
+exists in the sim yet). Checks: a flown stage is priced as above and a
+damaged one at twice on the shortened curve, the parts are paid on
+order, the unit is off the shelf and counts as supply while in the
+shop, and comes back ready with its flights and a larger cost; a build
+with a ready flown S1 in stock orders no S1 and none of its engines,
+a second build orders its own, and the rocket integrated from it
+carries `stage_flights[0] == 1`; auto-build refurbishes before it
+orders and the build counts on the unit; `F` on the Manufacturing tab
+orders the refurbishment and the pane shows the unit before and the
+order after.

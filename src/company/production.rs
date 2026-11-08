@@ -129,6 +129,66 @@ impl Company {
         (in_stock + on_the_line).saturating_sub(claimed)
     }
 
+    /// Flown stages of a slot that a new build may count on: ready on
+    /// the shelf or in refurbishment, less those an earlier build still
+    /// waiting on its stages will take (a waiting integration with no
+    /// stage order of its own for the slot is counting on stock).
+    pub fn uncommitted_flown_stages(&self, rocket_project_id: RocketProjectId, group_index: usize, stage_index: usize) -> usize {
+        let supply = self.manufacturing.inventory.ready_flown_stage_count(rocket_project_id, group_index, stage_index)
+            + self.manufacturing.stages_in_refurbishment(rocket_project_id, group_index, stage_index);
+        let waiting_integrations = self.manufacturing.orders.iter()
+            .filter(|o| o.waiting_for_prerequisites)
+            .filter(|o| matches!(&o.order_type,
+                crate::manufacturing::ManufacturingOrderType::RocketIntegration { rocket_project_id: id, .. }
+                if *id == rocket_project_id))
+            .count();
+        let stage_orders = self.manufacturing.orders.iter()
+            .filter(|o| matches!(&o.order_type,
+                crate::manufacturing::ManufacturingOrderType::Stage { rocket_project_id: id, group_index: gi, stage_index: si, .. }
+                if *id == rocket_project_id && *gi == group_index && *si == stage_index))
+            .count();
+        let claimed = waiting_integrations.saturating_sub(stage_orders);
+        supply.saturating_sub(claimed)
+    }
+
+    /// Take a flown stage off the shelf into a refurbishment order
+    /// (25_3_REUSE.md §2.5). `None` when it is not there or not flown.
+    pub fn order_refurbish_stage(&mut self, item_id: InventoryItemId, balance_cfg: &BalanceConfig) -> Option<GameEvent> {
+        let idx = self.manufacturing.inventory.stages.iter()
+            .position(|s| s.item_id == item_id && s.condition != crate::manufacturing::StageCondition::Ready)?;
+        let s = &self.manufacturing.inventory.stages[idx];
+        let rp = self.rocket_projects.iter().find(|rp| rp.project_id == s.rocket_project_id)?;
+        let stage = rp.design.stage_groups.get(s.group_index)?.get(s.stage_index)?;
+        let prices = &balance_cfg.costs.resource_prices;
+        let build_work = balance_cfg.work.stage_build_work(stage.structural_mass_kg, stage.material);
+        let material = crate::resources::tank_material_cost(stage.structural_mass_kg, stage.material, prices)
+            + crate::resources::stage_assembly_cost(stage.material.geometry_mass_kg(stage.structural_mass_kg), &balance_cfg.costs)
+            + crate::resources::edl_hardware_cost(stage, prices);
+        let (complexity, design_id) = (rp.complexity, rp.design.id);
+        let prior = *self.rocket_build_counts.get(&design_id).unwrap_or(&0);
+        let unit = self.manufacturing.inventory.stages.remove(idx);
+        let (stage_name, flights) = (unit.stage_name.clone(), unit.flights);
+        let order_id = self.manufacturing.next_order_id.mint();
+        let order = ManufacturingOrder::new_refurbish(order_id, unit, build_work, material, complexity, prior, balance_cfg);
+        let cost = order.material_cost;
+        self.manufacturing.orders.push(order);
+        // A refurbishment is a build of that stage for the learning curve.
+        *self.rocket_build_counts.entry(design_id).or_insert(0) += 1;
+        self.debit(cost);
+        self.notified_manufacturing_idle = false;
+        Some(GameEvent::RefurbishOrdered { stage_name, flights, cost })
+    }
+
+    /// Refurbish every flown stage on the shelf, or only one project's.
+    pub fn refurbish_flown_stages(&mut self, project: Option<RocketProjectId>, balance_cfg: &BalanceConfig) -> Vec<GameEvent> {
+        let items: Vec<InventoryItemId> = self.manufacturing.inventory.stages.iter()
+            .filter(|s| s.condition != crate::manufacturing::StageCondition::Ready)
+            .filter(|s| project.is_none_or(|p| s.rocket_project_id == p))
+            .map(|s| s.item_id)
+            .collect();
+        items.into_iter().filter_map(|id| self.order_refurbish_stage(id, balance_cfg)).collect()
+    }
+
     /// Order construction of a rocket. Auto-queues engine, stage, and integration orders.
     /// Returns the total material cost and event, or None if the rocket project isn't complete.
     pub fn order_rocket_build(&mut self, rocket_project_index: usize, balance_cfg: &BalanceConfig) -> Option<(f64, GameEvent)> {
@@ -170,9 +230,25 @@ impl Company {
             }
         }
 
+        // Flown stages back on the shelf ready, or in refurbishment,
+        // and not promised to an earlier build (25_3_REUSE.md §2.5): a
+        // slot one of them fills gets no stage order and no engines.
+        let mut flown_spare: HashMap<(usize, usize), usize> = HashMap::new();
+        for (gi, group) in rp.design.stage_groups.iter().enumerate() {
+            for si in 0..group.len() {
+                flown_spare.insert((gi, si), self.uncommitted_flown_stages(rocket_project_id, gi, si));
+            }
+        }
+
         // Queue engine build orders for each engine needed
         for (gi, group) in rp.design.stage_groups.iter().enumerate() {
             for (si, stage) in group.iter().enumerate() {
+                if let Some(n) = flown_spare.get_mut(&(gi, si)) {
+                    if *n > 0 {
+                        *n -= 1;
+                        continue;
+                    }
+                }
                 let source = self.engine_source_for_id(stage.engine.id);
                 // Draw on the existing pool first; only build the shortfall.
                 let from_stock = match source {
@@ -372,6 +448,9 @@ impl Company {
             if !matches!(self.rocket_projects[index].status, crate::rocket_project::RocketDesignStatus::Testing { .. }) {
                 continue;
             }
+            // Flown boosters go to the shop before anything new is
+            // ordered, so the build that follows counts on them.
+            events.extend(self.refurbish_flown_stages(Some(project_id), balance_cfg));
             let current = self.manufacturing.inventory.rocket_count(project_id) as u32
                 + self.manufacturing.pending_integration_orders(project_id)
                 + self.manufacturing.rockets_in_retrofit(project_id);

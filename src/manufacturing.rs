@@ -102,6 +102,13 @@ pub enum ManufacturingOrderType {
         /// Flaws the retrofit adds or removes — what the work is sized by.
         flaws_changed: u32,
     },
+    /// Bring a flown stage back to `Ready` (25_3_REUSE.md §2.5). The
+    /// unit is off the shelf while the work runs and comes back with
+    /// its flights, its engines and its cost grown by the work.
+    Refurbish {
+        rocket_project_id: RocketProjectId,
+        stage: InventoryStage,
+    },
 }
 
 /// What a retrofit order holds while it works, with the snapshots it
@@ -129,6 +136,7 @@ impl ManufacturingOrderType {
             ManufacturingOrderType::Stage { stage_name, .. } => stage_name.clone(),
             ManufacturingOrderType::RocketIntegration { rocket_name, .. } => rocket_name.clone(),
             ManufacturingOrderType::Retrofit { name, .. } => format!("Retrofit {name}"),
+            ManufacturingOrderType::Refurbish { stage, .. } => format!("Refurbish {}", stage.stage_name),
         }
     }
 }
@@ -179,6 +187,12 @@ pub enum ManufacturingEvent {
     RetrofitComplete {
         order_id: ManufacturingOrderId,
         name: String,
+    },
+    StageRefurbished {
+        order_id: ManufacturingOrderId,
+        rocket_project_id: RocketProjectId,
+        stage_name: String,
+        flights: u32,
     },
 }
 
@@ -250,6 +264,7 @@ impl ManufacturingOrder {
             | ManufacturingOrderType::RocketIntegration { rocket_project_id, .. } =>
                 Some(*rocket_project_id),
             ManufacturingOrderType::Retrofit { rocket_project_id, .. } => *rocket_project_id,
+            ManufacturingOrderType::Refurbish { rocket_project_id, .. } => Some(*rocket_project_id),
         }
     }
 
@@ -345,6 +360,7 @@ impl ManufacturingOrder {
             ManufacturingOrderType::Stage { stage_name, .. } => stage_name,
             ManufacturingOrderType::RocketIntegration { rocket_name, .. } => rocket_name,
             ManufacturingOrderType::Retrofit { name, .. } => name,
+            ManufacturingOrderType::Refurbish { stage, .. } => &stage.stage_name,
         }
     }
 
@@ -355,6 +371,42 @@ impl ManufacturingOrder {
             ManufacturingOrderType::Stage { .. } => "Stage",
             ManufacturingOrderType::RocketIntegration { .. } => "Integration",
             ManufacturingOrderType::Retrofit { .. } => "Retrofit",
+            ManufacturingOrderType::Refurbish { .. } => "Refurbish",
+        }
+    }
+
+    /// A refurbishment order (25_3_REUSE.md §2.5): a fraction of the
+    /// stage's build work, more for a complex rocket and twice as much
+    /// for a damaged unit, on the design's learning curve like a build;
+    /// a fraction of the stage's own material cost in parts.
+    pub fn new_refurbish(
+        id: ManufacturingOrderId,
+        stage: InventoryStage,
+        stage_build_work: f64,
+        stage_material_cost: f64,
+        rocket_complexity: u32,
+        prior_builds: u32,
+        balance_cfg: &crate::balance_config::BalanceConfig,
+    ) -> Self {
+        let fb = &balance_cfg.flyback;
+        let learning = balance_cfg.work.learning_curve_multiplier(prior_builds);
+        let damage = match stage.condition {
+            StageCondition::Damaged => fb.damaged_work_multiplier,
+            StageCondition::Ready | StageCondition::Flown => 1.0,
+        };
+        let work_required = fb.refurbish_work_fraction * stage_build_work
+            * (1.0 + fb.refurbish_complexity_factor * rocket_complexity as f64)
+            * damage * learning;
+        ManufacturingOrder {
+            id,
+            order_type: ManufacturingOrderType::Refurbish { rocket_project_id: stage.rocket_project_id, stage },
+            work_completed: 0.0,
+            work_required,
+            material_cost: fb.refurbish_material_fraction * stage_material_cost * learning,
+            labor_cost: 0.0,
+            teams_assigned: 0,
+            waiting_for_prerequisites: false,
+            prior_builds,
         }
     }
 
@@ -569,6 +621,18 @@ impl Inventory {
             .count()
     }
 
+    /// Ready stages of a slot that have flown before: a build takes one
+    /// of these rather than ordering a new stage (25_3_REUSE.md §2.5).
+    pub fn ready_flown_stage_count(&self, rocket_project_id: RocketProjectId, group_index: usize, stage_index: usize) -> usize {
+        self.stages.iter()
+            .filter(|s| s.rocket_project_id == rocket_project_id
+                && s.group_index == group_index
+                && s.stage_index == stage_index
+                && s.condition == StageCondition::Ready
+                && s.flights > 0)
+            .count()
+    }
+
     /// Count integrated rockets for a given rocket project.
     pub fn rocket_count(&self, rocket_project_id: RocketProjectId) -> usize {
         self.rockets.iter()
@@ -761,6 +825,18 @@ impl Manufacturing {
                     }
                     events.push(ManufacturingEvent::RetrofitComplete { order_id: order.id, name: name.clone() });
                 }
+                ManufacturingOrderType::Refurbish { rocket_project_id, stage } => {
+                    // Back on the shelf ready, its flights and engines its
+                    // own, the work added to what it cost.
+                    let mut stage = stage.clone();
+                    stage.condition = StageCondition::Ready;
+                    stage.build_cost += total_build_cost;
+                    let (stage_name, flights) = (stage.stage_name.clone(), stage.flights);
+                    self.inventory.stages.push(stage);
+                    events.push(ManufacturingEvent::StageRefurbished {
+                        order_id: order.id, rocket_project_id: *rocket_project_id, stage_name, flights,
+                    });
+                }
             }
         }
 
@@ -778,8 +854,10 @@ impl Manufacturing {
             }
 
             let can_unblock = match &order.order_type {
-                ManufacturingOrderType::Engine { .. } | ManufacturingOrderType::Retrofit { .. } => {
-                    // Engines and retrofits have no prerequisites
+                ManufacturingOrderType::Engine { .. }
+                | ManufacturingOrderType::Retrofit { .. }
+                | ManufacturingOrderType::Refurbish { .. } => {
+                    // Engines, retrofits and refurbishments have no prerequisites
                     true
                 }
                 ManufacturingOrderType::Stage { .. } => {
@@ -805,6 +883,18 @@ impl Manufacturing {
         self.orders.iter()
             .filter(|o| matches!(&o.order_type, ManufacturingOrderType::RocketIntegration { rocket_project_id: id, .. } if *id == rocket_project_id))
             .count() as u32
+    }
+
+    /// Flown stages of one slot off the shelf for refurbishment: they
+    /// come back ready, so a build need not order that stage.
+    pub fn stages_in_refurbishment(&self, rocket_project_id: RocketProjectId, group_index: usize, stage_index: usize) -> usize {
+        self.orders.iter()
+            .filter(|o| matches!(&o.order_type,
+                ManufacturingOrderType::Refurbish { stage, .. }
+                if stage.rocket_project_id == rocket_project_id
+                    && stage.group_index == group_index
+                    && stage.stage_index == stage_index))
+            .count()
     }
 
     /// Rockets of a project off the shelf for a retrofit: still stock,

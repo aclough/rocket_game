@@ -432,6 +432,8 @@ impl GameState {
                 }
                 crate::manufacturing::ManufacturingEvent::RetrofitComplete { name, .. } =>
                     GameEvent::RetrofitComplete { item: name },
+                crate::manufacturing::ManufacturingEvent::StageRefurbished { stage_name, flights, .. } =>
+                    GameEvent::StageRefurbished { stage_name, flights },
             };
             self.emit(events, evt);
         }
