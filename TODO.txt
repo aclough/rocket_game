@@ -1,10 +1,5 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-[] Investigate dry masses when we go to do re-entry and start adding other
-options to our rocket bodies.
-
-
-
 [] A launch whose flaws degrade it below what the planner can route gets
 a flight with an empty route: it "arrives" the same day at Earth's
 surface and is paid the partial fraction (seen on seed 16, basic bot,

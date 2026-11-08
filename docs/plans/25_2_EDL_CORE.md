@@ -1009,3 +1009,12 @@ down after an unchanged ascent count; a modification of the way down
 rolls its flaw from there; EDL flaws hide from the ground by the
 penalty and not from a landing's review; landings tally intact or
 not and print only when there were any; 100 seeds byte-identical.
+
+**Step 8 — record, file.** The plan is filed under `docs/plans`; the
+dry-mass TODO line goes with it (25_1 derived the bodies, 25_2 put
+the shield, canopy and legs on them). Tabled for later, in ROADMAP
+or TODO: the stage-vs-engine labour rebalance; engine-domain Landing
+flaw words; manifest red for un-landable deliveries; an aerocapture
+pass ending in orbit rolls no Entry; the A* heuristic ignores
+aerobrake discounts; the asteroid sample return behind cargo transfer
+between spacecraft and nonlinear staging. Next: `25_3_REUSE.md`.
