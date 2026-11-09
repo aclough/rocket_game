@@ -915,7 +915,7 @@ fn shelve_flown_stage(gs: &mut GameState, condition: crate::manufacturing::Stage
 /// Refurbishment (25_3_REUSE.md §2.5) is a fraction of the stage's
 /// build work, more for a complex rocket, twice as much for a hard
 /// landing, and a tenth of its parts; the stage comes back ready with
-/// its flights and its cost grown by the work.
+/// its flights, costing what the refurbishment cost (§2.4).
 #[test]
 fn a_flown_stage_is_refurbished_and_comes_back_ready() {
     use crate::manufacturing::{ManufacturingOrderType, StageCondition};
@@ -962,7 +962,8 @@ fn a_flown_stage_is_refurbished_and_comes_back_ready() {
     assert!(shelf.iter().all(|s| s.condition == StageCondition::Ready), "{shelf:?}");
     let back = shelf.iter().find(|s| s.item_id == flown).expect("the same unit");
     assert_eq!(back.flights, 1, "its flights are its own");
-    assert!(back.build_cost > 1_000_000.0 + parts, "the work is added to what it cost: {}", back.build_cost);
+    assert!(back.build_cost >= parts && back.build_cost < 1_000_000.0,
+        "it costs what the refurbishment cost, not the build over again: {}", back.build_cost);
     assert!(gs.event_log.iter().any(|(_, e)| matches!(e, GameEvent::StageRefurbished { flights: 1, .. })),
         "{:?}", gs.event_log.iter().map(|(_, e)| e.to_string()).collect::<Vec<_>>());
 }

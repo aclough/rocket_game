@@ -140,6 +140,35 @@ pub fn landing_curve_by_ordinal(summaries: &[RunSummary]) -> [(&'static str, usi
     out
 }
 
+/// Pooled recovery rate by flyback ordinal: the first booster that
+/// tried to come back, the second, the third, the rest.
+pub fn booster_curve_by_ordinal(summaries: &[RunSummary]) -> [(&'static str, usize, usize); 4] {
+    let mut out = [("1st", 0, 0), ("2nd", 0, 0), ("3rd", 0, 0), ("4th+", 0, 0)];
+    for s in summaries {
+        for (i, ok) in s.booster_outcomes.iter().enumerate() {
+            let slot = &mut out[i.min(3)];
+            slot.2 += 1;
+            if *ok { slot.1 += 1; }
+        }
+    }
+    out
+}
+
+/// The footer line for [`booster_curve_by_ordinal`], or `None` when no
+/// booster flew back (every bot but the reuse bot).
+pub fn booster_curve_line(summaries: &[RunSummary]) -> Option<String> {
+    if summaries.iter().all(|s| s.booster_outcomes.is_empty()) {
+        return None;
+    }
+    let tries: usize = summaries.iter().map(|s| s.booster_outcomes.len()).sum();
+    let back: usize = summaries.iter().map(|s| s.booster_outcomes.iter().filter(|o| **o).count()).sum();
+    Some(format!(
+        "── boosters recovered: {back}/{tries} ({:.1}%); by flyback: {}",
+        100.0 * back as f64 / tries as f64,
+        curve_cells(&booster_curve_by_ordinal(summaries)),
+    ))
+}
+
 /// The footer line for [`landing_curve_by_ordinal`], or `None` when no
 /// run landed anything (the launch bots), so their output is unchanged.
 pub fn landing_curve_line(summaries: &[RunSummary]) -> Option<String> {
@@ -255,6 +284,11 @@ impl RunSummary {
             let intact = self.landing_outcomes.iter().filter(|o| **o).count();
             let word: String = self.landing_outcomes.iter().take(12).map(|o| if *o { 'L' } else { 'X' }).collect();
             line.push_str(&format!("  landings {:>3} ({intact} intact) {word}", self.landing_outcomes.len()));
+        }
+        if !self.booster_outcomes.is_empty() {
+            let back = self.booster_outcomes.iter().filter(|o| **o).count();
+            let word: String = self.booster_outcomes.iter().take(12).map(|o| if *o { 'R' } else { 'X' }).collect();
+            line.push_str(&format!("  boosters {:>3} ({back} back) {word}", self.booster_outcomes.len()));
         }
         line
     }

@@ -70,7 +70,7 @@ pub struct EdlComplexity {
 }
 
 fn default_boost_back_worth() -> u32 {
-    4
+    30
 }
 
 impl Default for EdlComplexity {
@@ -201,7 +201,13 @@ impl Default for EdlConfig {
             // A landing burn worth three: measured at 25_2 step 7, one
             // each landed the lander bot's first landing 53 % of the
             // time, three for the burn 46 %, four 26 %.
-            edl_complexity: EdlComplexity { landing_burn: 3, legs: 1, heat_shield: 1, canopy: 1, boost_back: 4 },
+            // The way back worth thirty: measured at 25_3 step 4 over
+            // 200 worlds, four brought the reuse bot's first booster
+            // back 71 % of the time, twelve 46 %, twenty 29 %, thirty
+            // 16 % (the second 27 %, the third 48 %), and every setting
+            // plateaued at 94–98 % once the design had flown a dozen
+            // times. The user wanted the way back hard-won.
+            edl_complexity: EdlComplexity { landing_burn: 3, legs: 1, heat_shield: 1, canopy: 1, boost_back: 30 },
             heat_fraction_ref: 0.01,
             heat_speed_ref_m_s: 7_800.0,
             ablation_j_per_kg: 2.5e6,

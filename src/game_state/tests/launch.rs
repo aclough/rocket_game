@@ -696,6 +696,32 @@ fn shelve_flyback_rocket(gs: &mut GameState, flaws: Vec<crate::flaw::Flaw>) -> c
     item
 }
 
+/// An engine project's uprate reaches the rocket designs through the
+/// daily sync; a flyback booster's reserve, solved for the old engines,
+/// is solved again with the new ones (at an empty manifest), so the
+/// booster is never short for a change it never saw.
+#[test]
+fn an_engine_change_refits_the_boosters_reserve() {
+    use crate::edl::FlybackVerdict;
+    let mut gs = GameState::new("Test".into(), 1);
+    shelve_flyback_rocket(&mut gs, Vec::new());
+    let before = gs.player_company.rocket_projects[0].design.stage_groups[0][0].flyback().unwrap().reserve_kg;
+    let engine_id = gs.player_company.rocket_projects[0].design.stage_groups[0][0].engine.id;
+    let ep = gs.player_company.engine_projects.iter_mut().find(|ep| ep.design.id == engine_id).expect("the booster's project");
+    ep.design.thrust_n *= 1.3;
+    gs.refresh_rocket_engines();
+    let design = &gs.player_company.rocket_projects[0].design;
+    let s1 = &design.stage_groups[0][0];
+    assert!((s1.engine.thrust_n - ep_thrust(&gs, engine_id)).abs() < 1e-6, "the stage took the new engine");
+    let after = s1.flyback().unwrap();
+    assert!((after.reserve_kg - before).abs() > 1.0, "the reserve was solved again: {before} vs {}", after.reserve_kg);
+    assert!(matches!(crate::edl::flyback_verdict(design, 0, 0), Some(FlybackVerdict::Ok(_))), "{:?}", after.budget);
+}
+
+fn ep_thrust(gs: &GameState, engine_id: crate::engine::EngineId) -> f64 {
+    gs.player_company.engine_projects.iter().find(|ep| ep.design.id == engine_id).map(|ep| ep.design.thrust_n).unwrap()
+}
+
 /// A flyback booster separates, flies its own way back inside the
 /// launch, and comes home: a landing record and its event, the stage
 /// back on the shelf flown once, the ship busy for its turnaround — and

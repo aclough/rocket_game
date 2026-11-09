@@ -1476,7 +1476,7 @@ mod edl_bots {
     use rocket_tycoon::contract::{Itinerary, Mission};
     use rocket_tycoon::game_state::GameState;
     use rocket_tycoon::location::LocationId;
-    use rocket_tycoon::policy::{BasicPolicy, BotTemplate, CompanyPolicy, CAPSULE, LANDER};
+    use rocket_tycoon::policy::{BasicPolicy, BotTemplate, CompanyPolicy, CAPSULE, LANDER, REUSE};
     use rocket_tycoon::rocket_perf::max_payload_to;
 
     fn report(template: BotTemplate, seed: u64) {
@@ -1508,6 +1508,16 @@ mod edl_bots {
         for to in ["leo", "lunar_orbit", "lunar_surface"] {
             println!("   max payload to {to:<14} {:>7.0} kg", max_payload_to(&rp.design, "earth_surface", to));
         }
+        // A flyback booster: its way back and its touchdown.
+        if let Some(f) = rp.design.stage_groups[0][0].flyback() {
+            let s1 = &rp.design.stage_groups[0][0];
+            let g = rocket_tycoon::location::DELTA_V_MAP.surface_properties("earth_surface").unwrap().gravity_m_s2;
+            let excess = rocket_tycoon::edl::touchdown_excess_m_s2(s1, s1.dry_mass_kg(), g);
+            let verdict = rocket_tycoon::edl::verdict_for_excess_on_legs(excess, s1.legs.is_some(), &game.balance.edl);
+            println!("   flyback {}: reserve {:.0} kg; {}; touchdown {}", f.mode.name(), f.reserve_kg,
+                f.budget.map(|b| b.summary()).unwrap_or_else(|| "no budget".into()), verdict.summary());
+            println!("   verdict {:?}", rocket_tycoon::edl::flyback_verdict(&rp.design, 0, 0));
+        }
         let missions = [
             ("foundry: LEO 45 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 45 }) }),
             ("cargo return: LEO 60 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 60 }) }),
@@ -1534,6 +1544,59 @@ mod edl_bots {
         for seed in [1, 2] {
             report(CAPSULE, seed);
             report(LANDER, seed);
+        }
+    }
+
+    /// Why the reuse bot's boosters are lost, by flyback ordinal, over a
+    /// few worlds: what the early losses are and what keeps killing
+    /// boosters once the design has flown a dozen times.
+    #[test]
+    #[ignore = "prints the reuse bot's booster losses; run with --ignored --nocapture"]
+    fn reuse_bot_booster_losses() {
+        use rocket_tycoon::launch::LandingOutcome;
+        use std::collections::BTreeMap;
+        let mut early: BTreeMap<String, usize> = BTreeMap::new();
+        let mut late: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut early_n, mut late_n) = (0, 0);
+        for seed in 1..=6u64 {
+            let mut policy = BasicPolicy::with_template(REUSE);
+            let mut game = GameState::new("Probe".into(), seed);
+            for _ in 0..(8 * 365) {
+                policy.act(&mut game);
+                game.advance_day();
+            }
+            let boosters: Vec<_> = game.player_company.landing_history.iter()
+                .filter(|r| r.rocket_name.ends_with("booster"))
+                .collect();
+            println!("── seed {seed}: {} flybacks", boosters.len());
+            for (i, r) in boosters.iter().enumerate() {
+                let word = match &r.outcome {
+                    LandingOutcome::Landed => "landed".to_string(),
+                    LandingOutcome::HardLanding { reason } => format!("hard: {reason}"),
+                    LandingOutcome::Crashed { reason } => format!("CRASH: {reason}"),
+                };
+                println!("   #{:<3} {}  {}", i + 1, r.date.iso(), word);
+                let key = match &r.outcome {
+                    LandingOutcome::Landed => continue,
+                    LandingOutcome::HardLanding { reason } => format!("hard: {}", reason.split(" — ").next().unwrap_or(reason)),
+                    LandingOutcome::Crashed { reason } => format!("crash: {}", reason.split(" — ").next().unwrap_or(reason)),
+                };
+                if i < 3 { early_n += 1; *early.entry(key).or_default() += 1; } else { late_n += 1; *late.entry(key).or_default() += 1; }
+            }
+        }
+        println!("── losses in the first three flybacks ({early_n}):");
+        for (k, n) in &early { println!("   {n:>3}  {k}"); }
+        println!("── losses from the fourth on ({late_n}):");
+        for (k, n) in &late { println!("   {n:>3}  {k}"); }
+    }
+
+    /// The reuse bot's vehicle (25_3_REUSE.md step 4): the booster's
+    /// reserve and way back, and what the stack still lifts.
+    #[test]
+    #[ignore = "prints the reuse bot's vehicle; run with --ignored --nocapture"]
+    fn reuse_bot_vehicle() {
+        for seed in [1, 2] {
+            report(REUSE, seed);
         }
     }
 
@@ -1587,6 +1650,7 @@ mod edl_bots {
         use rocket_tycoon::structure::StructuralMaterial;
         const LEGS: BotEdl = BotEdl {
             material: StructuralMaterial::Aluminium, shield: None, canopy: None, legs: true, lands_on: Some("lunar_surface"),
+         flyback: None,
         };
         const fn lander_engine(scale: f64) -> BotEngine {
             BotEngine { name: "LLV Lander", cycle: EngineCycle::PressureFed, preset: PropellantPreset::Hypergolic, scale }

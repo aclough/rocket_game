@@ -115,7 +115,8 @@ impl GameState {
         let fineness = self.balance.bodies.tank_fineness;
         let company = &mut self.player_company;
         let mut changed = false;
-        for rp in company.rocket_projects.iter_mut() {
+        let mut refit: Vec<usize> = Vec::new();
+        for (ri, rp) in company.rocket_projects.iter_mut().enumerate() {
             for (gi, group) in rp.design.stage_groups.iter_mut().enumerate() {
                 for stage in group.iter_mut() {
                     let Some(ep) = company.engine_projects.iter().find(|ep| ep.design.id == stage.engine.id) else {
@@ -151,7 +152,27 @@ impl GameState {
                         }
                     }
                     changed = true;
+                    if !refit.contains(&ri) {
+                        refit.push(ri);
+                    }
                 }
+            }
+        }
+        // A flyback booster's reserve was solved for the engines it had:
+        // with new ones the stack stages elsewhere and the way back
+        // costs something else, so it is solved again — at an empty
+        // manifest, the flight that asks the most of it (25_3_REUSE.md
+        // step 4) — or the booster flies short of what it needs and is
+        // lost for a design change it never saw.
+        let bal = &self.balance;
+        for ri in refit {
+            let design = &mut self.player_company.rocket_projects[ri].design;
+            let from = design.stage_groups.first()
+                .and_then(|g| g.iter().find(|s| s.flyback().is_some()))
+                .and_then(|s| s.landing.as_ref())
+                .map(|b| b.on.to_string());
+            if let Some(from) = from {
+                crate::edl::fit_flyback(design, 0.0, &from, bal);
             }
         }
         if changed {

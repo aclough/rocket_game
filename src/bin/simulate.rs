@@ -204,6 +204,9 @@ fn main() -> ExitCode {
         if let Some(line) = rocket_tycoon::sim::landing_curve_line(&summaries) {
             println!("{line}");
         }
+        if let Some(line) = rocket_tycoon::sim::booster_curve_line(&summaries) {
+            println!("{line}");
+        }
     }
 
     io::stdout().flush().ok();

@@ -17,7 +17,7 @@ use crate::flight::Payload;
 use crate::game_state::GameState;
 use crate::project::{ProjectKind, ProjectRef};
 use crate::rocket_project::{RocketDesignStatus, RocketProjectId};
-use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
+use crate::stage::{EntryRating, Flyback, FlybackMode, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
 use crate::structure::StructuralMaterial;
 
 pub trait CompanyPolicy {
@@ -104,12 +104,16 @@ pub struct BotEdl {
     pub legs: bool,
     /// A landing burn on one engine, designed for this surface.
     pub lands_on: Option<&'static str>,
+    /// A first stage that flies back to the launch site's surface
+    /// (25_3_REUSE.md §2.8): a landing burn on one engine with this
+    /// flyback, its reserve fitted at an empty manifest.
+    pub flyback: Option<FlybackMode>,
 }
 
 impl BotEdl {
     /// A stage that stays up or burns up: the launch bots' stages.
     pub const NONE: BotEdl = BotEdl {
-        material: StructuralMaterial::Aluminium, shield: None, canopy: None, legs: false, lands_on: None,
+        material: StructuralMaterial::Aluminium, shield: None, canopy: None, legs: false, lands_on: None, flyback: None,
     };
 }
 
@@ -270,7 +274,7 @@ pub const CAPSULE: BotTemplate = BotTemplate {
             engine: 1, engine_count: 1, propellant_kg: 300.0,
             edl: BotEdl {
                 material: StructuralMaterial::Steel, shield: Some(EntryRating::LeoReturn),
-                canopy: Some(RecoveryKind::Parachutes), legs: false, lands_on: None,
+                canopy: Some(RecoveryKind::Parachutes), legs: false, lands_on: None, flyback: None,
             },
         },
     ],
@@ -303,7 +307,7 @@ pub const LANDER: BotTemplate = BotTemplate {
             engine: 2, engine_count: 1, propellant_kg: 2_500.0,
             edl: BotEdl {
                 material: StructuralMaterial::Aluminium, shield: None, canopy: None,
-                legs: true, lands_on: Some("lunar_surface"),
+                legs: true, lands_on: Some("lunar_surface"), flyback: None,
             },
         },
     ],
@@ -313,6 +317,39 @@ pub const LANDER: BotTemplate = BotTemplate {
     // three, the family left idle never gets its flaw revised and the
     // readiness gate never opens.
     engineering_teams: 4,
+    manufacturing_teams: 4,
+    bid_margin: DEFAULT_BID_MARGIN,
+};
+
+/// The reuse bot (25_3_REUSE.md §2.8): the medium vehicle's size — 90 t
+/// under the booster, the hydrolox upper under 15 t — with a first
+/// stage that lands downrange on legs and flies again. The medium
+/// bot's two 900 kN boosters cannot set a 7 t stage down (one at
+/// minimum throttle is 60 m/s² over gravity, three times the hoverslam
+/// ceiling), so the booster family is the same kerolox gas generator
+/// at a ninth of the thrust, nine to a stage: Falcon's shape. The
+/// payload it gives up to the reserve is the measurement; one recovery
+/// ship bought when the rocket reaches testing.
+pub const REUSE: BotTemplate = BotTemplate {
+    policy_name: "reuse",
+    rocket_name: "RLV-1",
+    engines: &[
+        BotEngine { name: "RLV Booster", cycle: EngineCycle::GasGenerator, preset: PropellantPreset::Kerolox, scale: 2.0 / 9.0 },
+        BLV_UPPER,
+    ],
+    stages: &[
+        BotStage {
+            engine: 0, engine_count: 9, propellant_kg: 90_000.0,
+            edl: BotEdl {
+                material: StructuralMaterial::Aluminium, shield: None, canopy: None,
+                legs: true, lands_on: None, flyback: Some(FlybackMode::Downrange),
+            },
+        },
+        BotStage::plain(1, 1, 15_000.0),
+    ],
+    edl_payload_kg: 0.0,
+    stock_target: 2,
+    engineering_teams: 3,
     manufacturing_teams: 4,
     bid_margin: DEFAULT_BID_MARGIN,
 };
@@ -593,9 +630,16 @@ impl BasicPolicy {
                 fairing: None,
                 material: edl.material,
                 power_sources: Vec::new(),
-                landing: edl.lands_on.map(|on| LandingBurn {
-                    engines: 1,
-                    on: crate::location::LocationId::parse(on).expect("a bot lands on a surface the graph has"), flyback: None }),
+                landing: match (edl.lands_on, edl.flyback) {
+                    (Some(on), _) => Some(LandingBurn {
+                        engines: 1,
+                        on: crate::location::LocationId::parse(on).expect("a bot lands on a surface the graph has"), flyback: None }),
+                    // A flyback booster lands where it launched from.
+                    (None, Some(mode)) => Some(LandingBurn {
+                        engines: 1, on: crate::location::LocationId::of("earth_surface"),
+                        flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }) }),
+                    (None, None) => None,
+                },
                 heat_shield: edl.shield.map(|rating| HeatShield {
                     rating, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0,
                 }),
@@ -625,6 +669,14 @@ impl BasicPolicy {
                 groups[i][0].fit_edl(self.template.edl_payload_kg, &game.balance.edl, &game.balance.bodies);
             }
         }
+        // The booster's reserve, fitted at an empty manifest: a lighter
+        // payload stages the booster faster and asks more of the way
+        // back, so the test mass is the flight the reserve must cover.
+        if self.template.stages.iter().any(|st| st.edl.flyback.is_some()) {
+            let mut design = crate::rocket::RocketDesign { id: crate::rocket::RocketDesignId(0), name: name.into(), stage_groups: groups };
+            crate::edl::fit_flyback(&mut design, 0.0, "earth_surface", &game.balance);
+            groups = design.stage_groups;
+        }
         Some((name.into(), groups))
     }
 
@@ -652,6 +704,23 @@ impl BasicPolicy {
         // longer stalls the whole pipeline for a bid window.
         if game.player_company.set_auto_build_target(rid, self.template.stock_target) {
             self.auto_build_set = true;
+        }
+    }
+
+    /// A downrange flyback needs a recovery ship (25_3_REUSE.md §2.3):
+    /// one, bought once the rocket is in testing and the money is there.
+    fn maybe_buy_ship(&self, game: &mut GameState) {
+        if !self.auto_build_set || !game.player_company.recovery_ships.is_empty() {
+            return;
+        }
+        if !self.template.stages.iter().any(|st| st.edl.flyback == Some(FlybackMode::Downrange)) {
+            return;
+        }
+        if game.player_company.money < game.balance.flyback.ship_cost + MONEY_FLOOR {
+            return;
+        }
+        if let Some(evt) = game.player_company.buy_recovery_ship(&game.balance) {
+            game.log(evt);
         }
     }
 
@@ -778,6 +847,7 @@ impl CompanyPolicy for BasicPolicy {
         self.assign_idle_engineers(game);
         self.maybe_design_rocket(game);
         self.maybe_enable_auto_build(game);
+        self.maybe_buy_ship(game);
         self.ensure_bid_rules(game);
         self.bid_campaign_blocks(game);
         self.accept_and_launch(game);
@@ -839,12 +909,12 @@ pub fn policy_by_name(name: &str) -> Option<Box<dyn CompanyPolicy>> {
 }
 
 /// The templated strategies, by their CLI names (`basic` is `MEDIUM`).
-pub const TEMPLATES: &[BotTemplate] = &[SMALLSAT, ALPHA, METHALOX, SOLID, CAPSULE, LANDER];
+pub const TEMPLATES: &[BotTemplate] = &[SMALLSAT, ALPHA, METHALOX, SOLID, CAPSULE, LANDER, REUSE];
 
 /// Names accepted by `policy_by_name`, for CLI help text.
 pub const POLICY_NAMES: &[&str] = &[
     "none", "basic", "basic:<margin>", "prudent", "prudent:<teams>,<cycles>",
-    "smallsat", "alpha", "methalox", "solid", "capsule", "lander",
+    "smallsat", "alpha", "methalox", "solid", "capsule", "lander", "reuse",
     "<template>:<eng teams>,<mfg teams>[,<kg per stage>…]",
 ];
 
@@ -860,6 +930,38 @@ mod tests {
             gs.advance_day();
         }
         (gs, policy)
+    }
+
+    /// The reuse bot (25_3_REUSE.md step 4): its booster carries legs,
+    /// a landing burn on the launch site and a downrange flyback whose
+    /// reserve fits at an empty manifest; once the rocket is in testing
+    /// it buys one recovery ship, and only one.
+    #[test]
+    fn the_reuse_bot_designs_a_flyback_booster_and_buys_a_ship() {
+        let mut policy = BasicPolicy::with_template(REUSE);
+        let mut gs = GameState::new("BotCorp".into(), 1);
+        for _ in 0..(3 * 365) {
+            policy.act(&mut gs);
+            gs.advance_day();
+            if policy.auto_build_set && !gs.player_company.recovery_ships.is_empty() {
+                break;
+            }
+        }
+        let rp = gs.player_company.rocket_projects.first().expect("a rocket project");
+        let s1 = &rp.design.stage_groups[0][0];
+        assert!(s1.legs.is_some());
+        assert_eq!(s1.landing.as_ref().map(|b| b.on), Some(crate::location::LocationId::of("earth_surface")));
+        let f = s1.flyback().expect("a flyback");
+        assert_eq!(f.mode, FlybackMode::Downrange);
+        assert!(f.reserve_kg > 0.0 && f.reserve_kg < s1.propellant_mass_kg, "reserve {}", f.reserve_kg);
+        assert!(matches!(crate::edl::flyback_verdict(&rp.design, 0, 0), Some(crate::edl::FlybackVerdict::Ok(_))));
+        assert!(policy.auto_build_set, "the rocket reached testing within three years");
+        assert_eq!(gs.player_company.recovery_ships.len(), 1, "one ship");
+        for _ in 0..30 {
+            policy.act(&mut gs);
+            gs.advance_day();
+        }
+        assert_eq!(gs.player_company.recovery_ships.len(), 1, "and only one");
     }
 
     #[test]

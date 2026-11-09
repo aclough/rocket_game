@@ -365,6 +365,27 @@ and the ship.
     the fixed reserve may come up short, which is a crash with its
     reason, not a silent fix.
 
+11. **The reserve after a design change** (step 4): the daily engine
+    sync (`refresh_rocket_engines`) now solves a flyback booster's
+    reserve again whenever it changes a stage's engine, at an *empty*
+    manifest — the flight that asks the most of the way back — since
+    the design does not remember the payload the designer fitted it
+    at. Without this, three quarters of the reuse bot's late losses
+    were "reserve short" after an engine uprate. For a player's design
+    this means an uprate can grow the reserve past what they chose
+    and cost payload, visibly in the designer, rather than lose the
+    booster. Should `Flyback` remember its design payload (a field,
+    `fitted_at_kg`) so the refit keeps the player's choice instead?
+    USER:
+12. **The reuse bot's pricing** (step 4): bidding cost-plus at the
+    default margin, the reuse bot sells a flight for $21.5M that the
+    medium bot sells for $34.6M, so it ends 8 years with $213M against
+    the medium's $309M despite a vehicle at half the cost. That is the
+    bot's rule (price from cost), not reuse's worth; a reuse bot that
+    priced to the market would keep the difference. Leave the bot
+    honest and band what it does, or give it a higher margin?
+    USER:
+
 ## 5. Record
 
 **Step 1 — flyback and the staging point.** `LandingBurn.flyback:
@@ -463,8 +484,10 @@ only) × the learning curve at the design's build count; parts =
 `refurbish_material_fraction` (0.1) × the stage's own material cost
 (tank, assembly, EDL hardware — not the engines) × the same learning;
 all four on `FlybackConfig`. On completion the stage comes back
-`Ready` with its flights, its engine snapshot and its cost grown by
-the work (`ManufacturingEvent::StageRefurbished` →
+`Ready` with its flights and its engine snapshot, costing what the
+refurbishment cost — §2.4's pricing, so the next rocket is the other
+stages plus integration plus the refurbishment; step 4 corrected an
+accumulation here that had the booster's build priced over again (`ManufacturingEvent::StageRefurbished` →
 `GameEvent::StageRefurbished { stage_name, flights }`; ordering emits
 `GameEvent::RefurbishOrdered { stage_name, flights, cost }` and pays
 the parts). `Company::order_refurbish_stage(item_id)` (a refurbishment
@@ -491,3 +514,45 @@ carries `stage_flights[0] == 1`; auto-build refurbishes before it
 orders and the build counts on the unit; `F` on the Manufacturing tab
 orders the refurbishment and the pane shows the unit before and the
 order after.
+
+**Step 4 — the reuse bot and bands.** `BotEdl.flyback:
+Option<FlybackMode>`; `build_template` puts a landing burn on the
+launch site with the flyback on such a stage and solves the reserve
+on the finished stack at an empty manifest (`edl::fit_flyback` at
+0 kg: the test mass is the flight that stages fastest). `REUSE`
+("reuse", RLV-1): the medium vehicle's size — 90 t under the booster,
+the hydrolox upper under 15 t — but the medium's two 900 kN boosters
+cannot set a 7 t stage down (one at minimum throttle is 60 m/s² over
+gravity, three times the hoverslam ceiling), so the booster family is
+the same kerolox gas generator at a ninth of the thrust, nine to a
+stage: 200 kN × 9, legs, downrange flyback, a 7.0 t reserve, staging
+at 2.6 km/s, an entry burn of 1.37 km/s, a 5 m/s² hoverslam, 3.4 t to
+LEO. `maybe_buy_ship`: one recovery ship once auto-build is on and the
+money is there. The sim tallies `booster_outcomes` into the summary
+line (`boosters N (M back) RRX…`) and a footer curve by flyback
+ordinal (`booster_curve_line`); `sim_bands` reads them as
+`booster_figures` in the fleet line and `BoosterBands { worlds,
+recovered min/max }`. Two corrections the measurement forced: a
+refurbished stage's cost is the refurbishment's, not accumulated
+(§2.4; the unit cost had been $24M against the medium's $17M, and the
+bids with it); and `refresh_rocket_engines` refits the flyback reserve
+when it changes a stage's engine (Q11) — before it, late losses were
+"reserve short" after engine uprates, the recovery curve plateaued at
+76 % and no knob moved it. After both, by boost-back worth (200 × 8,
+first / second / third / fourth-and-later recovery): 4 → 71 / 86 / 96
+/ 100 %; 8 → 57 / 76 / 87 / 99 %; 12 → 46 / 68 / 78 / 98 %; 20 → 29 /
+54 / 68 / 97 %; 30 → 16 / 27 / 48 / 94 %. Thirty chosen by the user
+("way too easy" after playing steps 2–3; the §2.8 guess of 15 % for
+the first recovery lands here). Measured at 30: bankrupt 8/200,
+profitable year 193/200, median 16 launches, aggregate 90.7 %, a
+booster back in 199/200 worlds, 81.9 % of flybacks recovered, unit
+cost $12.7M against $25.7M a flight (the medium bot: $17.3M against
+$34.6M, Q12). Bands under it: bankrupt ≤ 10 %, profitable year ≥ 90 %,
+median ≥ 12, aggregate ≥ 85 %, a booster back in ≥ 180 worlds,
+recovered 70–95 %. The other bots: 100 seeds byte-identical. Probes:
+`reuse_bot_vehicle` (the stack, the budget, the touchdown verdict),
+`reuse_bot_booster_losses` (loss reasons by ordinal over six worlds).
+Checks: the bot's booster has legs, a burn on the launch site and a
+downrange flyback whose reserve fits, and it buys one ship and only
+one; an engine change through the sync refits the reserve and the
+verdict stays Ok.

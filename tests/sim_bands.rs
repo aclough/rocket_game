@@ -40,7 +40,7 @@
 
 use rocket_tycoon::balance_config::BalanceConfig;
 use rocket_tycoon::policy::policy_by_name;
-use rocket_tycoon::sim::{landing_curve_by_ordinal, run_seed, RunSummary};
+use rocket_tycoon::sim::{landing_curve_by_ordinal, run_seed, RunSummary, booster_curve_by_ordinal};
 
 /// The fleet-level bands — bankruptcies, seeds keeping $25M, seeds
 /// profitable, seeds with a profitable year, aggregate success — were
@@ -106,7 +106,42 @@ fn fleet_line(tag: &str, summaries: &[RunSummary]) -> String {
             l.worlds, l.landings, l.intact_rate * 100.0, l.first_rate * 100.0, l.first_ok, l.first_n,
         ));
     }
+    // The reuse bot adds its boosters' way back (25_3_REUSE.md §2.8).
+    if let Some(b) = booster_figures(summaries) {
+        line.push_str(&format!(
+            ", boosters back in {}/{n} worlds, {} flybacks {:.1}% recovered, first recovery {:.0}% ({}/{})",
+            b.worlds, b.tries, b.recovered_rate * 100.0, b.first_rate * 100.0, b.first_ok, b.first_n,
+        ));
+    }
     line
+}
+
+/// The booster figures of the reuse bot over its runs, or `None` when
+/// no booster flew back.
+struct BoosterFigures {
+    worlds: usize,
+    tries: usize,
+    recovered_rate: f64,
+    first_ok: usize,
+    first_n: usize,
+    first_rate: f64,
+}
+
+fn booster_figures(summaries: &[RunSummary]) -> Option<BoosterFigures> {
+    let tries: usize = summaries.iter().map(|s| s.booster_outcomes.len()).sum();
+    if tries == 0 {
+        return None;
+    }
+    let back: usize = summaries.iter().map(|s| s.booster_outcomes.iter().filter(|o| **o).count()).sum();
+    let (_, first_ok, first_n) = booster_curve_by_ordinal(summaries)[0];
+    Some(BoosterFigures {
+        worlds: summaries.iter().filter(|s| s.booster_outcomes.iter().any(|o| *o)).count(),
+        tries,
+        recovered_rate: back as f64 / tries as f64,
+        first_ok,
+        first_n,
+        first_rate: if first_n == 0 { 0.0 } else { first_ok as f64 / first_n as f64 },
+    })
 }
 
 /// The landing figures of a strategy bot over its runs, or `None` when
@@ -157,12 +192,21 @@ struct StrategyBands {
     /// drift that makes it a certainty trips the band as surely as one
     /// that makes it a coin toss.
     landing: Option<LandingBands>,
+    /// The booster bands (25_3_REUSE.md §2.8) for the reuse bot: worlds
+    /// that got a booster back at all, the recovery rate and its ceiling.
+    booster: Option<BoosterBands>,
 }
 
 struct LandingBands {
     worlds_landed_min: usize,
     intact_min: f64,
     intact_max: f64,
+}
+
+struct BoosterBands {
+    worlds_recovered_min: usize,
+    recovered_min: f64,
+    recovered_max: f64,
 }
 
 fn assert_strategy_bands(b: &StrategyBands) {
@@ -179,6 +223,19 @@ fn assert_strategy_bands(b: &StrategyBands) {
                 format!("{p}: {:.1}% of landings intact (band >= {:.0}%)", l.intact_rate * 100.0, lb.intact_min * 100.0));
             fleet_band(l.intact_rate <= lb.intact_max,
                 format!("{p}: {:.1}% of landings intact (band <= {:.0}%; landing should stay a risk)", l.intact_rate * 100.0, lb.intact_max * 100.0));
+        }
+    }
+    if let Some(bb) = &b.booster {
+        let p = b.policy;
+        let f = booster_figures(&summaries);
+        let worlds = f.as_ref().map_or(0, |f| f.worlds);
+        fleet_band(worlds >= bb.worlds_recovered_min,
+            format!("{p}: a booster came back in only {worlds}/200 worlds (band >= {})", bb.worlds_recovered_min));
+        if let Some(f) = f {
+            fleet_band(f.recovered_rate >= bb.recovered_min,
+                format!("{p}: {:.1}% of flybacks recovered (band >= {:.0}%)", f.recovered_rate * 100.0, bb.recovered_min * 100.0));
+            fleet_band(f.recovered_rate <= bb.recovered_max,
+                format!("{p}: {:.1}% of flybacks recovered (band <= {:.0}%; the way back should stay a risk)", f.recovered_rate * 100.0, bb.recovered_max * 100.0));
         }
     }
     let n = summaries.len() as f64;
@@ -209,7 +266,7 @@ fn assert_strategy_bands(b: &StrategyBands) {
 #[ignore = "200-seed smallsat bands; run with `cargo test -- --ignored`"]
 fn smallsat_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "smallsat", years: 8, landing: None, bankrupt_max: 0.25, profitable_year_min: 0.50, median_launches_min: 10, aggregate_min: 0.80,
+        policy: "smallsat", years: 8, landing: None, booster: None, bankrupt_max: 0.25, profitable_year_min: 0.50, median_launches_min: 10, aggregate_min: 0.80,
     });
 }
 
@@ -221,7 +278,7 @@ fn smallsat_bands_200_seeds() {
 #[ignore = "200-seed methalox bands; run with `cargo test -- --ignored`"]
 fn methalox_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "methalox", years: 8, landing: None, bankrupt_max: 0.15, profitable_year_min: 0.80, median_launches_min: 6, aggregate_min: 0.80,
+        policy: "methalox", years: 8, landing: None, booster: None, bankrupt_max: 0.15, profitable_year_min: 0.80, median_launches_min: 6, aggregate_min: 0.80,
     });
 }
 
@@ -236,7 +293,7 @@ fn methalox_bands_200_seeds() {
 #[ignore = "200-seed solid bands; run with `cargo test -- --ignored`"]
 fn solid_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
-        policy: "solid", years: 8, landing: None, bankrupt_max: 0.15, profitable_year_min: 0.65, median_launches_min: 4, aggregate_min: 0.70,
+        policy: "solid", years: 8, landing: None, booster: None, bankrupt_max: 0.15, profitable_year_min: 0.65, median_launches_min: 4, aggregate_min: 0.70,
     });
 }
 
@@ -248,7 +305,7 @@ fn solid_bands_200_seeds() {
 fn capsule_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
         policy: "capsule", years: 12, bankrupt_max: 0.25, profitable_year_min: 0.85, median_launches_min: 15, aggregate_min: 0.85,
-        landing: Some(LandingBands { worlds_landed_min: 60, intact_min: 0.65, intact_max: 0.95 }),
+        landing: Some(LandingBands { worlds_landed_min: 60, intact_min: 0.65, intact_max: 0.95 }), booster: None,
     });
 }
 
@@ -260,7 +317,25 @@ fn capsule_bands_200_seeds() {
 fn lander_bands_200_seeds() {
     assert_strategy_bands(&StrategyBands {
         policy: "lander", years: 12, bankrupt_max: 0.25, profitable_year_min: 0.85, median_launches_min: 12, aggregate_min: 0.85,
-        landing: Some(LandingBands { worlds_landed_min: 20, intact_min: 0.60, intact_max: 0.95 }),
+        landing: Some(LandingBands { worlds_landed_min: 20, intact_min: 0.60, intact_max: 0.95 }), booster: None,
+    });
+}
+
+/// The reuse bot (25_3_REUSE.md step 4): the medium vehicle's size with
+/// a nine-engine booster that lands downrange and flies again. Measured
+/// 200 × 8 at a boost-back worth of 30: bankrupt 8/200, profitable
+/// year 193/200, median 16 launches, aggregate 90.7 %, a booster back
+/// in 199/200 worlds, 81.9 % of flybacks recovered — the first 16 %,
+/// the second 27 %, the third 48 %, the fourth and later 94 %; unit
+/// cost $12.7M against $25.7M a flight. The ceiling on the recovery
+/// rate keeps the way back a risk.
+#[test]
+#[ignore = "200-seed reuse bands; run with `cargo test -- --ignored`"]
+fn reuse_bands_200_seeds() {
+    assert_strategy_bands(&StrategyBands {
+        policy: "reuse", years: 8, bankrupt_max: 0.10, profitable_year_min: 0.90, median_launches_min: 12, aggregate_min: 0.85,
+        landing: None,
+        booster: Some(BoosterBands { worlds_recovered_min: 180, recovered_min: 0.70, recovered_max: 0.95 }),
     });
 }
 

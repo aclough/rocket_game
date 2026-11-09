@@ -827,10 +827,14 @@ impl Manufacturing {
                 }
                 ManufacturingOrderType::Refurbish { rocket_project_id, stage } => {
                     // Back on the shelf ready, its flights and engines its
-                    // own, the work added to what it cost.
+                    // own. What it cost is what it cost to make it ready
+                    // this time (25_3_REUSE.md §2.4): the next rocket
+                    // integrated from it is priced at the other stages
+                    // plus integration plus this refurbishment, not the
+                    // booster's original build over again.
                     let mut stage = stage.clone();
                     stage.condition = StageCondition::Ready;
-                    stage.build_cost += total_build_cost;
+                    stage.build_cost = total_build_cost;
                     let (stage_name, flights) = (stage.stage_name.clone(), stage.flights);
                     self.inventory.stages.push(stage);
                     events.push(ManufacturingEvent::StageRefurbished {
