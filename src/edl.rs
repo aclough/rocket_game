@@ -440,6 +440,22 @@ pub fn fit_flyback(design: &mut RocketDesign, payload_kg: f64, from: &str, bal: 
     }
 }
 
+/// The design as a flight with `payload_kg` aboard flies it
+/// (25_4_FLIGHT_RESERVE.md §2.1): a copy with the flyback reserve
+/// solved for that manifest, or `None` when nothing flies back and
+/// the design is flown as it is. The launch sim and the capability
+/// search both go through here, so a flight and the figure that
+/// promised it hold the same reserve.
+pub fn flown_for(design: &RocketDesign, payload_kg: f64, from: &str, bal: &crate::balance_config::BalanceConfig) -> Option<RocketDesign> {
+    let flies_back = design.stage_groups.first().is_some_and(|g| g.iter().any(|s| s.flyback().is_some()));
+    if !flies_back {
+        return None;
+    }
+    let mut flown = design.clone();
+    fit_flyback(&mut flown, payload_kg, from, bal);
+    Some(flown)
+}
+
 /// Whether the stage at (`gi`, `si`) can fly back, and on what.
 pub fn flyback_verdict(design: &RocketDesign, gi: usize, si: usize) -> Option<FlybackVerdict> {
     let stage = design.stage_groups.get(gi)?.get(si)?;
@@ -699,11 +715,23 @@ mod tests {
         assert!(sb.entry_burn_m_s < b.entry_burn_m_s, "{:.0} < {:.0}", sb.entry_burn_m_s, b.entry_burn_m_s);
 
         // The reserve comes out of the payload, through the same arithmetic.
-        let with = crate::rocket_perf::max_payload_to(&downrange, "earth_surface", "leo");
-        let without = crate::rocket_perf::max_payload_to(&expendable, "earth_surface", "leo");
-        let rtls_payload = crate::rocket_perf::max_payload_to(&rtls, "earth_surface", "leo");
+        let with = crate::rocket_perf::max_payload_to(&downrange, "earth_surface", "leo", &bal);
+        let without = crate::rocket_perf::max_payload_to(&expendable, "earth_surface", "leo", &bal);
+        let rtls_payload = crate::rocket_perf::max_payload_to(&rtls, "earth_surface", "leo", &bal);
         assert!(with < without && rtls_payload < with, "{rtls_payload:.0} < {with:.0} < {without:.0}");
         assert!(with > 0.4 * without, "downrange keeps most of the payload: {with:.0} of {without:.0}");
+        // The figure is the flight (25_4_FLIGHT_RESERVE.md §2.2): at
+        // the capability the flight's own reserve reaches orbit, a bit
+        // more does not, and the heavier manifest holds less back than
+        // the design's 10 t fit did.
+        let at_cap = flown_for(&downrange, with, "earth_surface", &bal).expect("flies back");
+        assert!(crate::location::DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &at_cap, with).is_some());
+        let over = flown_for(&downrange, with + 300.0, "earth_surface", &bal).unwrap();
+        assert!(crate::location::DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &over, with + 300.0).is_none());
+        if with > 10_000.0 {
+            assert!(at_cap.stage_groups[0][0].flyback_reserve_kg() < d.reserve_kg, "heavier stages slower and holds less back");
+        }
+        assert!(flown_for(&expendable, 1_000.0, "earth_surface", &bal).is_none(), "nothing to solve without a flyback");
 
         // Not a first stage, no legs: no way back.
         let mut wrong = downrange.clone();

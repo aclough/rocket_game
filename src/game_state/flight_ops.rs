@@ -195,7 +195,7 @@ impl GameState {
                 rocket_name: rocket_name.clone(), reason: reason.clone(), delay_days: *delay_days,
             });
             let record = LaunchRecord {
-                booster: None,
+                booster: None, booster_reserve_kg: None,
                 launch_date: self.date,
                 rocket_name,
                 contract_id: None,
@@ -269,7 +269,7 @@ impl GameState {
             self.emit(&mut events, evt);
 
             let record = LaunchRecord {
-                booster: booster_outcome,
+                booster: booster_outcome, booster_reserve_kg: sim.booster_landing.as_ref().map(|b| b.reserve_kg),
                 launch_date: self.date,
                 rocket_name: inv_rocket.rocket_name,
                 contract_id: contract_id_for_record,
@@ -468,7 +468,7 @@ impl GameState {
                         continue;
                     }
                     self.player_company.launch_history.push(LaunchRecord {
-                        booster: None,
+                        booster: None, booster_reserve_kg: None,
                         launch_date: flight.launch_date,
                         rocket_name: flight.rocket_name.clone(),
                         contract_id: manifest.first().copied(),
@@ -695,7 +695,7 @@ impl GameState {
         let (flight_rocket_flaws, flight_engine_flaws) = (flight.rocket_flaws, flight.stage_engine_flaws);
 
         let record = LaunchRecord {
-            booster: None,
+            booster: None, booster_reserve_kg: None,
             launch_date: flight.launch_date,
             rocket_name: rocket_name.clone(),
             contract_id: contract_id_for_record,
@@ -1116,8 +1116,8 @@ fn come_down(
         destination: here.to_string(),
         payload_kg: flight.total_payload_kg(),
         outcome,
-        flaws_activated: flight.flaws_activated[first..].to_vec(),
-    });
+        flaws_activated: flight.flaws_activated[first..].to_vec(), reserve_kg: None,
+        });
     crashed
 }
 
@@ -1489,7 +1489,7 @@ impl GameState {
         self.player_company.landing_history.push(LandingRecord {
             date: self.date, rocket_name: name.clone(), contract_id: None,
             destination: "earth_surface".to_string(), payload_kg: 0.0,
-            outcome: landing.outcome.clone(), flaws_activated: landing.flaws_activated.clone(),
+            outcome: landing.outcome.clone(), flaws_activated: landing.flaws_activated.clone(), reserve_kg: Some(landing.reserve_kg),
         });
         if landing.mode == crate::stage::FlybackMode::Downrange {
             let until = self.date.add_days(self.balance.flyback.ship_turnaround_days);

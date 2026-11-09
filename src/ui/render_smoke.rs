@@ -186,7 +186,7 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             date: record.launch_date, rocket_name: record.rocket_name.clone(), contract_id: record.contract_id,
             destination: "lunar_surface".into(), payload_kg: record.payload_kg,
             outcome: crate::launch::LandingOutcome::HardLanding { reason: "Landing leg damper bottoms out on touchdown".into() },
-            flaws_activated: record.flaws_activated.clone(),
+            flaws_activated: record.flaws_activated.clone(), reserve_kg: None,
         } }),
         ("fly select spacecraft", InputMode::FlySelectSpacecraft { selected: 0 }),
         ("dock small", InputMode::DockSelectSmall { selected: 0 }),

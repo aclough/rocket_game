@@ -384,7 +384,7 @@ and the ship.
     bot's rule (price from cost), not reuse's worth; a reuse bot that
     priced to the market would keep the difference. Leave the bot
     honest and band what it does, or give it a higher margin?
-    USER:
+    USER: Just leave it as cost-plus.
 
 ## 5. Record
 

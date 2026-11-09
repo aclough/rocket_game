@@ -799,14 +799,27 @@ fn a_booster_can_be_lost_on_its_way_back() {
     assert_eq!(landing.flaws_activated.len(), 1);
     assert_eq!(landing.flaws_activated[0].event, Some(crate::launch::FlightEvent::BoosterLanding));
 
-    // The reserve held is not what the way back needs.
+    // The design's reserve is a figure (25_4_FLIGHT_RESERVE.md §2.1):
+    // fitted at 10 t and flown with a 10 kg test mass, the flight
+    // solves its own, larger, and the booster comes home.
     let mut gs = GameState::new("Test".into(), 1);
     let item = shelve_flyback_rocket(&mut gs, Vec::new());
     gs.player_company.buy_recovery_ship(&gs.balance);
-    if let Some(f) = gs.player_company.rocket_projects[0].design.stage_groups[0][0].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
-        f.reserve_kg = 10.0;
-    }
+    crate::edl::fit_flyback(&mut gs.player_company.rocket_projects[0].design, 10_000.0, "earth_surface", &gs.balance);
+    let design_reserve = gs.player_company.rocket_projects[0].design.stage_groups[0][0].flyback_reserve_kg();
     gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
     let landing = gs.player_company.landing_history.last().expect("a record");
-    assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("reserve short")), "{:?}", landing.outcome);
+    assert_eq!(landing.outcome, LandingOutcome::Landed, "{:?}", landing.outcome);
+    let flown = landing.reserve_kg.expect("the record says what it held back");
+    assert!(flown > design_reserve, "the light manifest held more back: {flown:.0} vs the design's {design_reserve:.0}");
+
+    // The one manifest the fit cannot solve: a tank that cannot hold
+    // its own landing burn is expended, and says so.
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_flyback_rocket(&mut gs, Vec::new());
+    gs.player_company.buy_recovery_ship(&gs.balance);
+    gs.player_company.rocket_projects[0].design.stage_groups[0][0].propellant_mass_kg = 1.0;
+    gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
+    let landing = gs.player_company.landing_history.last().expect("a record");
+    assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("no way back from this manifest")), "{:?}", landing.outcome);
 }

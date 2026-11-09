@@ -580,7 +580,7 @@ impl GameState {
     ) -> f64 {
         let key = (design.fingerprint(), from.to_string(), to.to_string());
         memo(&self.payload_capability_cache, key, || {
-            crate::rocket_perf::max_payload_to(design, from, to)
+            crate::rocket_perf::max_payload_to(design, from, to, &self.balance)
         })
     }
 
@@ -592,7 +592,7 @@ impl GameState {
         }
         let key = (design.fingerprint(), from.to_string(), mission.key());
         memo(&self.payload_capability_cache, key, || {
-            crate::rocket_perf::max_payload_for_mission(design, from, mission)
+            crate::rocket_perf::max_payload_for_mission(design, from, mission, &self.balance)
         })
     }
 

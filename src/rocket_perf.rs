@@ -16,16 +16,27 @@ const PAYLOAD_SEARCH_CEILING_KG: f64 = 1_000_000.0;
 /// Compute the maximum payload mass (in kg) that a rocket design can deliver
 /// to a given destination. Returns 0.0 if the destination is unreachable.
 ///
-/// Uses binary search over payload mass.
-pub fn max_payload_to(design: &RocketDesign, from: &str, to: &str) -> f64 {
-    max_payload_where(design, |payload| DELTA_V_MAP.shortest_path_for_rocket(from, to, design, payload).is_some())
+/// Uses binary search over payload mass. A design whose first stage
+/// flies back is tested at each candidate payload with the reserve that
+/// flight would hold (25_4_FLIGHT_RESERVE.md §2.2), as the launch flies
+/// it; heavier manifests stage slower and hold less back.
+pub fn max_payload_to(design: &RocketDesign, from: &str, to: &str, bal: &crate::balance_config::BalanceConfig) -> f64 {
+    max_payload_where(design, |payload| {
+        let flown = crate::edl::flown_for(design, payload, from, bal);
+        let d = flown.as_ref().unwrap_or(design);
+        DELTA_V_MAP.shortest_path_for_rocket(from, to, d, payload).is_some()
+    })
 }
 
 /// `max_payload_to` for a whole mission: the heaviest payload the whole
 /// trip — out, the hold, and home — can still be planned for
 /// (25_2_EDL_CORE.md §2.4).
-pub fn max_payload_for_mission(design: &RocketDesign, from: &str, mission: &crate::contract::Mission) -> f64 {
-    max_payload_where(design, |payload| crate::flight::plan_mission_route(design, payload, from, mission).is_some())
+pub fn max_payload_for_mission(design: &RocketDesign, from: &str, mission: &crate::contract::Mission, bal: &crate::balance_config::BalanceConfig) -> f64 {
+    max_payload_where(design, |payload| {
+        let flown = crate::edl::flown_for(design, payload, from, bal);
+        let d = flown.as_ref().unwrap_or(design);
+        crate::flight::plan_mission_route(d, payload, from, mission).is_some()
+    })
 }
 
 /// The payload search behind `max_payload_to`: the heaviest payload for
@@ -238,7 +249,7 @@ mod tests {
                            500_000.0, 600_000.0, 800_000.0] {
             let design = sized(propellant);
             let twr = 4_000_000.0 / (design.total_mass_kg() * 9.81);
-            let payload = max_payload_to(&design, "earth_surface", "leo");
+            let payload = max_payload_to(&design, "earth_surface", "leo", &crate::balance_config::BalanceConfig::default());
             if twr >= 1.0 {
                 best_flyable = best_flyable.max(payload);
             } else {
@@ -253,7 +264,7 @@ mod tests {
     #[test]
     fn test_max_payload_to_leo() {
         let design = simple_two_stage_design();
-        let payload = max_payload_to(&design, "earth_surface", "leo");
+        let payload = max_payload_to(&design, "earth_surface", "leo", &crate::balance_config::BalanceConfig::default());
         // Should be able to carry some payload to LEO
         assert!(payload > 0.0, "Should reach LEO with some payload, got {}", payload);
     }
@@ -273,7 +284,7 @@ mod tests {
         // housekeeping is exactly what the default battery is for.
         for direct in ["leo", "sso", "gto"] {
             assert!(
-                max_payload_to(&bare, "earth_surface", direct) > 0.0,
+                max_payload_to(&bare, "earth_surface", direct, &crate::balance_config::BalanceConfig::default()) > 0.0,
                 "fixture premise: this design reaches {direct}",
             );
             assert!(
@@ -285,7 +296,7 @@ mod tests {
         // MEO is not: it climbs through LEO, so the craft is still flying on
         // the second day and there is nothing aboard generating power.
         assert!(
-            max_payload_to(&bare, "earth_surface", "meo") > 0.0,
+            max_payload_to(&bare, "earth_surface", "meo", &crate::balance_config::BalanceConfig::default()) > 0.0,
             "fixture premise: this design can lift mass to MEO",
         );
         assert!(
@@ -368,8 +379,8 @@ mod tests {
     #[test]
     fn test_payload_decreases_with_distance() {
         let design = simple_two_stage_design();
-        let leo_payload = max_payload_to(&design, "earth_surface", "leo");
-        let gto_payload = max_payload_to(&design, "earth_surface", "gto");
+        let leo_payload = max_payload_to(&design, "earth_surface", "leo", &crate::balance_config::BalanceConfig::default());
+        let gto_payload = max_payload_to(&design, "earth_surface", "gto", &crate::balance_config::BalanceConfig::default());
         if gto_payload > 0.0 {
             assert!(leo_payload > gto_payload, "LEO payload {} should exceed GTO payload {}",
                 leo_payload, gto_payload);

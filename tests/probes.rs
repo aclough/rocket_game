@@ -221,7 +221,7 @@ mod capability {
 
     fn report(label: &str, design: &RocketDesign) {
         let caps: Vec<String> = DESTINATIONS.iter()
-            .map(|to| format!("{to} {:>6.0}", max_payload_to(design, "earth_surface", to)))
+            .map(|to| format!("{to} {:>6.0}", max_payload_to(design, "earth_surface", to, &rocket_tycoon::balance_config::BalanceConfig::default())))
             .collect();
         let perf = DesignPerformance::compute(design, 1_000.0, "earth_surface");
         println!(
@@ -294,7 +294,7 @@ mod capability {
         let t = std::time::Instant::now();
         for _ in 0..20 {
             for to in DESTINATIONS {
-                sink += max_payload_to(&design, "earth_surface", to);
+                sink += max_payload_to(&design, "earth_surface", to, &rocket_tycoon::balance_config::BalanceConfig::default());
             }
         }
         let per_cap = t.elapsed().as_secs_f64() * 1e6 / (20.0 * DESTINATIONS.len() as f64);
@@ -386,8 +386,8 @@ mod capability {
             }
             for (label, design) in [("bot template", &bot), ("m1 rocket", &m1)] {
                 let r = design_ascent(design, 1_000.0, "earth_surface");
-                let leo = max_payload_to(design, "earth_surface", "leo");
-                let geo = max_payload_to(design, "earth_surface", "geo");
+                let leo = max_payload_to(design, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default());
+                let geo = max_payload_to(design, "earth_surface", "geo", &rocket_tycoon::balance_config::BalanceConfig::default());
                 let perf = DesignPerformance::compute(design, 1_000.0, "earth_surface");
                 println!("    {label:<20} S1 grav {:>5.0} @ {:>5.1} km (isp {:.3})  S2 grav {:>5.0} @ {:>6.1} km   planner {:>6.0}   LEO {:>5.0} kg  GEO {:>4.0} kg",
                     r[0].gravity_loss, r[0].burnout_altitude_m / 1000.0, r[0].isp_fraction, r[1].gravity_loss,
@@ -534,7 +534,7 @@ mod falcon9 {
         println!("   at 8.3 t: {}  drag −{:.0}  → planner {:.0}", losses.join("; "), p.ascent.drag, p.total_planner_dv());
         println!(
             "   max payload: LEO {:>6.0} kg   GTO {:>5.0} kg      (Falcon 9 expendable: 22 800 / 8 300)",
-            max_payload_to(d, "earth_surface", "leo"), max_payload_to(d, "earth_surface", "gto"),
+            max_payload_to(d, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()), max_payload_to(d, "earth_surface", "gto", &rocket_tycoon::balance_config::BalanceConfig::default()),
         );
     }
 
@@ -588,7 +588,7 @@ mod falcon9 {
             if let Some(b) = f.budget {
                 println!("   skin survives {:.0} m/s; pitch at staging {:.0}°; total {:.0} m/s", b.skin_speed_m_s, b.staging_pitch_rad.to_degrees(), b.total_m_s);
             }
-            println!("   max payload: LEO {:>6.0} kg   GTO {:>5.0} kg", max_payload_to(&d, "earth_surface", "leo"), max_payload_to(&d, "earth_surface", "gto"));
+            println!("   max payload: LEO {:>6.0} kg   GTO {:>5.0} kg", max_payload_to(&d, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()), max_payload_to(&d, "earth_surface", "gto", &rocket_tycoon::balance_config::BalanceConfig::default()));
         }
     }
 }
@@ -1027,9 +1027,9 @@ mod small_launch {
         println!(
             "   liftoff {:.1} t   payload LEO {:.0} kg  SSO {:.0} kg  GTO {:.0} kg",
             liftoff / 1e3,
-            max_payload_to(&rp.design, "earth_surface", "leo"),
-            max_payload_to(&rp.design, "earth_surface", "sso"),
-            max_payload_to(&rp.design, "earth_surface", "gto"),
+            max_payload_to(&rp.design, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()),
+            max_payload_to(&rp.design, "earth_surface", "sso", &rocket_tycoon::balance_config::BalanceConfig::default()),
+            max_payload_to(&rp.design, "earth_surface", "gto", &rocket_tycoon::balance_config::BalanceConfig::default()),
         );
         let perf = rocket_tycoon::rocket::DesignPerformance::compute(&rp.design, payload_kg, "earth_surface");
         let losses: Vec<String> = perf.groups.iter().enumerate()
@@ -1458,7 +1458,7 @@ mod materials {
                 println!("{:<28} {:<10} {:>8.0} {:>8.0} {:>8.0} {:>10.1} {:>9.2} {:>8.0}",
                     label, material.name(),
                     rp.design.stage_groups[0][0].dry_mass_kg(), rp.design.stage_groups[1][0].dry_mass_kg(),
-                    max_payload_to(&rp.design, "earth_surface", "leo"),
+                    max_payload_to(&rp.design, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()),
                     state.player_company.estimated_build_cost(&rp, &bal) / 1e6,
                     line_days * bal.costs.daily_manufacturing_salary() / 1e6,
                     state.player_company.nominal_build_days(&rp, &bal));
@@ -1506,7 +1506,7 @@ mod edl_bots {
             );
         }
         for to in ["leo", "lunar_orbit", "lunar_surface"] {
-            println!("   max payload to {to:<14} {:>7.0} kg", max_payload_to(&rp.design, "earth_surface", to));
+            println!("   max payload to {to:<14} {:>7.0} kg", max_payload_to(&rp.design, "earth_surface", to, &rocket_tycoon::balance_config::BalanceConfig::default()));
         }
         // A flyback booster: its way back and its touchdown.
         if let Some(f) = rp.design.stage_groups[0][0].flyback() {
@@ -1697,7 +1697,7 @@ mod flyback_save {
             println!("── {} ({} stages)", rp.design.name, rp.design.stage_groups.len());
             let s1 = &rp.design.stage_groups[0][0];
             println!("   S1 {} ×{}: prop {:.0} t, dry {:.0} t, {}", s1.engine.name, s1.engine_count, s1.propellant_mass_kg / 1e3, s1.dry_mass_kg() / 1e3, s1.material.name());
-            let expendable = rocket_tycoon::rocket_perf::max_payload_to(&rp.design, "earth_surface", "leo");
+            let expendable = rocket_tycoon::rocket_perf::max_payload_to(&rp.design, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default());
             println!("   expendable: LEO {expendable:.0} kg");
             for mode in [FlybackMode::Downrange, FlybackMode::ReturnToSite] {
                 let mut d = rp.design.clone();
@@ -1711,7 +1711,7 @@ mod flyback_save {
                 rocket_tycoon::edl::fit_flyback(&mut d, 5_000.0, "earth_surface", &state.balance);
                 let f = d.stage_groups[0][0].flyback().unwrap();
                 let b = f.budget.unwrap();
-                println!("   {:<15} {}  fits {}  LEO {:.0} kg", mode.name(), b.summary(), b.fits, rocket_tycoon::rocket_perf::max_payload_to(&d, "earth_surface", "leo"));
+                println!("   {:<15} {}  fits {}  LEO {:.0} kg", mode.name(), b.summary(), b.fits, rocket_tycoon::rocket_perf::max_payload_to(&d, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()));
             }
         }
     }

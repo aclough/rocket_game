@@ -68,7 +68,7 @@ fn player_bid_for(gs: &GameState, name: &str) -> Option<f64> {
 fn sanity_borrowed_design_is_capable() {
     let gs = game_with_capable_player(1);
     let design = &gs.player_company.rocket_projects[0].design;
-    let payload = max_payload_to(design, "earth_surface", "leo");
+    let payload = max_payload_to(design, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default());
     assert!(
         payload > 1000.0,
         "borrowed Brontosaur IV should lift well over 1000 kg to LEO, got {payload:.0} \

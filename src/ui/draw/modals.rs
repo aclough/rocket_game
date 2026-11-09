@@ -694,7 +694,8 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             if let Some(b) = &record.booster {
                 use crate::launch::LandingOutcome;
                 let (text, color) = match b {
-                    LandingOutcome::Landed => ("  Booster: landed and recovered".to_string(), Color::Green),
+                    LandingOutcome::Landed => (format!("  Booster: landed and recovered{}",
+                        record.booster_reserve_kg.map_or(String::new(), |kg| format!(" (reserve {:.1} t)", kg / 1000.0))), Color::Green),
                     LandingOutcome::HardLanding { reason } => (format!("  Booster: hard landing — {reason}; recovered, damaged"), Color::Yellow),
                     LandingOutcome::Crashed { reason } => (format!("  Booster lost: {reason}"), Color::Red),
                 };
@@ -742,6 +743,11 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(format!("  {} — {}", record.rocket_name, record.date)));
             if record.payload_kg > 0.0 {
                 lines.push(Line::from(format!("  Payload: {}", format_mass(record.payload_kg))));
+            }
+            // A booster's way home: what this manifest had it hold back
+            // (25_4_FLIGHT_RESERVE.md §2.3).
+            if let Some(kg) = record.reserve_kg {
+                lines.push(Line::from(format!("  Reserve held back for the way home: {}", format_mass(kg))));
             }
             lines.push(Line::from(""));
             if !record.flaws_activated.is_empty() {

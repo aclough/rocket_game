@@ -585,6 +585,10 @@ pub struct LaunchRecord {
     /// landing history.
     #[serde(default)]
     pub booster: Option<LandingOutcome>,
+    /// What that booster held back for its way home, kg
+    /// (25_4_FLIGHT_RESERVE.md §2.3).
+    #[serde(default)]
+    pub booster_reserve_kg: Option<f64>,
 }
 
 /// Record of a landing on a surface: how the entry, descent and
@@ -600,6 +604,10 @@ pub struct LandingRecord {
     pub outcome: LandingOutcome,
     /// The flaws that fired on the way down, in order.
     pub flaws_activated: Vec<FlawActivation>,
+    /// A flyback booster's reserve for this way home, kg; `None` for
+    /// a landing that is not a booster's (25_4_FLIGHT_RESERVE.md §2.3).
+    #[serde(default)]
+    pub reserve_kg: Option<f64>,
 }
 
 /// How a landing ended.
@@ -669,6 +677,8 @@ pub struct BoosterLanding {
     /// Which stage of the first group flew back.
     pub stage_index: usize,
     pub mode: crate::stage::FlybackMode,
+    /// The propellant held back for this manifest's way home, kg.
+    pub reserve_kg: f64,
     pub outcome: LandingOutcome,
     /// The flaws that fired on the way back, in order.
     pub flaws_activated: Vec<FlawActivation>,
@@ -677,7 +687,8 @@ pub struct BoosterLanding {
 /// Fly a flyback booster's way back (25_3_REUSE.md §2.3), on a copy of
 /// the vehicle as it separated: the budget at the payload actually
 /// flown against the reserve it holds (a lighter manifest stages
-/// faster than designed and may leave it short), then entry, descent
+/// faster than designed: only a manifest the fit could not solve is
+/// short), then entry, descent
 /// and landing rolling the first group's flaws, the hoverslam words
 /// armed by the booster's own touchdown. Discoveries go onto
 /// `engine_discoveries` / `rocket_discoveries`; the events reached are
@@ -706,11 +717,15 @@ fn fly_booster_back(
         let dry = stage.dry_mass_kg();
         let has_m_s = if dry > 0.0 && ve > 0.0 { ve * ((dry + flyback.reserve_kg) / dry).ln() } else { 0.0 };
         if budget.total_m_s > has_m_s {
+            // The reserve is solved for this manifest before the flight
+            // (`flown_for`), so this is the one case it could not
+            // solve: not even the whole tank brings the booster home
+            // from where this manifest stages it. Expended.
             events_reached.push(FlightEvent::BoosterEntry);
             return Some(BoosterLanding {
-                stage_index, mode: flyback.mode,
+                stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg,
                 outcome: LandingOutcome::Crashed { reason: format!(
-                    "reserve short: the way back from {:.1} km/s needs {:.0} m/s, the booster holds {:.0}",
+                    "no way back from this manifest: the way back from {:.1} km/s needs {:.0} m/s, the whole tank holds {:.0}",
                     budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
                 ) },
                 flaws_activated: activations,
@@ -759,7 +774,7 @@ fn fly_booster_back(
             }
         }
     }
-    Some(BoosterLanding { stage_index, mode: flyback.mode, outcome, flaws_activated: activations })
+    Some(BoosterLanding { stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg, outcome, flaws_activated: activations })
 }
 
 /// Simulate a launch. This does not modify any state — it returns a result
@@ -802,6 +817,11 @@ pub fn simulate_launch_mission(
 ) -> LaunchSimResult {
     let (flight_cfg, nozzle_cfg) = (&bal.flight, &bal.nozzle);
     let from = "earth_surface";
+    // A flyback booster holds back what *this* manifest's way home
+    // costs (25_4_FLIGHT_RESERVE.md §2.1): the flight is flown, judged
+    // and brought back on that copy of the design.
+    let flown = crate::edl::flown_for(design, payload_kg, from, bal);
+    let design = flown.as_ref().unwrap_or(design);
     let route = crate::flight::plan_mission_route(design, payload_kg, from, mission);
     let required_dv = route.as_ref().map_or(f64::INFINITY, |r| r.planner_dv);
 

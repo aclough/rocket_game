@@ -528,8 +528,8 @@ pub(super) fn draw_landing_editor_modal(
                 if let Some(burn) = expendable.stage_groups[group_index][stage_index].landing.as_mut() {
                     burn.flyback = None;
                 }
-                let with = crate::rocket_perf::max_payload_to(&design, state.launch_from, state.destination);
-                let without = crate::rocket_perf::max_payload_to(&expendable, state.launch_from, state.destination);
+                let with = crate::rocket_perf::max_payload_to(&design, state.launch_from, state.destination, &app.game.balance);
+                let without = crate::rocket_perf::max_payload_to(&expendable, state.launch_from, state.destination, &app.game.balance);
                 lines.push(hint_line(format!(
                     "  To {}: {} with the booster coming back, {} expended",
                     crate::contract::destination_display_name(state.destination), format_mass(with), format_mass(without),
