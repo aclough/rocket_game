@@ -823,3 +823,29 @@ fn a_booster_can_be_lost_on_its_way_back() {
     let landing = gs.player_company.landing_history.last().expect("a record");
     assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("no way back from this manifest")), "{:?}", landing.outcome);
 }
+
+/// The payload table and the bid gate judge the rocket as the flight
+/// would fly it. The capability figure is solved on a copy whose reserve
+/// fits the manifest; read on the design as drawn (reserve fitted at the
+/// design payload, more than a heavier manifest needs), that same payload
+/// had no route, and LEO was flagged as out of reach.
+#[test]
+fn the_table_judges_a_flyback_design_as_it_is_flown() {
+    let mut gs = GameState::new("Test".into(), 1);
+    shelve_flyback_rocket(&mut gs, Vec::new());
+    let design = gs.player_company.rocket_projects[0].design.clone();
+
+    let table = gs.payload_table(&design, "earth_surface", &["leo"]);
+    assert_eq!(table.len(), 1, "{table:?}");
+    let row = &table[0];
+    assert!(row.max_payload_kg > 10.0, "lifts more than its fitting mass: {row:?}");
+    assert!(row.reachable, "the figure's own payload has a route as flown: {row:?}");
+    assert!(row.survives, "and a same-day trip stays lit: {row:?}");
+    assert!(gs.survives_trip(&design, "earth_surface", "leo", row.max_payload_kg), "the bid gate agrees");
+
+    // Premise: the design as drawn cannot, at that payload.
+    assert!(
+        crate::location::DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &design, row.max_payload_kg).is_none(),
+        "the drawn reserve is too much for the heavier manifest",
+    );
+}

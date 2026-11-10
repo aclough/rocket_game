@@ -102,6 +102,16 @@ keystroke. Nothing for designs without a flyback.
    flown appears on the record; same seed, same flight. Oracle
    identical; render smoke; the reuse bands re-measured and recorded.
 
+2. **The readers judge the rocket as flown** (follow-up, 2026-11-09).
+   The capability figure moved to the flown copy in step 1; the trip
+   checks beside it did not. `GameState::survives_trip` (the bid gate's
+   last rule, the payload tables' flag) and `entry_verdict_for` plan on
+   `edl::flown_for` at the payload asked about. The tables say "cannot
+   reach it" when the planner finds no route and keep the power line
+   for a route that goes dark. Test: a flyback design's LEO row is
+   reachable and lit at its own figure, where the design as drawn had
+   no route.
+
 ## 4. Questions
 
 1. **The sync's refit** (§2.2): keep it at an empty manifest (the
@@ -167,3 +177,20 @@ launch still goes; at the capability figure the flight's own reserve
 reaches orbit and 300 kg more does not, the heavier manifest holding
 less back than the 10 t fit; a design without a flyback has nothing
 to solve.
+
+**Step 2 — the readers judge the rocket as flown.** Playtest: a
+flyback design's Rocket list showed "Low Earth Orbit 18.9 t ▲ no power
+to reach it". The 18.9 t was solved on the flown copy (reserve refit at
+18.9 t); `survives_trip` planned the route on the design as drawn, whose
+reserve at the design payload is more than 18.9 t needs, found no
+route, and `is_some_and` folded "no route" into "no power". The bid
+gate read the same answer and would have refused contracts near the
+true figure. `GameState::trip_survival(design, from, to, payload) ->
+Option<bool>` (memoized; `None` no route, `Some` lit or dark) plans on
+`flown_for` at that payload; `survives_trip` is `== Some(true)`;
+`entry_verdict_for` plans its route the same way. `PayloadReach.
+reachable`; the Rocket list and the designer's table say "cannot reach
+it" for no route and "goes dark en route — add power" for dark. The
+designer's mission line was already right: `refresh_derived` fits the
+reserve at the design payload, so its temp design is the flown copy.
+Oracle identical (no flyback in the basic bot).

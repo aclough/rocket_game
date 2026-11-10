@@ -115,6 +115,11 @@ pub struct PayloadReach {
     /// False when the design can lift the mass but goes dark on the way:
     /// a power problem wearing a delta-v problem's clothes.
     pub survives: bool,
+    /// False when the planner finds no route at this payload for the
+    /// rocket as the flight would fly it. The figure itself was solved
+    /// on that rocket, so this is false only when the two disagree —
+    /// a defect, not a design verdict — and the table says which.
+    pub reachable: bool,
     /// How the top stage sets down, for a surface
     /// (`edl::landing_verdict`); `None` anywhere else.
     pub landing: Option<crate::edl::LandingVerdict>,
@@ -248,13 +253,16 @@ pub struct GameState {
     /// read-only draw path can fill it too.
     #[serde(skip)]
     pub payload_capability_cache: RefCell<HashMap<(u64, String, String), f64>>,
-    /// Trip-survival lookups, keyed by (design fingerprint, from, to,
-    /// payload bits). Payload matters here in a way it doesn't for
+    /// Trip-survival lookups (`trip_survival`: `None` no route, `Some`
+    /// lit or dark). Payload matters here in a way it doesn't for
     /// max-payload, and a given contract asks the same question every day
     /// until its deadline. Same lifecycle as `payload_capability_cache`.
     #[serde(skip)]
-    pub trip_survival_cache: RefCell<HashMap<(u64, String, String, u64), bool>>,
+    pub trip_survival_cache: RefCell<HashMap<TripKey, Option<bool>>>,
 }
+
+/// `trip_survival_cache` key: design fingerprint, from, to, payload bits.
+pub type TripKey = (u64, String, String, u64);
 
 fn default_next_contract_id() -> IdAllocator<contract::ContractId> { IdAllocator::starting_at(1) }
 fn default_next_campaign_id() -> IdAllocator<contract::CampaignId> { IdAllocator::starting_at(1) }
@@ -606,16 +614,35 @@ impl GameState {
         }
     }
 
-    /// Memoized `survives_trip`.
-    pub fn survives_trip(
+    /// Memoized `trip_power`, reduced to its verdict: `None` when the
+    /// design cannot fly the route at all, else whether it arrives with
+    /// the lights on.
+    ///
+    /// Planned on the copy the flight would fly (`edl::flown_for`), the
+    /// booster's reserve solved for this manifest — the same rocket the
+    /// capability figure was solved on. Judged on the design as drawn, a
+    /// flyback design's reserve at its design payload is more than a
+    /// heavier manifest needs, and the row the table quotes came back
+    /// "no route" at its own payload.
+    pub fn trip_survival(
         &self, design: &RocketDesign, from: &str, to: &str, payload_kg: f64,
-    ) -> bool {
+    ) -> Option<bool> {
         let key = (
             design.fingerprint(), from.to_string(), to.to_string(), payload_kg.to_bits(),
         );
         memo(&self.trip_survival_cache, key, || {
-            crate::rocket_perf::survives_trip(design, from, to, payload_kg)
+            let flown = crate::edl::flown_for(design, payload_kg, from, &self.balance);
+            let d = flown.as_ref().unwrap_or(design);
+            crate::rocket_perf::trip_power(d, from, to, payload_kg).map(|p| p.survives())
         })
+    }
+
+    /// `trip_survival` as the bid gate reads it: a route it can fly and
+    /// stay lit on. False when it cannot fly the route at all.
+    pub fn survives_trip(
+        &self, design: &RocketDesign, from: &str, to: &str, payload_kg: f64,
+    ) -> bool {
+        self.trip_survival(design, from, to, payload_kg) == Some(true)
     }
 
     /// `payload_table_for`, memoized per destination.
@@ -641,13 +668,15 @@ impl GameState {
             };
             let payload = self.payload_capability(design, from, dest);
             if payload > 0.0 {
+                // Asked at the payload being quoted, since that is the
+                // trip the row describes — a heavier load can take a
+                // different route and so a different number of days.
+                let power = self.trip_survival(design, from, dest, payload);
                 results.push(PayloadReach {
                     destination: location.display_name,
                     max_payload_kg: payload,
-                    // Asked at the payload being quoted, since that is the
-                    // trip the row describes — a heavier load can take a
-                    // different route and so a different number of days.
-                    survives: self.survives_trip(design, from, dest, payload),
+                    survives: power == Some(true),
+                    reachable: power.is_some(),
                     landing: crate::edl::landing_verdict(design, payload, dest, &self.balance.edl, &self.balance.bodies),
                     entry: self.entry_verdict_for(design, from, dest, payload),
                 });
@@ -664,6 +693,10 @@ impl GameState {
     /// picks; `None` unless `dest` is a surface with air.
     pub fn entry_verdict_for(&self, design: &RocketDesign, from: &str, dest: &str, payload_kg: f64) -> Option<crate::edl::EntryVerdict> {
         crate::location::DELTA_V_MAP.surface_properties(dest).filter(|p| p.has_atmosphere)?;
+        // The route, and so the entry speed, of the rocket as flown: a
+        // flyback booster's reserve solved for this manifest.
+        let flown = crate::edl::flown_for(design, payload_kg, from, &self.balance);
+        let design = flown.as_ref().unwrap_or(design);
         let top = design.stage_groups.last()?;
         let mass = top.iter().map(|s| s.dry_mass_kg()).sum::<f64>() + payload_kg;
         let entry_speed = crate::location::DELTA_V_MAP

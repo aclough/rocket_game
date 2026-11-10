@@ -416,10 +416,14 @@ pub(super) fn draw_rockets_tab(frame: &mut Frame, app: &App, area: Rect, border_
         if !table.is_empty() {
             lines.push(Line::from("      Max payload:"));
             for row in &table {
-                let (note, style) = if row.survives {
-                    ("", Style::default())
+                // Not reaching it and going dark on the way are separate
+                // failures; the designer's table says the same two.
+                let (note, style) = if !row.reachable {
+                    ("  ▲ cannot reach it", Style::default().fg(Color::Red))
+                } else if !row.survives {
+                    ("  ▲ goes dark en route — add power", Style::default().fg(Color::Red))
                 } else {
-                    ("  ▲ no power to reach it", Style::default().fg(Color::Red))
+                    ("", Style::default())
                 };
                 lines.push(Line::from(Span::styled(
                     format!("        {:20} {:>8}{}", row.destination, format_mass(row.max_payload_kg), note),

@@ -433,7 +433,9 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 // as success — so say which one is missing. On an airless
                 // surface the landing burn's verdict is a third.
                 use crate::edl::{EntryVerdict, LandingVerdict};
-                let (note, style) = if !row.survives {
+                let (note, style) = if !row.reachable {
+                    ("  ▲ cannot reach it".to_string(), Style::default().fg(Color::Red))
+                } else if !row.survives {
                     (
                         "  ▲ goes dark en route — add power".to_string(),
                         Style::default().fg(Color::Red),
