@@ -12,3 +12,7 @@ surface and is paid the partial fraction (seen on seed 16, basic bot,
 [] If a stage runs out of power try going to the next stage, which might be powered, before the spacecraft is lost.
 
 [] Fix column alignment for rocket designer
+
+[] Make uprates less likely the more uprates have happened
+
+[] Variants.  Create a new rocket via modification
