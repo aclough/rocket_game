@@ -10,3 +10,5 @@ surface and is paid the partial fraction (seen on seed 16, basic bot,
 [] Sort missions by time to expiration
 
 [] If a stage runs out of power try going to the next stage, which might be powered, before the spacecraft is lost.
+
+[] Fix column alignment for rocket designer
