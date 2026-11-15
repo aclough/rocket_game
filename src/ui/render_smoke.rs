@@ -322,3 +322,38 @@ fn guide_titles_wrap_instead_of_overflowing() {
         }
     }
 }
+
+/// The designer's column headings sit over their figures: the heading
+/// row and a stage row put `Burn` and the stage's burn time in the same
+/// column (26_TODO_SWEEP.md §2 — the ⌀ and material columns were
+/// missing from the heading, so everything from Burn on was two words
+/// out).
+#[test]
+fn the_designer_headings_sit_over_their_columns() {
+    let mut app = rich_app();
+    app.input_mode = InputMode::designer_with(designer_state(&app), DesignerSubMode::Main);
+    let screen = render(&app, 120, 40);
+    let header = screen.lines().find(|l| l.contains("Eff dV")).expect("the heading row");
+    let col = |line: &str, needle: &str| line.find(needle).map(|b| line[..b].chars().count());
+    let burn_col = col(header, "Burn").expect("Burn heading");
+    let twr_col = col(header, "TWR").expect("TWR heading");
+    // The first stage row: starts with the S1 label and ends in a TWR.
+    let row = screen.lines().find(|l| l.contains(" S1 ") && l.contains("⌀")).expect("a stage row");
+    let cells: Vec<(usize, &str)> = {
+        let mut out = Vec::new();
+        let mut i = 0;
+        for word in row.split(' ') {
+            if !word.is_empty() { out.push((i, word)); }
+            i += word.chars().count() + 1;
+        }
+        out
+    };
+    // The burn figure ends where the heading ends (both right-aligned).
+    let ends_at = |start: usize, word: &str| start + word.chars().count();
+    let burn = cells.iter().find(|(start, w)| ends_at(*start, w) == burn_col + 4)
+        .unwrap_or_else(|| panic!("Burn heading over the burn figure: {header:?} / {row:?}"));
+    assert!(burn.1.ends_with('s') || burn.1.ends_with('d'), "a burn time under Burn: {:?}", burn.1);
+    let twr = cells.iter().find(|(start, w)| ends_at(*start, w) == twr_col + 3)
+        .unwrap_or_else(|| panic!("TWR heading over the TWR figure: {header:?} / {row:?}"));
+    assert!(twr.1.parse::<f64>().is_ok(), "a ratio under TWR: {:?}", twr.1);
+}

@@ -137,16 +137,16 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
 
     let stats: Vec<rocket::StageGroupStats> = perf.map(|p| p.groups).unwrap_or_default();
 
-    lines.push(Line::from(Span::styled(
-        format!(
-            "   #   {:<14} {:>2}  {:>7} {:>6}  {:>5}  {:>6}  {:>8}  {:>5}",
-            "Engine", " N", "Prop", "Burn", "MR", "Eff dV", "Vac dV", "TWR",
-        ),
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(
-        "  ─────────────────────────────────────────────────────────────────────"
-    ));
+    // The same layout as a stage row below, heading for heading: the
+    // diameter and material columns used to be missing here, so every
+    // heading from Burn on sat two words left of its figure.
+    let header = format!(
+        "   #    {:<14} {:<3} {:>7} {:>6} {:<3}  {:>5}  {:>5}  {:>6}  {:>8}  {:>5}",
+        "Engine", "N", "Prop", "⌀", "Mat", "Burn", "MR", "Eff dV", "Vac dV", "TWR",
+    );
+    let rule = format!("  {}", "─".repeat(header.chars().count().saturating_sub(2)));
+    lines.push(Line::from(Span::styled(header, Style::default().add_modifier(Modifier::BOLD))));
+    lines.push(Line::from(rule));
 
     // Stage rows
     for (gi, group) in state.stage_groups.iter().enumerate() {
@@ -188,7 +188,12 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 }
                 _ => "",
             };
-            let engine_label = format!("{}{}{}", stage.engine.name, tag, nozzle);
+            // Held to its column: the tag and the bell note are kept
+            // whole and the name gives way.
+            let suffix = format!("{tag}{nozzle}");
+            let room = 14usize.saturating_sub(suffix.chars().count());
+            let name: String = stage.engine.name.chars().take(room).collect();
+            let engine_label = format!("{name}{suffix}");
 
             // Compute burn time: propellant_mass / (mass_flow_rate * engine_count)
             let burn_str = if stage.engine.is_solar_sail() {
@@ -239,7 +244,7 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
 
             lines.push(Line::from(Span::styled(
                 format!(
-                    " {} {} {:<14} x{}  {:>7} ⌀{:.1}m {}  {}",
+                    " {} {} {:<14} x{:<2} {:>7} ⌀{:>4.1}m {:<3}  {}",
                     marker,
                     label_col,
                     engine_label,
