@@ -197,7 +197,9 @@ pub enum ManufacturingEvent {
 }
 
 impl ManufacturingOrder {
-    /// Create an engine build order.
+    /// Create an engine build order. `complexity` is the engine's *build*
+    /// complexity (`EngineProject::build_complexity`, 26_TODO_SWEEP.md
+    /// §4b), what the work is priced on.
     #[allow(clippy::too_many_arguments)] // constructor-style, callers read positionally with names at the call site
     pub fn new_engine(
         id: ManufacturingOrderId,

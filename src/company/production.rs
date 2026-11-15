@@ -275,7 +275,7 @@ impl Company {
                                     stage.engine.id,
                                     stage.engine.name.clone(),
                                     stage.engine.mass_kg,
-                                    ep.complexity,
+                                    ep.build_complexity(),
                                     ep.spec.preset,
                                     ep.build_time_multiplier,
                                     ep.material_cost_multiplier,
@@ -394,7 +394,7 @@ impl Company {
         let ep_id = ep.project_id;
         let engine_id = ep.design.id;
         let mass_kg = ep.design.mass_kg;
-        let complexity = ep.complexity;
+        let complexity = ep.build_complexity();
         let preset = ep.spec.preset;
         let build_time_multiplier = ep.build_time_multiplier;
         let material_cost_multiplier = ep.material_cost_multiplier;

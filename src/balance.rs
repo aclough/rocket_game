@@ -53,11 +53,43 @@ pub fn problems_factor(propellants: &[Propellant]) -> u32 {
 /// only toward flaws and design work (`effective_complexity`); since
 /// 21_ENGINES.md step 5 it counts toward build work too, so a hydrolox
 /// engine is one complexity point harder to build as well as to design.
-pub fn combined_complexity(cycle: EngineCycle, propellants: &[Propellant]) -> u32 {
-    let cc = cycle_complexity(cycle);
+/// The cycle's share of *build* complexity (26_TODO_SWEEP.md §4b): how
+/// hard each unit is to make, as against `cycle_complexity`, which is
+/// how hard the design is and how many flaws it draws. The closed
+/// cycles sit one over the gas generator here rather than two or three:
+/// a preburner is more production work than a gas generator, but not
+/// twice; their extra is in the design.
+pub fn cycle_build_complexity(cycle: EngineCycle) -> u32 {
+    match cycle {
+        EngineCycle::PressureFed => 5,
+        EngineCycle::GasGenerator => 6,
+        EngineCycle::Expander => 6,
+        EngineCycle::StagedCombustion => 7,
+        EngineCycle::FullFlow => 7,
+        EngineCycle::NuclearThermal => 8,
+        EngineCycle::ElectricPropulsion => 7,
+        EngineCycle::SolarSail => 6,
+    }
+}
+
+/// The fuel rule: the larger of the cycle's and the propellants' figures,
+/// one more when they tie, one more for hydrogen.
+fn combine(cycle_figure: u32, propellants: &[Propellant]) -> u32 {
     let fc = fuel_complexity(propellants);
-    let base = if cc == fc { cc + 1 } else { cc.max(fc) };
+    let base = if cycle_figure == fc { cycle_figure + 1 } else { cycle_figure.max(fc) };
     base + problems_factor(propellants)
+}
+
+/// Design complexity: the project's stored figure — design work, the
+/// flaw pool, the technology penalties.
+pub fn combined_complexity(cycle: EngineCycle, propellants: &[Propellant]) -> u32 {
+    combine(cycle_complexity(cycle), propellants)
+}
+
+/// Build complexity: what `WorkConfig::engine_build_work` takes. Derived
+/// from the cycle and propellants, never stored (26_TODO_SWEEP.md §4b).
+pub fn build_complexity(cycle: EngineCycle, propellants: &[Propellant]) -> u32 {
+    combine(cycle_build_complexity(cycle), propellants)
 }
 
 /// Effective complexity for flaw generation and design work. The
@@ -86,6 +118,20 @@ pub fn rocket_complexity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 26_TODO_SWEEP.md §4b: the closed cycles are harder to design than
+    /// to build; the open ones are the same on both counts.
+    #[test]
+    fn build_complexity_splits_from_design_complexity() {
+        let kerolox = [Propellant::LOX, Propellant::RP1];
+        let hydrolox = [Propellant::LOX, Propellant::LH2];
+        assert_eq!((combined_complexity(EngineCycle::GasGenerator, &kerolox), build_complexity(EngineCycle::GasGenerator, &kerolox)), (6, 6));
+        assert_eq!((combined_complexity(EngineCycle::StagedCombustion, &kerolox), build_complexity(EngineCycle::StagedCombustion, &kerolox)), (8, 7));
+        assert_eq!((combined_complexity(EngineCycle::FullFlow, &kerolox), build_complexity(EngineCycle::FullFlow, &kerolox)), (9, 7));
+        // The fuel rule applies to both: hydrogen's problems factor.
+        assert_eq!((combined_complexity(EngineCycle::Expander, &hydrolox), build_complexity(EngineCycle::Expander, &hydrolox)), (7, 7));
+        assert_eq!((combined_complexity(EngineCycle::StagedCombustion, &hydrolox), build_complexity(EngineCycle::StagedCombustion, &hydrolox)), (9, 8));
+    }
 
     #[test]
     fn test_cycle_complexity_range() {

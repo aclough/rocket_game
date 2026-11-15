@@ -1,7 +1,5 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-[] Check balance on staged combustion build time, price
-
 [] If a stage runs out of power try going to the next stage, which might be powered, before the spacecraft is lost.
 
 [] Variants.  Create a new rocket via modification

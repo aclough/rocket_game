@@ -136,8 +136,8 @@ pub(super) fn draw_engine_editor_modal(
         crate::engine_project::EngineDesignStatus::Testing { work_completed } => (*work_completed, 0.0),
     };
     lines.push(Line::from(format!(
-        " Complexity: {}    Work: {:.0} / {:.0}",
-        ep.complexity, work_completed, work_required,
+        " Complexity: {} (build {})    Work: {:.0} / {:.0}",
+        ep.complexity, ep.build_complexity(), work_completed, work_required,
     )));
 
     lines.push(Line::from(""));

@@ -732,7 +732,7 @@ mod engines {
             let twr = thrust / (e.mass_kg * G0);
             let material = engine_material_cost(ep.spec.preset, e.mass_kg, &bal.costs.resource_prices);
             let days = bal.work.engine_build_work(
-                ep.complexity, e.mass_kg, bal.propellant_handling.multiplier(ep.spec.preset),
+                ep.build_complexity(), e.mass_kg, bal.propellant_handling.multiplier(ep.spec.preset),
             );
             let unit1 = material + days * day;
             let unit20 = unit1 * l20;
@@ -783,7 +783,7 @@ mod cycles {
     struct Row {
         cycle: C,
         mass: f64, twr: f64, isp_pad: f64, isp_vac: f64,
-        complexity: u32,
+        complexity: u32, build_complexity: u32,
         design_days: f64, build_days: f64, parts: f64, unit1: f64, unit20: f64,
     }
 
@@ -799,14 +799,14 @@ mod cycles {
         let e = ep.design_variant(false, &bal.nozzle);
         let pad = e.isp_fraction_at(PAD_PA);
         let day = bal.costs.daily_manufacturing_salary();
-        let build_days = bal.work.engine_build_work(ep.complexity, e.mass_kg, bal.propellant_handling.multiplier(preset));
+        let build_days = bal.work.engine_build_work(ep.build_complexity(), e.mass_kg, bal.propellant_handling.multiplier(preset));
         let parts = engine_material_cost(preset, e.mass_kg, &bal.costs.resource_prices);
         let unit1 = parts + build_days * day;
         Some(Row {
             cycle,
             mass: e.mass_kg, twr: e.thrust_n * pad / (e.mass_kg * G0),
             isp_pad: e.isp_s * pad, isp_vac: e.isp_s,
-            complexity: ep.complexity,
+            complexity: ep.complexity, build_complexity: ep.build_complexity(),
             design_days: bal.work.design_work_required(ep.complexity, ep.scale(&bal.nozzle)),
             build_days, parts, unit1,
             unit20: unit1 * bal.work.learning_curve_multiplier(20),
@@ -819,8 +819,8 @@ mod cycles {
         let bal = BalanceConfig::default();
         for (preset, thrust_kn) in [(P::Kerolox, 900.0), (P::Methalox, 900.0), (P::Hydrolox, 900.0), (P::Hypergolic, 300.0)] {
             println!("── {preset:?} at {thrust_kn:.0} kN sea level");
-            println!("{:<17} {:>7} {:>5} {:>8} {:>3} {:>7} {:>7} {:>6} {:>6} {:>6} | vs gas generator: mass TWR Isp dsgn bld unit20",
-                "cycle", "mass", "TWR", "Isp p/v", "cx", "dsgn d", "bld d", "parts", "$M 1", "$M 20");
+            println!("{:<17} {:>7} {:>5} {:>8} {:>5} {:>7} {:>7} {:>6} {:>6} {:>6} | vs gas generator: mass TWR Isp dsgn bld unit20",
+                "cycle", "mass", "TWR", "Isp p/v", "cx d/b", "dsgn d", "bld d", "parts", "$M 1", "$M 20");
             let rows: Vec<Row> = [C::PressureFed, C::GasGenerator, C::Expander, C::StagedCombustion, C::FullFlow]
                 .into_iter().filter_map(|c| sized(c, preset, thrust_kn, &bal)).collect();
             let gg = rows.iter().find(|r| r.cycle == C::GasGenerator);
@@ -830,9 +830,9 @@ mod cycles {
                     r.mass / g.mass, r.twr / g.twr, r.isp_vac / g.isp_vac,
                     r.design_days / g.design_days, r.build_days / g.build_days, r.unit20 / g.unit20,
                 ));
-                println!("{:<17} {:>6.2}t {:>5.0} {:>3.0}/{:>3.0} {:>4} {:>7.0} {:>7.0} {:>5.1}M {:>5.1}M {:>5.1}M | {}",
+                println!("{:<17} {:>6.2}t {:>5.0} {:>3.0}/{:>3.0} {:>5} {:>7.0} {:>7.0} {:>5.1}M {:>5.1}M {:>5.1}M | {}",
                     format!("{:?}", r.cycle), r.mass / 1_000.0, r.twr, r.isp_pad, r.isp_vac,
-                    r.complexity, r.design_days, r.build_days, r.parts / 1e6, r.unit1 / 1e6, r.unit20 / 1e6, vs);
+                    format!("{}/{}", r.complexity, r.build_complexity), r.design_days, r.build_days, r.parts / 1e6, r.unit1 / 1e6, r.unit20 / 1e6, vs);
             }
         }
     }
@@ -1526,7 +1526,7 @@ mod materials {
                 // line's daily salary (engines, stages, integration).
                 let mut line_days = bal.work.rocket_integration_work(2);
                 for (s, ep) in [(&rp.design.stage_groups[0][0], &bep), (&rp.design.stage_groups[1][0], &uep)] {
-                    line_days += bal.work.engine_build_work(ep.complexity, s.engine.mass_kg, bal.propellant_handling.multiplier(ep.spec.preset))
+                    line_days += bal.work.engine_build_work(ep.build_complexity(), s.engine.mass_kg, bal.propellant_handling.multiplier(ep.spec.preset))
                         * ep.build_time_multiplier * s.engine_count as f64;
                     line_days += bal.work.stage_build_work(s.structural_mass_kg, s.material);
                 }

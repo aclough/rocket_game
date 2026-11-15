@@ -325,7 +325,7 @@ impl Company {
                             let prior = *self.engine_build_counts
                                 .get(&ep_id).unwrap_or(&0);
                             balance.work.engine_build_work(
-                                ep.complexity, stage.engine.mass_kg,
+                                ep.build_complexity(), stage.engine.mass_kg,
                                 balance.propellant_handling.multiplier(ep.spec.preset),
                             ) * ep.build_time_multiplier
                                 * balance.work.learning_curve_multiplier(prior)

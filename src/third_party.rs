@@ -56,11 +56,11 @@ pub struct ThirdPartyEngine {
 /// line salary, legacy penalty included) at the vendor's volume, times
 /// its markup (`ThirdPartyConfig`).
 pub fn catalogue_price(
-    design: &EngineDesign, preset: PropellantPreset, complexity: u32, build_time_multiplier: f64,
+    design: &EngineDesign, preset: PropellantPreset, build_complexity: u32, build_time_multiplier: f64,
     balance: &crate::balance_config::BalanceConfig,
 ) -> f64 {
     let materials = crate::resources::engine_material_cost(preset, design.mass_kg, &balance.costs.resource_prices);
-    let work = balance.work.engine_build_work(complexity, design.mass_kg, balance.propellant_handling.multiplier(preset))
+    let work = balance.work.engine_build_work(build_complexity, design.mass_kg, balance.propellant_handling.multiplier(preset))
         * build_time_multiplier;
     let unit = (materials + work * balance.costs.daily_manufacturing_salary())
         * balance.work.learning_curve_multiplier(balance.third_party.vendor_prior_builds);
@@ -181,6 +181,7 @@ pub fn generate_starter_engines(
         design.mass_kg *= mass_jitter;
         design.isp_s *= isp_jitter;
         let complexity = crate::balance::combined_complexity(cycle, &preset.propellants());
+        let build_complexity = crate::balance::build_complexity(cycle, &preset.propellants());
         let (build_time_multiplier, legacy, available_from) = match role {
             VendorRole::LegacyHydroloxUpper =>
                 (3.0, Some("1960s hand-brazed tube-wall chamber, ×3 build time".to_string()), start),
@@ -189,7 +190,7 @@ pub fn generate_starter_engines(
             _ => (1.0, None, start),
         };
         out.push(ThirdPartyEngine {
-            purchase_cost_per_unit: catalogue_price(&design, preset, complexity, build_time_multiplier, balance),
+            purchase_cost_per_unit: catalogue_price(&design, preset, build_complexity, build_time_multiplier, balance),
             design,
             preset,
             complexity,

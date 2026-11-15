@@ -171,6 +171,40 @@ already judges that. `rocket_perf::trip_power_along` is "the same model
 as the flight loop", so it sheds the same way, and the designer's
 endurance line and the payload table's power flag follow.
 
+### 5b. Design (Q5/Q6 answered: any stage; a separation)
+
+`Rocket::run_daily_power_tick_shedding(design, sun_au) -> PowerDay`
+with `shed: Vec<usize>` (the groups let go, lowest first) and `dark:
+bool`. Before the real tick, a clone of the rocket runs the tick as a
+dry run; if it goes dark and more than one group is still attached, the
+lowest attached group is jettisoned (every stage in it, boosters
+included, propellant and all) and the dry run repeats on what is left.
+Then the real tick runs on the surviving stack. Dark with one group
+left is dark. The dry run is what makes the order right: the tick that
+fails drains every battery it can reach, so deciding after it would
+shed a stage and find the upper stage's battery already flat.
+
+The flight loop, at its brownout site: each shed group is a
+`FlightEvent::Separation { group }` on the way (Q6) — pushed to
+`events_reached`, its flaws rolled through `roll_event_flaws` like a
+separation on the ascent, a `GameEvent::StageShedForPower { rocket_name,
+stage_name }` for the log — and the remaining-Δv-against-the-route check
+runs after a shed, so a stack that saved its lights but not its mission
+strands there and then, by the rule that already exists. `trip_power_
+along` runs the same shedding tick on its simulated rocket, so the
+payload table's power flag and the designer's ETA line say what the
+flight will do. The spacecraft fleet's parked tick is left as it is
+(Q12).
+
+Q12. A parked spacecraft at its destination that goes dark: shed there
+     too (a spent transfer stage dropped in orbit), or leave the parked
+     tick alone? I lean to leaving it: a parked craft's lower stage is
+     already its own problem in the planner, and the fleet tick does
+     not roll flaws.
+     USER:  Yes, if a user launches with Keep to LEO they might lose the
+     spacecraft to power loss if a too-big part of the booster with no power
+     attached still has a bit of fuel.
+
 Q5. Shed only spent stages (my lean), or any lower stage when the
     upper stages alone could finish the route on their own Δv?
     USER:  Any stage.  The specific probelm was that we had power only on the
@@ -301,3 +335,20 @@ Q9. The lever. (a) `work.engine_build_complexity_factor` 1.43 → 1.2:
     other things and getting the numbers to work out?  I think maybe what we
     should do is something like (b) but instead of a modifier split complexity
     into design and build.
+
+**Step 4b — design and build complexity.** `balance::cycle_build_
+complexity` (pressure-fed 5, gas generator 6, expander 6, staged
+combustion 7, full-flow 7, nuclear thermal 8, electric 7, sail 6) and
+`balance::build_complexity(cycle, propellants)` through the same fuel
+rule; `EngineProject::build_complexity()` derives it, nothing stored.
+`ManufacturingOrder::new_engine`, the floor's lead time and the
+third-party catalogue price take it; design work, the flaw pool and the
+deficiency penalty keep `complexity`; the engine editor reads
+"Complexity: 8 (build 7)". Kerolox at 900 kN against the gas generator:
+staged combustion builds in 1.54× the time (was 2.20) for 1.32× the unit
+cost at the twentieth (was 1.62); full-flow 1.44× and 1.21× (were 2.95
+and 1.91); design 1.91× / 2.45× and Isp +5.8 % unchanged. Yardstick:
+RD-191 $2.0k/kN (real 2.4), RD-180 1.6 (real 2.6), BE-4 1.8 (real 3.3),
+RS-25D 5.7 (real 56 — a different matter). Oracle identical: the bots
+build gas generators and the catalogue's staged-combustion vendors did
+not move the basic bot's choices. Bands pass.

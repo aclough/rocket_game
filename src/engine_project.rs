@@ -912,6 +912,13 @@ impl EngineProject {
         true
     }
 
+    /// How hard each unit is to make (26_TODO_SWEEP.md §4b): derived from
+    /// the cycle and propellants, as against `complexity`, which is the
+    /// design's and carries its flaws and technology penalties.
+    pub fn build_complexity(&self) -> u32 {
+        balance::build_complexity(self.design.cycle, &self.spec.preset.propellants())
+    }
+
     /// The project's size as a multiple of its family's default
     /// (`DEFAULT_SCALE`), for the formulas that still take a scale.
     pub fn scale(&self, cfg: &NozzleConfig) -> f64 {

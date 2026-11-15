@@ -234,12 +234,12 @@ fn build_time_penalty_applies_to_builds_and_reverts_when_solved() {
 
     // A build order for it takes twice the plain build work.
     let plain = bal.work.engine_build_work(
-        ep.complexity, ep.design.mass_kg, bal.propellant_handling.multiplier(PropellantPreset::Methalox),
+        ep.build_complexity(), ep.design.mass_kg, bal.propellant_handling.multiplier(PropellantPreset::Methalox),
     );
     let order = crate::manufacturing::ManufacturingOrder::new_engine(
         crate::manufacturing::ManufacturingOrderId(1),
         crate::engine_project::EngineSource::PlayerDesign(pid), ep.design.id, ep.design.name.clone(),
-        ep.design.mass_kg, ep.complexity, PropellantPreset::Methalox, ep.build_time_multiplier, ep.material_cost_multiplier, 0,
+        ep.design.mass_kg, ep.build_complexity(), PropellantPreset::Methalox, ep.build_time_multiplier, ep.material_cost_multiplier, 0,
         0, Vec::new(), Vec::new(), &bal,
     );
     assert!((order.work_required - 2.0 * plain).abs() < 1e-9);
@@ -285,7 +285,7 @@ fn material_cost_penalty_applies_to_builds_and_reverts_when_solved() {
     let order = crate::manufacturing::ManufacturingOrder::new_engine(
         crate::manufacturing::ManufacturingOrderId(1),
         crate::engine_project::EngineSource::PlayerDesign(pid), ep.design.id, ep.design.name.clone(),
-        ep.design.mass_kg, ep.complexity, PropellantPreset::Methalox, ep.build_time_multiplier,
+        ep.design.mass_kg, ep.build_complexity(), PropellantPreset::Methalox, ep.build_time_multiplier,
         ep.material_cost_multiplier, 0, 0, Vec::new(), Vec::new(), &bal,
     );
     assert!((order.material_cost - 1.6 * plain).abs() < 1e-6, "{} vs {}", order.material_cost, 1.6 * plain);
