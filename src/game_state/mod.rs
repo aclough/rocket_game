@@ -633,7 +633,7 @@ impl GameState {
         memo(&self.trip_survival_cache, key, || {
             let flown = crate::edl::flown_for(design, payload_kg, from, &self.balance);
             let d = flown.as_ref().unwrap_or(design);
-            crate::rocket_perf::trip_power(d, from, to, payload_kg).map(|p| p.survives())
+            crate::rocket_perf::trip_power(d, from, to, payload_kg, &self.balance).map(|p| p.survives())
         })
     }
 

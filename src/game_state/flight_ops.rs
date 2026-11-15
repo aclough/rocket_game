@@ -941,13 +941,28 @@ impl GameState {
     /// (the spacecraft is gone after one event).
     pub(super) fn tick_parked_spacecraft(&mut self, events: &mut Vec<GameEvent>) {
         let mut browned_out: Vec<usize> = Vec::new();
+        let mut shed: Vec<GameEvent> = Vec::new();
         for (i, sc) in self.spacecraft.iter_mut().enumerate() {
             let sun_au = crate::location::DELTA_V_MAP
                 .location(sc.location.name())
                 .map_or(1.0, |l| l.sun_distance_au());
-            if sc.rocket.run_daily_power_tick(&sc.design, sun_au) {
+            // A parked craft sheds a dark lower stage the way a flight
+            // does (26_TODO_SWEEP.md §5b, Q12): a transfer stage kept to
+            // LEO with no power of its own is let go, not died with.
+            let day = sc.rocket.run_daily_power_tick_shedding(&sc.design, sun_au);
+            for &gi in &day.shed {
+                shed.push(GameEvent::StageShedForPower {
+                    rocket_name: sc.name.clone(),
+                    stage_name: sc.design.stage_groups.get(gi).and_then(|g| g.first())
+                        .map_or_else(String::new, |s| s.name.clone()),
+                });
+            }
+            if day.dark {
                 browned_out.push(i);
             }
+        }
+        for evt in shed {
+            self.emit(events, evt);
         }
         for &i in browned_out.iter().rev() {
             let sc = self.spacecraft.remove(i);
@@ -1439,7 +1454,44 @@ fn tick_flight(
     let sun_au = crate::location::DELTA_V_MAP
         .location(flight.current_location.name())
         .map_or(1.0, |l| l.sun_distance_au());
-    if flight.rocket.run_daily_power_tick(&flight.design, sun_au) {
+    let day = flight.rocket.run_daily_power_tick_shedding(&flight.design, sun_au);
+    if !day.shed.is_empty() {
+        // A stage let go to keep the lights on is a separation on the
+        // way (26_TODO_SWEEP.md §5b): logged, rolled as one, and what is
+        // left must still make the route.
+        let rockets = launch::rocket_flaw_table(flight.rocket_project_id, &flight.rocket_flaws);
+        let engines = launch::engine_flaw_table_from(&flight.stage_engine_flaws);
+        for &gi in &day.shed {
+            events.push(GameEvent::StageShedForPower {
+                rocket_name: flight.rocket_name.clone(),
+                stage_name: flight.design.stage_groups.get(gi).and_then(|g| g.first())
+                    .map_or_else(String::new, |s| s.name.clone()),
+            });
+            let event = launch::FlightEvent::Separation { group: gi };
+            flight.events_reached.push(event);
+            let roll = launch::roll_event_flaws(rng, &mut flight.design, event, &engines, &rockets, false);
+            flight.rocket.extra_draw_w += roll.extra_draw_w;
+            flight.flaws_activated.extend(roll.activations.iter().cloned());
+            push_activation_events(events, &flight.rocket_name, &roll);
+            discoveries.record(&roll);
+            if let Some(reason) = roll.lost {
+                flight.status = FlightStatus::Failed { reason };
+                return Some(FlightEnd::Lost);
+            }
+        }
+        let remaining_dv = flight.rocket.remaining_delta_v(&flight.design);
+        let remaining_route_dv: f64 = flight.route.iter()
+            .skip(flight.current_leg)
+            .map(|leg| leg.delta_v_cost)
+            .sum();
+        if remaining_route_dv > 0.0
+            && remaining_dv < remaining_route_dv * flight_cfg.remaining_route_strand_cut
+        {
+            flight.status = FlightStatus::Stranded;
+            return Some(FlightEnd::Stranded);
+        }
+    }
+    if day.dark {
         flight.status = FlightStatus::Stranded;
         events.push(GameEvent::PowerLost {
             rocket_name: flight.rocket_name.clone(),

@@ -352,3 +352,28 @@ RD-191 $2.0k/kN (real 2.4), RD-180 1.6 (real 2.6), BE-4 1.8 (real 3.3),
 RS-25D 5.7 (real 56 — a different matter). Oracle identical: the bots
 build gas generators and the catalogue's staged-combustion vendors did
 not move the basic bot's choices. Bands pass.
+
+**Step 5 — a stage out of power hands over to the next.**
+`Rocket::run_daily_power_tick_shedding -> PowerDay { shed, dark }`: a
+dry run on a copy, the lowest attached group jettisoned (every stage,
+propellant and all) while the dry run goes dark and more than one group
+remains, then the day charged to what survives. The flight loop sheds
+at its brownout site: each shed group a `FlightEvent::Separation` on
+`events_reached`, its flaws rolled, `GameEvent::StageShedForPower` for
+the log, then the remaining-Δv-against-the-route check (the existing
+cut), so a stack that saved its lights but not its mission strands
+there. The parked fleet sheds the same way (Q12) with the event and no
+flaw roll. `rocket_perf::trip_power_along` runs the shedding tick and
+now carries `TripPower.stranded_on_day`: the flight loop's two
+stranding rules applied the day they would apply (a shed leaving too
+little for the rest of the route; a burn short of its leg), which it
+never needed before because the capability figure guaranteed the Δv and
+nothing could take a stage away mid-route. `trip_power*` and
+`survives_trip` take the balance for the cuts. Tests: the two-group
+tick sheds its lower stage, propellant and all, and is dark anyway with
+nothing above to live on; the three-stage fixture with a panel on its
+top stage only sheds its unpowered second stage on the way to lunar
+orbit, as a separation, and arrives, where the preview agreed
+beforehand; the same with a top stage too small to finish is flagged by
+the preview as stranded, not dark; a craft parked in LEO sheds its dark
+transfer stage and stays.

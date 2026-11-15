@@ -97,11 +97,16 @@ pub struct TripPower {
     /// The day its batteries run out, 1-indexed to match `flight_days`,
     /// or `None` if it arrives with the lights still on.
     pub dark_on_day: Option<u32>,
+    /// The day a stage shed to keep the lights on (26_TODO_SWEEP.md
+    /// §5b) left too little Δv for the rest of the route — the flight
+    /// loop's stranding rules, applied the day they would apply — or
+    /// `None`.
+    pub stranded_on_day: Option<u32>,
 }
 
 impl TripPower {
     pub fn survives(&self) -> bool {
-        self.dark_on_day.is_none()
+        self.dark_on_day.is_none() && self.stranded_on_day.is_none()
     }
 }
 
@@ -112,7 +117,9 @@ impl TripPower {
 /// day, but goes dark long before it reaches Mars — and until this check
 /// existed, a contract it could never survive still showed as flyable.
 ///
-/// Flies the real route with the real daily power tick rather than
+/// Flies the real route with the real daily power tick — the one that
+/// sheds a dark lower stage to keep the lights on (26_TODO_SWEEP.md
+/// §5b) — rather than
 /// comparing a route length against an endurance number. Burns are flown
 /// too: staging drops panels and batteries along with the tanks, so a
 /// design that looks comfortable on the pad can be dark once its booster
@@ -125,10 +132,12 @@ pub fn trip_power_along(
     design: &RocketDesign,
     path: &[&'static str],
     payload_kg: f64,
+    bal: &crate::balance_config::BalanceConfig,
 ) -> TripPower {
     let sun_au_at = |loc: &str| {
         DELTA_V_MAP.location(loc).map_or(1.0, |l| l.sun_distance_au())
     };
+    let cfg = &bal.flight;
 
     let mut rocket = design.instantiate(crate::rocket::RocketId(0), payload_kg);
     let route = crate::flight::build_route_for_rocket(path, design, &rocket, payload_kg);
@@ -136,9 +145,19 @@ pub fn trip_power_along(
     // Every leg costs at least the day it closes on, so a route of N legs
     // is never shorter than N days however fast the transfers are.
     let flight_days: u32 = route.iter().map(|l| l.total_days().max(1)).sum::<u32>().max(1);
+    let lit = |flight_days| TripPower { flight_days, dark_on_day: None, stranded_on_day: None };
+
+    // A shed stage takes its Δv with it: the flight loop strands a stack
+    // left with too little for the rest of the route, so the preview
+    // does too, the day it happens.
+    let short_after_shed = |rocket: &crate::rocket::Rocket, route: &[crate::flight::FlightLeg], from_leg: usize| {
+        let remaining_route: f64 = route.iter().skip(from_leg).map(|l| l.delta_v_cost).sum();
+        remaining_route > 0.0
+            && rocket.remaining_delta_v(design) < remaining_route * cfg.remaining_route_strand_cut
+    };
 
     let mut day = 0u32;
-    for leg in &route {
+    for (li, leg) in route.iter().enumerate() {
         // Cruise days are billed at the departure end and the closing day
         // at the far end, matching where the flight loop thinks the craft
         // is when it charges each one. A zero-day leg is just the close.
@@ -146,17 +165,28 @@ pub fn trip_power_along(
         let cruise_au = sun_au_at(leg.from.name());
         for _ in 0..cruise_days {
             day += 1;
-            if rocket.run_daily_power_tick(design, cruise_au) {
-                return TripPower { flight_days, dark_on_day: Some(day) };
+            let power = rocket.run_daily_power_tick_shedding(design, cruise_au);
+            if power.dark {
+                return TripPower { dark_on_day: Some(day), ..lit(flight_days) };
+            }
+            if !power.shed.is_empty() && short_after_shed(&rocket, &route, li) {
+                return TripPower { stranded_on_day: Some(day), ..lit(flight_days) };
             }
         }
-        rocket.burn_sequential(design, leg.delta_v_cost, leg.from.name());
+        let burn = rocket.burn_sequential(design, leg.delta_v_cost, leg.from.name());
         day += 1;
-        if rocket.run_daily_power_tick(design, sun_au_at(leg.to.name())) {
-            return TripPower { flight_days, dark_on_day: Some(day) };
+        if burn.dv_achieved < leg.delta_v_cost * cfg.short_burn_strand_cut {
+            return TripPower { stranded_on_day: Some(day), ..lit(flight_days) };
+        }
+        let power = rocket.run_daily_power_tick_shedding(design, sun_au_at(leg.to.name()));
+        if power.dark {
+            return TripPower { dark_on_day: Some(day), ..lit(flight_days) };
+        }
+        if !power.shed.is_empty() && short_after_shed(&rocket, &route, li + 1) {
+            return TripPower { stranded_on_day: Some(day), ..lit(flight_days) };
         }
     }
-    TripPower { flight_days, dark_on_day: None }
+    lit(flight_days)
 }
 
 /// `trip_power_along` for callers that have endpoints rather than a path.
@@ -166,16 +196,17 @@ pub fn trip_power(
     from: &str,
     to: &str,
     payload_kg: f64,
+    bal: &crate::balance_config::BalanceConfig,
 ) -> Option<TripPower> {
     let (path, _) = DELTA_V_MAP.shortest_path_for_rocket(from, to, design, payload_kg)?;
-    Some(trip_power_along(design, &path, payload_kg))
+    Some(trip_power_along(design, &path, payload_kg, bal))
 }
 
 /// Whether `design` can keep its own housekeeping powered for the whole
 /// trip from `from` to `to` carrying `payload_kg`. False when it cannot
 /// fly the route at all.
-pub fn survives_trip(design: &RocketDesign, from: &str, to: &str, payload_kg: f64) -> bool {
-    trip_power(design, from, to, payload_kg).is_some_and(|p| p.survives())
+pub fn survives_trip(design: &RocketDesign, from: &str, to: &str, payload_kg: f64, bal: &crate::balance_config::BalanceConfig) -> bool {
+    trip_power(design, from, to, payload_kg, bal).is_some_and(|p| p.survives())
 }
 
 #[cfg(test)]
@@ -288,7 +319,7 @@ mod tests {
                 "fixture premise: this design reaches {direct}",
             );
             assert!(
-                survives_trip(&bare, "earth_surface", direct, 0.0),
+                survives_trip(&bare, "earth_surface", direct, 0.0, &crate::balance_config::BalanceConfig::default()),
                 "a same-day {direct} delivery is what the default battery covers",
             );
         }
@@ -300,7 +331,7 @@ mod tests {
             "fixture premise: this design can lift mass to MEO",
         );
         assert!(
-            !survives_trip(&bare, "earth_surface", "meo", 0.0),
+            !survives_trip(&bare, "earth_surface", "meo", 0.0, &crate::balance_config::BalanceConfig::default()),
             "no generation means the craft goes dark before it arrives",
         );
 
@@ -314,7 +345,7 @@ mod tests {
             upper.power_sources.push(crate::power::PowerSource::new_solar_panel(demand * 4.0));
         }
         assert!(
-            survives_trip(&solar, "earth_surface", "meo", 0.0),
+            survives_trip(&solar, "earth_surface", "meo", 0.0, &crate::balance_config::BalanceConfig::default()),
             "a panel that outpaces housekeeping keeps it alive the whole way",
         );
     }
@@ -328,7 +359,7 @@ mod tests {
         let bare = simple_two_stage_design();
         let path = ["earth_surface", "gto", "geo"];
 
-        let unpowered = trip_power_along(&bare, &path, 0.0);
+        let unpowered = trip_power_along(&bare, &path, 0.0, &crate::balance_config::BalanceConfig::default());
         assert_eq!(
             unpowered.flight_days, 4,
             "launch day plus three days of apogee raising",
@@ -345,7 +376,7 @@ mod tests {
             let demand = upper.housekeeping_w();
             upper.power_sources.push(crate::power::PowerSource::new_solar_panel(demand * 4.0));
         }
-        let powered = trip_power_along(&solar, &path, 0.0);
+        let powered = trip_power_along(&solar, &path, 0.0, &crate::balance_config::BalanceConfig::default());
         assert_eq!(powered.flight_days, 4, "same route, same duration");
         assert!(powered.survives(), "a panel carries it through the campaign");
     }
@@ -357,13 +388,13 @@ mod tests {
     fn trip_power_counts_the_launch_day_and_names_the_day_it_goes_dark() {
         let bare = simple_two_stage_design();
 
-        let leo = trip_power(&bare, "earth_surface", "leo", 0.0)
+        let leo = trip_power(&bare, "earth_surface", "leo", 0.0, &crate::balance_config::BalanceConfig::default())
             .expect("fixture premise: this design reaches LEO");
         assert_eq!(leo.flight_days, 1, "a single-leg ascent is one day of lights-on");
         assert_eq!(leo.dark_on_day, None, "the default battery covers exactly that");
         assert!(leo.survives());
 
-        let meo = trip_power(&bare, "earth_surface", "meo", 0.0)
+        let meo = trip_power(&bare, "earth_surface", "meo", 0.0, &crate::balance_config::BalanceConfig::default())
             .expect("fixture premise: this design can lift mass to MEO");
         assert!(meo.flight_days > 1, "MEO climbs through LEO, so more than one day");
         assert_eq!(
@@ -373,7 +404,7 @@ mod tests {
         assert!(!meo.survives());
 
         // A route the design cannot fly at all is not a power verdict.
-        assert_eq!(trip_power(&bare, "earth_surface", "mars_surface", 0.0), None);
+        assert_eq!(trip_power(&bare, "earth_surface", "mars_surface", 0.0, &crate::balance_config::BalanceConfig::default()), None);
     }
 
     #[test]

@@ -104,6 +104,10 @@ pub enum GameEvent {
     /// stack apart), as distinct from merely stranded.
     SpacecraftLost { rocket_name: String, location: String, reason: String },
     PowerLost { rocket_name: String, location: String },
+    /// A lower stage let go to keep the rest powered (26_TODO_SWEEP.md
+    /// §5b): dead mass drawing housekeeping the batteries could not
+    /// cover.
+    StageShedForPower { rocket_name: String, stage_name: String },
     /// A flaw fired on a vehicle in flight or parked. `source` is the
     /// part it belongs to ("Engine FC 2", "Rocket Upgoer 1 S2",
     /// "Reactor …"), as the launch popup already shows; an upper
@@ -353,6 +357,8 @@ impl fmt::Display for GameEvent {
             GameEvent::PowerLost { rocket_name, location } =>
                 write!(f, "Power lost: {} stranded at {} (battery exhausted)",
                     rocket_name, location),
+            GameEvent::StageShedForPower { rocket_name, stage_name } =>
+                write!(f, "{}: {} shed to keep the lights on", rocket_name, stage_name),
             GameEvent::MidFlightFlawActivated { rocket_name, source, flaw_description, consequence } => {
                 if source.is_empty() {
                     write!(f, "In-flight flaw on {}: {} ({})", rocket_name, flaw_description, consequence)
@@ -471,6 +477,7 @@ impl GameEvent {
             | GameEvent::SpacecraftUndocked { .. }
             | GameEvent::SpacecraftStranded { .. }
             | GameEvent::PowerLost { .. }
+            | GameEvent::StageShedForPower { .. }
             | GameEvent::MidFlightFlawActivated { .. }
             | GameEvent::CampaignBidPlaced { .. }
             | GameEvent::CampaignAwarded { .. }

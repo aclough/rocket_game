@@ -608,3 +608,85 @@ fn a_leo_launch_on_the_first_arrives_delivers_and_checks_power_on_the_first() {
         "arrival day should cost exactly one housekeeping day ({one_day_kwd} kWd), drained {drained}",
     );
 }
+
+/// The three-stage fixture with a panel on its top stage only, sized for
+/// that stage alone, and a top stage big enough to finish a lunar
+/// transfer by itself.
+fn lit_top_stage_design(top_propellant_kg: f64) -> RocketDesign {
+    let (mut design, _) = make_three_stage_design();
+    let top = &mut design.stage_groups[2][0];
+    top.propellant_mass_kg = top_propellant_kg;
+    let demand = top.housekeeping_w();
+    top.power_sources.push(crate::power::PowerSource::new_solar_panel(demand * 1.2));
+    design
+}
+
+/// 26_TODO_SWEEP.md §5b: on the way to lunar orbit the second stage,
+/// unpowered and still holding propellant, drains the stack; it is shed
+/// as a separation on the way and the lit top stage finishes the trip.
+/// The preview says the same of the design.
+#[test]
+fn a_flight_sheds_a_dark_lower_stage_and_arrives() {
+    let design = lit_top_stage_design(4_000.0);
+    let mut gs = GameState::new("Test".into(), 1);
+    let bal = gs.balance.clone();
+    let power = crate::rocket_perf::trip_power(&design, "earth_surface", "lunar_orbit", 100.0, &bal).expect("routable");
+    assert!(power.survives(), "the preview: {power:?}");
+
+    gs.player_company.engine_projects = make_three_stage_design().1;
+    for ep in &mut gs.player_company.engine_projects { ep.flaws.clear(); }
+    let rp = RocketProject::new(RocketProjectId(1), design.clone(), &gs.balance);
+    let design_id = rp.design.id;
+    gs.player_company.rocket_projects.push(rp);
+    let item_id = crate::manufacturing::InventoryItemId(10);
+    gs.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+        stage_costs: Vec::new(), stage_flights: Vec::new(),
+        item_id, rocket_project_id: RocketProjectId(1), design_id, rocket_name: "Shelf".into(),
+        build_cost: 0.0, revision: 0, rocket_flaws: Vec::new(), grounded_until: None, stage_engine_flaws: Vec::new(),
+    });
+    let (_, record) = gs.launch_rocket(item_id, "lunar_orbit", vec![Payload::TestMass { mass_kg: 100.0 }], true).expect("launched");
+    assert!(record.is_none(), "{record:?}");
+
+    let mut all = Vec::new();
+    for _ in 0..12 {
+        all.extend(gs.advance_day());
+        if gs.active_flights.is_empty() { break; }
+    }
+    let shed: Vec<&String> = all.iter().filter_map(|e| match e {
+        GameEvent::StageShedForPower { stage_name, .. } => Some(stage_name), _ => None,
+    }).collect();
+    assert_eq!(shed, vec!["S2"], "the unpowered second stage went: {all:?}");
+    assert!(all.iter().any(|e| matches!(e, GameEvent::FlightArrived { destination, .. } if destination.contains("Lunar"))), "{all:?}");
+    assert!(!all.iter().any(|e| matches!(e, GameEvent::SpacecraftStranded { .. } | GameEvent::PowerLost { .. })), "{all:?}");
+    let sc = gs.spacecraft.last().expect("parked in lunar orbit");
+    assert_eq!(sc.location.name(), "lunar_orbit");
+    assert!(!sc.rocket.stage_states[1][0].attached && sc.rocket.stage_states[2][0].attached);
+
+    // A top stage too small to finish alone: shedding saves the lights,
+    // not the mission, and the preview says so before the launch.
+    let short = lit_top_stage_design(1_000.0);
+    let power = crate::rocket_perf::trip_power(&short, "earth_surface", "lunar_orbit", 100.0, &bal).expect("routable");
+    assert!(!power.survives() && power.stranded_on_day.is_some() && power.dark_on_day.is_none(), "{power:?}");
+}
+
+/// A craft parked at its destination sheds the same way (Q12): a
+/// transfer stage kept to LEO with no power of its own is let go, and
+/// the spacecraft stays.
+#[test]
+fn a_parked_spacecraft_sheds_a_dark_lower_stage() {
+    let design = lit_top_stage_design(1_000.0);
+    let mut gs = GameState::new("Test".into(), 1);
+    let mut rocket = design.instantiate(crate::rocket::RocketId(7), 0.0);
+    rocket.jettison_stage(0, 0);
+    gs.spacecraft.push(crate::game_state::Spacecraft {
+        id: crate::game_state::SpacecraftId(7), name: "Kept".into(), rocket, design: design.clone(),
+        location: crate::location::LocationId::of("leo"), rocket_project_id: RocketProjectId(1),
+        payloads: Vec::new(), rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
+    });
+    let mut all = Vec::new();
+    for _ in 0..6 { all.extend(gs.advance_day()); }
+    assert!(all.iter().any(|e| matches!(e, GameEvent::StageShedForPower { stage_name, .. } if stage_name == "S2")), "{all:?}");
+    assert!(!all.iter().any(|e| matches!(e, GameEvent::PowerLost { .. })), "{all:?}");
+    let sc = gs.spacecraft.iter().find(|s| s.name == "Kept").expect("still parked");
+    assert!(!sc.rocket.stage_states[1][0].attached && sc.rocket.stage_states[2][0].attached);
+}

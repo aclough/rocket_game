@@ -6,6 +6,16 @@ use crate::stage::Stage;
 
 use super::{Rocket, RocketDesign};
 
+/// What a day of power did to a flying stack
+/// (`Rocket::run_daily_power_tick_shedding`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerDay {
+    /// The groups let go to keep the lights on, lowest first.
+    pub shed: Vec<usize>,
+    /// Dark anyway: what remained could not keep itself lit.
+    pub dark: bool,
+}
+
 /// Effective steady-state output of one power source on a given stage.
 /// Same as `PowerSource::steady_output_w` except fuel cells return 0 if
 /// the host stage's engine has propellant the cell can't burn (solid
@@ -206,6 +216,38 @@ impl Rocket {
         drained < deficit_kwd - 1e-9
     }
 
+    /// One day of power with the hand-over (26_TODO_SWEEP.md §5b): a
+    /// stack that would go dark lets go of its lowest attached group —
+    /// dead mass drawing housekeeping, propellant or not — and asks
+    /// again of what is left, until it keeps its lights or one group
+    /// remains. A dry run on a copy decides each shed: the tick that
+    /// fails drains every battery it can reach, so deciding after it
+    /// would find the upper stage's battery already flat. Then the day
+    /// is charged to the stack that survives.
+    pub fn run_daily_power_tick_shedding(
+        &mut self, design: &RocketDesign, sun_distance_au: f64,
+    ) -> PowerDay {
+        let mut shed = Vec::new();
+        loop {
+            let mut dry = self.clone();
+            if !dry.run_daily_power_tick(design, sun_distance_au) {
+                break;
+            }
+            let mut groups: Vec<usize> = self.attached_stages(design).map(|(gi, ..)| gi).collect();
+            groups.dedup();
+            if groups.len() < 2 {
+                break;
+            }
+            let lowest = groups[0];
+            for si in 0..design.stage_groups[lowest].len() {
+                self.jettison_stage(lowest, si);
+            }
+            shed.push(lowest);
+        }
+        let dark = self.run_daily_power_tick(design, sun_distance_au);
+        PowerDay { shed, dark }
+    }
+
     /// Steady supply from the attached stages' solar / RTG / reactor.
     fn free_supply_w(&self, design: &RocketDesign, sun_distance_au: f64) -> f64 {
         free_supply_w(self.attached_stages(design).map(|(_, _, s, _)| s), sun_distance_au)
@@ -301,6 +343,7 @@ impl Rocket {
 
 #[cfg(test)]
 mod tests {
+    use super::PowerDay;
     use crate::rocket::*;
     use crate::engine::*;
     use crate::propellant::Propellant;
@@ -625,5 +668,55 @@ mod tests {
             "1 AU should be full thrust, got {} of nominal {}", t_1au, nominal);
         assert!(t_3au < nominal * 0.3,
             "3 AU should be heavily derated, got {} of nominal {}", t_3au, nominal);
+    }
+
+    /// Two groups: a lower stage with nothing but its default battery and
+    /// propellant still aboard, an upper stage whose panel keeps itself.
+    fn two_group_design(upper_panel: bool) -> RocketDesign {
+        use crate::power::PowerSource;
+        let stage = |id: u64, thrust: f64, prop: f64, structural: f64| Stage {
+            id: StageId(id), name: format!("S{id}"),
+            engine: kerolox_engine(id, thrust, 500.0, 300.0), engine_count: 1,
+            propellant_mass_kg: prop, structural_mass_kg: structural,
+            fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+        };
+        let s1 = stage(1, 1_000_000.0, 50_000.0, 3_000.0);
+        let mut s2 = stage(2, 100_000.0, 5_000.0, 400.0);
+        if upper_panel {
+            let demand = s2.housekeeping_w();
+            // Enough for itself, not for the stack below it.
+            s2.power_sources.push(PowerSource::new_solar_panel(demand * 1.2));
+        }
+        RocketDesign { id: RocketDesignId(1), name: "Two".into(), stage_groups: vec![vec![s1], vec![s2]] }
+    }
+
+    /// 26_TODO_SWEEP.md §5b: a stack that would go dark sheds its lowest
+    /// group — propellant and all — and lives on what is left; with
+    /// nothing up top to live on it is dark anyway.
+    #[test]
+    fn a_stack_going_dark_sheds_its_lowest_group_first() {
+        let design = two_group_design(true);
+        let mut rocket = design.instantiate(RocketId(1), 0.0);
+        let first = rocket.run_daily_power_tick_shedding(&design, 1.0);
+        assert_eq!(first, PowerDay { shed: vec![], dark: false }, "the first day runs on the reserves");
+        let shed_day = (2..=5).find_map(|day| {
+            let d = rocket.run_daily_power_tick_shedding(&design, 1.0);
+            assert!(!d.dark, "day {day}: {d:?}");
+            (!d.shed.is_empty()).then_some((day, d))
+        }).expect("the reserves run out within days");
+        assert_eq!(shed_day.1, PowerDay { shed: vec![0], dark: false }, "the lower stage goes, the panel keeps the rest");
+        assert!(!rocket.stage_states[0][0].attached && rocket.stage_states[1][0].attached);
+        assert!(design.stage_groups[0][0].propellant_mass_kg > 0.0, "premise: it still had propellant (Q5: any stage)");
+        for _ in 0..30 {
+            assert!(!rocket.run_daily_power_tick_shedding(&design, 1.0).dark, "and stays lit on its own");
+        }
+
+        let bare = two_group_design(false);
+        let mut rocket = bare.instantiate(RocketId(2), 0.0);
+        let dark_day = (1..=5).find_map(|_| {
+            let d = rocket.run_daily_power_tick_shedding(&bare, 1.0);
+            d.dark.then_some(d)
+        }).expect("nothing generating: dark within days");
+        assert_eq!(dark_day, PowerDay { shed: vec![0], dark: true }, "shed, and dark anyway: the last group cannot be shed");
     }
 }

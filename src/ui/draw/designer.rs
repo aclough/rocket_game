@@ -101,7 +101,7 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 // answer costs no extra search — and it is the same check
                 // the contract list colours by, so the two agree.
                 let power = rocket_perf::trip_power_along(
-                    &temp_design, &path, state.payload_kg,
+                    &temp_design, &path, state.payload_kg, &app.game.balance,
                 );
                 // Calendar days from launch to arrival. `flight_days`
                 // counts the launch day itself, and a same-day run to LEO
