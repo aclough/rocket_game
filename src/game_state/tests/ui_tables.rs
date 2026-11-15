@@ -84,3 +84,32 @@ fn power_flips_the_table_verdict_without_moving_the_payload() {
     assert!(!before[0].survives, "premise: bare can't stay alive to MEO");
     assert!(after[0].survives, "a panel keeps the lights on the whole way");
 }
+
+/// Contracts read soonest-closing first: the market's list within each
+/// market (the tab's headers and the selection index both follow the
+/// list), the held list by deadline (the launch picker shows it as is).
+#[test]
+fn contracts_sort_by_when_they_close() {
+    use crate::contract::{ContractId, MarketId};
+    let mut gs = GameState::with_money("Test".into(), 1_000_000_000.0, 42);
+    let base = crate::contract::test_support::solicitation_fixture();
+    let day = |m: u32, d: u32| GameDate::new(2001, m, d);
+    let mk = |id: u64, market: u64, bid: Option<GameDate>, deadline: GameDate| Contract {
+        id: ContractId(id), market_id: MarketId(market), bid_deadline: bid, deadline, ..base.clone()
+    };
+    gs.available_contracts = vec![
+        mk(1, 1, Some(day(9, 1)), day(12, 1)),   // market 1, closes Sep
+        mk(2, 0, None, day(10, 1)),              // market 0, pre-priced, closes at its Oct deadline
+        mk(3, 0, Some(day(4, 1)), day(12, 1)),   // market 0, closes Apr
+        mk(4, 1, Some(day(3, 1)), day(12, 1)),   // market 1, closes Mar
+    ];
+    gs.sort_available_contracts();
+    let order: Vec<u64> = gs.available_contracts.iter().map(|c| c.id.0).collect();
+    assert_eq!(order, vec![3, 2, 4, 1], "by market, then by the day each leaves it");
+
+    gs.player_company.add_active_contract(mk(10, 0, None, day(11, 1)));
+    gs.player_company.add_active_contract(mk(11, 0, None, day(5, 1)));
+    gs.player_company.add_active_contract(mk(12, 0, None, day(8, 1)));
+    let held: Vec<u64> = gs.player_company.active_contracts.iter().map(|c| c.id.0).collect();
+    assert_eq!(held, vec![11, 12, 10], "the flight owed soonest on top");
+}

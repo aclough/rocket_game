@@ -268,6 +268,15 @@ impl Company {
 }
 
 impl Company {
+    /// Take on a contract: the held list stays in deadline order, so the
+    /// launch picker shows the flight owed soonest first
+    /// (26_TODO_SWEEP.md §1). Ties by id, so the order is stable across
+    /// a save.
+    pub fn add_active_contract(&mut self, contract: Contract) {
+        self.active_contracts.push(contract);
+        self.active_contracts.sort_by_key(|c| (c.deadline, c.id.0));
+    }
+
     /// Buy a recovery ship (25_3_REUSE.md §2.3): one more place for a
     /// downrange flyback to land.
     pub fn buy_recovery_ship(&mut self, balance_cfg: &BalanceConfig) -> Option<GameEvent> {

@@ -142,6 +142,13 @@ impl Contract {
     pub fn is_solicitation(&self) -> bool {
         self.bid_deadline.is_some()
     }
+
+    /// The day this contract leaves the market: a solicitation closes
+    /// at its bid date, a pre-priced contract at its deadline. What the
+    /// Contracts tab orders by within a market (26_TODO_SWEEP.md §1).
+    pub fn closes_on(&self) -> GameDate {
+        self.bid_deadline.unwrap_or(self.deadline)
+    }
 }
 
 /// One observed award outcome — the player's price-discovery data.

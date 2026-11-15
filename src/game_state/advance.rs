@@ -290,8 +290,7 @@ impl GameState {
             self.available_contracts.extend(cs);
         }
         if generated > 0 {
-            // Sort by market ID so display order matches selection order
-            self.available_contracts.sort_by_key(|c| c.market_id.0);
+            self.sort_available_contracts();
             self.emit(events, GameEvent::ContractsRefreshed { count: generated });
         }
     }

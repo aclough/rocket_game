@@ -87,7 +87,7 @@ impl GameState {
                             contract_name: c.name.clone(),
                             amount: c.payment,
                         };
-                        self.player_company.active_contracts.push(c);
+                        self.player_company.add_active_contract(c);
                         self.emit(events, evt);
                     }
                     Some(ci) => {
@@ -581,7 +581,7 @@ impl GameState {
                         contract_name: c.name.clone(),
                         amount: bid,
                     };
-                    self.player_company.active_contracts.push(c);
+                    self.player_company.add_active_contract(c);
                     self.emit(events, evt);
                     // Winning a contract is a decision point (schedule
                     // the launch, adjust rules) — stop the clock.
@@ -893,6 +893,14 @@ impl GameState {
             .fold(1.0, f64::max)
     }
 
+    /// The market's order: by market, so the Contracts tab's headers
+    /// group them and the selection index is the list index, then by
+    /// the day each leaves the market, soonest first (26_TODO_SWEEP.md
+    /// §1), then deadline and id so the order is total.
+    pub fn sort_available_contracts(&mut self) {
+        self.available_contracts.sort_by_key(|c| (c.market_id.0, c.closes_on(), c.deadline, c.id.0));
+    }
+
     /// Accept a pre-priced contract from the available market
     /// (campaign missions and pre-M3 saves). Solicitations must be
     /// bid on instead — see [`GameState::place_bid`].
@@ -905,7 +913,7 @@ impl GameState {
         let mut c = self.available_contracts.remove(index);
         let name = c.name.clone();
         c.status = contract::ContractStatus::Accepted;
-        self.player_company.active_contracts.push(c);
+        self.player_company.add_active_contract(c);
         let evt = GameEvent::ContractAccepted { contract_name: name };
         self.log(evt.clone());
         Some(evt)
