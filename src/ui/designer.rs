@@ -84,6 +84,11 @@ pub enum DesignerMode {
     Modify {
         project_id: crate::rocket_project::RocketProjectId,
     },
+    /// A new project on `parent`'s drawings (26_1_VARIANTS.md): every
+    /// edit open, the parent's flaws inherited by hardware on `[D]`.
+    Variant {
+        parent: crate::rocket_project::RocketProjectId,
+    },
 }
 
 /// Shared state for the rocket designer screen.
@@ -146,6 +151,26 @@ impl RocketDesignerState {
         project: &crate::rocket_project::RocketProject,
         company: &crate::game_state::Company,
     ) -> Self {
+        Self::on_project(project, company, DesignerMode::Modify { project_id: project.project_id })
+    }
+
+    /// Open the designer on a variant of `project` (26_1_VARIANTS.md):
+    /// pre-filled the same way, every edit open, named after the parent
+    /// until the player renames it.
+    pub fn variant_of(
+        project: &crate::rocket_project::RocketProject,
+        company: &crate::game_state::Company,
+    ) -> Self {
+        let mut state = Self::on_project(project, company, DesignerMode::Variant { parent: project.project_id });
+        state.rocket_name = format!("{} B", project.design.name);
+        state
+    }
+
+    fn on_project(
+        project: &crate::rocket_project::RocketProject,
+        company: &crate::game_state::Company,
+        mode: DesignerMode,
+    ) -> Self {
         let stage_groups = project.design.stage_groups.clone();
         let max_id = stage_groups.iter().flatten()
             .map(|s| s.id.0).max().unwrap_or(0);
@@ -157,7 +182,7 @@ impl RocketDesignerState {
                 .collect())
             .collect();
         Self {
-            mode: DesignerMode::Modify { project_id: project.project_id },
+            mode,
             rocket_name: project.design.name.clone(),
             stage_groups,
             engine_sources,
@@ -174,6 +199,14 @@ impl RocketDesignerState {
     /// True when the designer is in Modify mode.
     pub fn is_modify(&self) -> bool {
         matches!(self.mode, DesignerMode::Modify { .. })
+    }
+
+    /// The parent, when the designer is making a variant.
+    pub fn variant_parent(&self) -> Option<crate::rocket_project::RocketProjectId> {
+        match self.mode {
+            DesignerMode::Variant { parent } => Some(parent),
+            _ => None,
+        }
     }
 
     /// Total number of individual stages across all groups.
@@ -826,37 +859,24 @@ impl App {
                         self.game.log(evt);
                         self.status_message = Some(summary);
                     }
+                } else if let DesignerMode::Variant { parent } = state.mode {
+                    let name = state.rocket_name.clone();
+                    let stage_groups = state.stage_groups.clone();
+                    self.promote_created_engines(&state);
+                    self.exit_modal();
+                    match self.game.start_rocket_variant(parent, name, stage_groups) {
+                        Some(evt) => {
+                            let summary = format!("{}", evt);
+                            self.game.log(evt);
+                            self.status_message = Some(summary);
+                        }
+                        None => self.status_message = Some("The parent's design must be complete first".into()),
+                    }
                 } else {
                     let name = state.rocket_name.clone();
                     let stage_groups = state.stage_groups.clone();
-                    // Promote any Proposed engines this session created
-                    // that are actually referenced by a stage. Anything
-                    // created but unreferenced (e.g. the player started
-                    // designing an engine, then replaced its stage with
-                    // a different engine) is cleaned up.
-                    let referenced: std::collections::HashSet<crate::engine_project::EngineProjectId> =
-                        state.engine_sources.iter().flatten()
-                            .filter_map(|s| match s {
-                                EngineSource::PlayerDesign(id) => Some(*id),
-                                _ => None,
-                            })
-                            .collect();
-                    let created = state.created_engine_projects.clone();
+                    self.promote_created_engines(&state);
                     self.exit_modal();
-                    for id in &created {
-                        if referenced.contains(id) {
-                            if let Some(engine_name) = self.game.player_company
-                                .promote_proposed(ProjectRef::Engine(*id))
-                            {
-                                self.game.log(crate::event::GameEvent::project(
-                                    crate::project::ProjectKind::Engine, engine_name,
-                                    crate::event::ProjectEvent::DesignStarted,
-                                ));
-                            }
-                        } else {
-                            self.game.player_company.delete_proposed(ProjectRef::Engine(*id));
-                        }
-                    }
                     self.create_rocket_project(name, stage_groups);
                 }
             }
@@ -1123,6 +1143,34 @@ impl App {
             engines.push((EngineSource::Contracted(ce.id), ce.design.clone()));
         }
         engines
+    }
+
+    /// Promote any Proposed engines this designer session created that
+    /// a stage actually references. Anything created but unreferenced
+    /// (the player started designing an engine, then replaced its stage
+    /// with a different engine) is cleaned up.
+    fn promote_created_engines(&mut self, state: &RocketDesignerState) {
+        let referenced: std::collections::HashSet<crate::engine_project::EngineProjectId> =
+            state.engine_sources.iter().flatten()
+                .filter_map(|s| match s {
+                    EngineSource::PlayerDesign(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+        for id in &state.created_engine_projects {
+            if referenced.contains(id) {
+                if let Some(engine_name) = self.game.player_company
+                    .promote_proposed(ProjectRef::Engine(*id))
+                {
+                    self.game.log(crate::event::GameEvent::project(
+                        crate::project::ProjectKind::Engine, engine_name,
+                        crate::event::ProjectEvent::DesignStarted,
+                    ));
+                }
+            } else {
+                self.game.player_company.delete_proposed(ProjectRef::Engine(*id));
+            }
+        }
     }
 
     /// Create a rocket project from the designer flow.

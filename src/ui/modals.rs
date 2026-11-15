@@ -918,6 +918,7 @@ pub(super) mod help_tests {
                 let label = binding.keys.split(" / ").next().unwrap();
                 let key = match label {
                     "Shift+M" => KeyCode::Char('M'),
+                    "Shift+V" => KeyCode::Char('V'),
                     "+" => KeyCode::Char('+'),
                     "-" => KeyCode::Char('-'),
                     l if l.chars().count() == 1 => {

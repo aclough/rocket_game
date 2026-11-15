@@ -1,3 +1,2 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-[] Variants.  Create a new rocket via modification

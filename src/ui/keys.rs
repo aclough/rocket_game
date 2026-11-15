@@ -127,6 +127,9 @@ const ROCKETS: &[KeyBinding] = &[
     // which "Shift+M" on its own does not.
     on_item("Shift+M", Some("[M] Modify"),
         "Modify the design (propellant and power only)"),
+    // Hint left to the `?` modal: the Rockets bar is at its width.
+    on_item("Shift+V", None,
+        "Start a variant: a new design that inherits this one's flaws"),
     // Modal-only. Hiring engineering teams is the same action the
     // Engines pane already advertises, and the rocket-specific keys
     // are worth more of a line this narrow.

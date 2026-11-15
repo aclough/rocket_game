@@ -388,6 +388,11 @@ pub(super) fn draw_rockets_tab(frame: &mut Frame, app: &App, area: Rect, border_
             "      {} stages, {} engines    Complexity: {}",
             total_stages, total_engines, project.complexity,
         )));
+        if let Some(parent) = project.variant_of {
+            let parent_name = company.rocket_projects.iter()
+                .find(|p| p.project_id == parent).map_or("a retired design", |p| p.design.name.as_str());
+            lines.push(Line::from(format!("      Variant of {parent_name}: flaws found on either are found on both")));
+        }
 
         // Show engines used per stage group
         let seen_engines = company.engine_usage(&project.design);

@@ -264,6 +264,19 @@ impl App {
                 ));
                 self.enter_modal(InputMode::designer(state));
             }
+            (ProjectKind::Rocket, KeyCode::Char('V')) => {
+                // A variant of the selected project (26_1_VARIANTS.md):
+                // the designer on its drawings with every edit open.
+                let Some(ProjectRef::Rocket(pid)) = selected else { return };
+                let Some(project) = self.game.player_company.rocket_projects.iter()
+                    .find(|p| p.project_id == pid) else { return };
+                if !project.flaws_drawn {
+                    self.status_message = Some("A variant needs a complete design to inherit from".into());
+                    return;
+                }
+                let state = Box::new(RocketDesignerState::variant_of(project, &self.game.player_company));
+                self.enter_modal(InputMode::designer(state));
+            }
             (ProjectKind::Rocket, KeyCode::Char('m')) if index.is_some() => {
                 // Cycle auto-build target: 0 → 1 → 2 → 3 → 0
                 match self.game.player_company.cycle_auto_build_target(index.unwrap_or(usize::MAX)) {

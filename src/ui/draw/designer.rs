@@ -476,6 +476,10 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
 
     let title = if state.is_modify() {
         format!(" Rocket Designer — Modify \"{}\" ", state.rocket_name)
+    } else if let Some(parent) = state.variant_parent() {
+        let parent_name = app.game.player_company.rocket_projects.iter()
+            .find(|p| p.project_id == parent).map_or("?", |p| p.design.name.as_str());
+        format!(" Rocket Designer — Variant \"{}\" of {} ", state.rocket_name, parent_name)
     } else {
         format!(" Rocket Designer: \"{}\" ", state.rocket_name)
     };

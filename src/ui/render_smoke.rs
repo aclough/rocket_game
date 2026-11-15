@@ -129,6 +129,9 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
     vec![
         ("help", InputMode::Help { tab: Tab::Overview }),
         ("designer help", InputMode::designer_with(state(), DesignerSubMode::Help)),
+        ("designer variant", InputMode::designer(Box::new(RocketDesignerState::variant_of(
+            &company.rocket_projects[0], company,
+        )))),
         ("intro", InputMode::Intro),
         ("guide first", InputMode::Guide { achieved: None, next: crate::guide::StepId::FirstEngine }),
         ("guide step", InputMode::Guide {
