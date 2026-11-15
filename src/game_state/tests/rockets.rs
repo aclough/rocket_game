@@ -443,7 +443,7 @@ fn edl_hardware_is_its_own_opportunity_for_flaws() {
     top.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
     assert_eq!(lander.edl_flaw_complexity(&gs.balance), w.landing_burn + w.legs + w.heat_shield + w.canopy, "and a shield and a canopy");
     let changes = super::super::modification_changes(&design.stage_groups, &lander.stage_groups);
-    assert_eq!(changes, vec![(1.0, Words::Edl); 4], "four full changes on the way down, not a resize: {changes:?}");
+    assert_eq!(changes, vec![(2, 1.0, Words::Edl); 4], "four full changes on the way down, on the top group, not a resize: {changes:?}");
 
     // The EDL complexity draws flaws on the way down, on top of the
     // ascent's, which are what they were.
@@ -475,16 +475,16 @@ fn modification_flaw_rolls_scale_with_the_changes_made() {
     // A resized tank is half a change.
     let mut resized = old.clone();
     resized[0][0].propellant_mass_kg *= 1.1;
-    assert_eq!(super::super::modification_changes(&old, &resized), vec![(0.5, Words::Any)]);
+    assert_eq!(super::super::modification_changes(&old, &resized), vec![(0, 0.5, Words::Any)]);
     // A new engine on an old stage (Falcon 1 flight 3) is one change,
     // and another engine on the stage is another.
     let mut re_engined = old.clone();
     re_engined[1][0].engine = engine_projects[1].design.clone();
     re_engined[0][0].engine_count += 1;
-    assert_eq!(super::super::modification_changes(&old, &re_engined), vec![(1.0, Words::Any); 2]);
+    assert_eq!(super::super::modification_changes(&old, &re_engined), vec![(0, 1.0, Words::Any), (1, 1.0, Words::Any)]);
     // Dropping the third stage is a change too.
     let mut dropped = old.clone();
     dropped.pop();
-    assert_eq!(super::super::modification_changes(&old, &dropped), vec![(1.0, Words::Any)]);
+    assert_eq!(super::super::modification_changes(&old, &dropped), vec![(2, 1.0, Words::Any)]);
 }
 

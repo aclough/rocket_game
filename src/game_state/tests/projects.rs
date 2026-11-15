@@ -510,3 +510,119 @@ fn launches_credit_flight_heritage_to_engine_designs() {
     // gains exactly one flight even though the booster stage has two.
     assert_eq!(after.iter().zip(&before).map(|(a, b)| a - b).collect::<Vec<_>>(), vec![1, 1]);
 }
+
+/// A parent past its design, with four hand-made flaws: one on each
+/// group and one endurance flaw, the second group's already found.
+fn parent_with_flaws(gs: &mut GameState) -> RocketProjectId {
+    use crate::flaw::{Flaw, FlawConsequence, FlawExposure, FlawId, FlawPhase, FlawTrigger};
+    let (design, engine_projects) = make_three_stage_design();
+    gs.player_company.engine_projects = engine_projects;
+    let id = gs.player_company.next_rocket_project_id.mint();
+    let mut rp = RocketProject::new(id, design, &gs.balance);
+    rp.status = crate::project::DesignStatus::Testing { work_completed: 0.0 };
+    rp.flaws_drawn = true;
+    let flaw = |id: u64, group: Option<usize>, discovered: bool| Flaw {
+        id: FlawId(id), description: format!("flaw {id}"), consequence: FlawConsequence::PerformanceDegradation(0.01),
+        activation_chance: 0.1, discovery_roll: 0.5, discovered,
+        trigger: if group.is_none() { FlawTrigger::PerDay } else { FlawTrigger::PerFlight },
+        phase: if group.is_none() { FlawPhase::Endurance } else { FlawPhase::Burn },
+        stage_group: group, exposure: FlawExposure::Analysis, arms: Default::default(),
+    };
+    rp.flaws = vec![flaw(1, Some(0), false), flaw(2, Some(1), true), flaw(3, Some(2), false), flaw(4, None, false)];
+    gs.player_company.next_flaw_id = crate::id::IdAllocator::starting_at(100);
+    gs.player_company.rocket_projects.push(rp);
+    *gs.player_company.rocket_build_counts.entry(gs.player_company.rocket_projects[0].design.id).or_insert(0) = 7;
+    id
+}
+
+/// 26_1_VARIANTS.md §2.2: a variant inherits the parent's flaws by
+/// hardware. A resize keeps every group's, found as found and hidden as
+/// hidden, with their ids; the learning curve starts over; the parent
+/// is untouched; the design work is the modification's fraction.
+#[test]
+fn a_variant_with_a_resized_stage_carries_every_flaw() {
+    let mut gs = GameState::new("Test".into(), 1);
+    let parent = parent_with_flaws(&mut gs);
+    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    groups[1][0].propellant_mass_kg *= 1.2;
+    let evt = gs.start_rocket_variant(parent, "Stretch".into(), groups).expect("started");
+    assert!(evt.to_string().contains("variant of"), "{evt}");
+
+    let variant = gs.player_company.rocket_projects.last().unwrap();
+    assert_eq!(variant.variant_of, Some(parent));
+    assert!(variant.flaws_drawn, "nothing drawn afresh at completion");
+    let ids: Vec<u64> = variant.flaws.iter().map(|f| f.id.0).collect();
+    for id in 1..=4 {
+        assert!(ids.contains(&id), "flaw {id} carried: {ids:?}");
+    }
+    let found = variant.flaws.iter().find(|f| f.id.0 == 2).unwrap();
+    assert!(found.discovered, "found on the parent, found on the variant");
+    assert!(variant.flaws.iter().filter(|f| f.id.0 != 2).all(|f| !f.discovered));
+    // A resize may roll one more (the modification's chance); nothing
+    // else is new.
+    assert!(variant.flaws.iter().all(|f| f.id.0 <= 4 || f.id.0 >= 100), "{ids:?}");
+    assert!(variant.flaws.len() <= 5, "{ids:?}");
+
+    let full = gs.balance.work.rocket_design_work_required(variant.complexity);
+    let crate::project::DesignStatus::InDesign { work_required, .. } = variant.status else { panic!("{:?}", variant.status) };
+    assert!((work_required - full * gs.balance.work.rocket_modification_work_fraction).abs() < 1e-9);
+    assert_eq!(gs.player_company.rocket_build_counts.get(&variant.design.id).copied().unwrap_or(0), 0, "the learning curve starts over");
+
+    let parent = &gs.player_company.rocket_projects[0];
+    assert_eq!(parent.flaws.len(), 4, "the parent is untouched");
+    assert_eq!(gs.player_company.rocket_build_counts[&parent.design.id], 7);
+}
+
+/// A group with a different engine count is new hardware: it carries
+/// none of the parent's flaws and draws its own as a new design would;
+/// the other groups carry the parent's. The parent cannot be a variant's
+/// parent before its flaws are drawn.
+#[test]
+fn a_variant_with_a_re_engined_stage_draws_that_stage_afresh() {
+    let mut gs = GameState::new("Test".into(), 1);
+    let parent = parent_with_flaws(&mut gs);
+    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    groups[1][0].engine_count += 1;
+    gs.start_rocket_variant(parent, "Heavy".into(), groups).expect("started");
+    let variant = gs.player_company.rocket_projects.last().unwrap();
+    let carried: Vec<u64> = variant.flaws.iter().map(|f| f.id.0).filter(|id| *id < 100).collect();
+    assert_eq!(carried, vec![1, 3, 4], "the first and third groups' and the endurance flaw: {carried:?}");
+    for f in variant.flaws.iter().filter(|f| f.id.0 >= 100) {
+        assert_eq!(f.stage_group, Some(1), "a new flaw is the new group's: {f:?}");
+    }
+
+    let mut gs = GameState::new("Test".into(), 1);
+    let parent = parent_with_flaws(&mut gs);
+    gs.player_company.rocket_projects[0].flaws_drawn = false;
+    let groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    assert!(gs.start_rocket_variant(parent, "Early".into(), groups).is_none(), "nothing to inherit yet");
+}
+
+/// 26_1_VARIANTS.md §2.2, the shared pool: a flaw found on either project
+/// of a family is found on the other the next day, quietly; a revision
+/// removing it from one leaves the other's copy, found.
+#[test]
+fn a_family_shares_its_discoveries_but_not_its_revisions() {
+    let mut gs = GameState::new("Test".into(), 1);
+    let parent = parent_with_flaws(&mut gs);
+    let groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    gs.start_rocket_variant(parent, "Twin".into(), groups).expect("started");
+    let variant = gs.player_company.rocket_projects[1].project_id;
+    let flaw = |gs: &GameState, pid: RocketProjectId, id: u64| gs.player_company.rocket_projects.iter()
+        .find(|p| p.project_id == pid).unwrap().flaws.iter().find(|f| f.id.0 == id).cloned();
+    assert!(!flaw(&gs, variant, 1).unwrap().discovered && !flaw(&gs, parent, 3).unwrap().discovered, "premise");
+
+    // Found on the parent (testing), found on the variant (a flight).
+    gs.player_company.rocket_projects[0].flaws.iter_mut().find(|f| f.id.0 == 1).unwrap().discovered = true;
+    gs.player_company.rocket_projects[1].flaws.iter_mut().find(|f| f.id.0 == 3).unwrap().discovered = true;
+    let events = gs.advance_day();
+    assert!(flaw(&gs, variant, 1).unwrap().discovered, "found on the parent, found on the variant");
+    assert!(flaw(&gs, parent, 3).unwrap().discovered, "and the other way");
+    assert!(!events.iter().any(|e| e.to_string().contains("flaw 1") || e.to_string().contains("flaw 3")), "quietly: {events:?}");
+
+    // Fixed on the parent: the variant keeps its own copy, found.
+    gs.player_company.rocket_projects[0].flaws.retain(|f| f.id.0 != 1);
+    gs.advance_day();
+    assert!(flaw(&gs, parent, 1).is_none());
+    assert!(flaw(&gs, variant, 1).is_some_and(|f| f.discovered), "its own hardware to change");
+}

@@ -292,14 +292,18 @@ pub(crate) fn realize_world_markets(
 }
 
 
-/// What a modification changed, one weight per change: 1 for a stage
-/// added, removed, re-engined or given a different engine count; 0.5
-/// for a stage only resized (tankage, structure, fairing, power).
+/// One change a modification made: the group it is in, its weight (1
+/// for a stage added, removed, re-engined or given a different engine
+/// count; 0.5 for a stage only resized — tankage, structure, fairing,
+/// power) and the words its flaw, if it rolls one, is drawn from.
+type Change = (usize, f64, crate::flaw::Words);
+
+/// What a modification changed, one entry per change.
 fn modification_changes(
     old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
-) -> Vec<(f64, crate::flaw::Words)> {
+) -> Vec<Change> {
     use crate::flaw::Words;
-    let mut changes = Vec::new();
+    let mut changes: Vec<Change> = Vec::new();
     let groups = old.len().max(new.len());
     for gi in 0..groups {
         let (og, ng) = (old.get(gi), new.get(gi));
@@ -326,18 +330,18 @@ fn modification_changes(
                         a.legs.is_some() != b.legs.is_some(),
                     ].iter().filter(|c| **c).count();
                     // A change to the way down rolls a flaw on the way down.
-                    changes.extend(std::iter::repeat_n((1.0, Words::Edl), edl_changes));
+                    changes.extend(std::iter::repeat_n((gi, 1.0, Words::Edl), edl_changes));
                     if flyback_changed {
-                        changes.push((1.0, Words::Booster));
+                        changes.push((gi, 1.0, Words::Booster));
                     }
                     let edl_changes = edl_changes + usize::from(flyback_changed);
                     let material_changed = a.material != b.material;
                     if material_changed {
-                        changes.push((1.0, Words::Any));
+                        changes.push((gi, 1.0, Words::Any));
                     }
                     let edl_changes = edl_changes + usize::from(material_changed);
                     if a.engine.id != b.engine.id || a.engine_count != b.engine_count {
-                        changes.push((1.0, Words::Any));
+                        changes.push((gi, 1.0, Words::Any));
                     } else if edl_changes > 0 {
                         // Counted above; the refit's mass moves with it.
                     } else if (a.propellant_mass_kg - b.propellant_mass_kg).abs() > 1e-9
@@ -345,11 +349,11 @@ fn modification_changes(
                         || a.fairing.is_some() != b.fairing.is_some()
                         || a.power_sources.len() != b.power_sources.len()
                     {
-                        changes.push((0.5, Words::Any));
+                        changes.push((gi, 0.5, Words::Any));
                     }
                 }
                 (None, None) => {}
-                _ => changes.push((1.0, Words::Any)),
+                _ => changes.push((gi, 1.0, Words::Any)),
             }
         }
     }
@@ -501,7 +505,6 @@ impl GameState {
         new_stage_groups: Vec<Vec<crate::stage::Stage>>,
     ) -> Option<GameEvent> {
         use crate::rocket_project::RocketDesignStatus;
-        use rand::Rng;
 
         let project = self.player_company.rocket_projects.iter_mut()
             .find(|p| p.project_id == project_id)?;
@@ -522,29 +525,31 @@ impl GameState {
         // drop every cached capability figure.
         self.clear_capability_caches();
 
-        // Roll each change for a new undiscovered flaw, the same way a
-        // rocket project rolls its own: shared probability core,
-        // vehicle-flavoured description.
+        let new = self.roll_modification_flaws(&changes, stage_groups, &features);
+        let new_flaw = !new.is_empty();
+        let project = self.player_company.rocket_projects.iter_mut()
+            .find(|p| p.project_id == project_id)?;
+        project.flaws.extend(new);
+        Some(GameEvent::project(
+            crate::project::ProjectKind::Rocket, project.design.name.clone(),
+            crate::event::ProjectEvent::DesignModified { new_flaw },
+        ))
+    }
+
+    /// Roll each change for a new undiscovered flaw, the same way a
+    /// rocket project rolls its own: shared probability core,
+    /// vehicle-flavoured description. The ascent's new flaws roll their
+    /// trigger; a flaw on the way down (or back) is always per flight.
+    fn roll_modification_flaws(
+        &mut self, changes: &[Change], stage_groups: usize, features: &[crate::flaw::Feature],
+    ) -> Vec<crate::flaw::Flaw> {
+        use rand::Rng;
         let per_change = self.balance.flaws.modification_flaw_prob_per_change;
-        let mut new_flaws = 0usize;
-        let mut new_edl_flaws = 0usize;
-        let mut new_booster_flaws = 0usize;
-        for (weight, words) in changes {
-            if self.seed.contingent_rng.gen::<f64>() < per_change * weight {
-                match words {
-                    crate::flaw::Words::Any => new_flaws += 1,
-                    crate::flaw::Words::Edl => new_edl_flaws += 1,
-                    crate::flaw::Words::Booster => new_booster_flaws += 1,
-                }
-            }
-        }
-        let new_flaw = new_flaws + new_edl_flaws + new_booster_flaws > 0;
-        // The ascent's new flaws roll their trigger; a flaw on the way
-        // down (or back) is always per flight.
-        let draws = std::iter::repeat_n(crate::flaw::Words::Any, new_flaws)
-            .chain(std::iter::repeat_n(crate::flaw::Words::Edl, new_edl_flaws))
-            .chain(std::iter::repeat_n(crate::flaw::Words::Booster, new_booster_flaws));
-        for words in draws {
+        let rolled: Vec<crate::flaw::Words> = changes.iter()
+            .filter(|(_, weight, _)| self.seed.contingent_rng.gen::<f64>() < per_change * weight)
+            .map(|(_, _, words)| *words)
+            .collect();
+        rolled.into_iter().map(|words| {
             let id = self.player_company.next_flaw_id.mint();
             let trigger = if words == crate::flaw::Words::Any
                 && self.seed.contingent_rng.gen::<f64>() < self.balance.flaws.rocket_endurance_fraction
@@ -553,20 +558,87 @@ impl GameState {
             } else {
                 crate::flaw::FlawTrigger::PerFlight
             };
-            let flaw = crate::flaw::generate_single_flaw_from(
-                crate::flaw::FlawDomain::Rocket, id, trigger, stage_groups, &features, words,
+            crate::flaw::generate_single_flaw_from(
+                crate::flaw::FlawDomain::Rocket, id, trigger, stage_groups, features, words,
                 &mut self.seed.contingent_rng, &self.balance.flaws,
-            );
-            // Re-borrow project (it was released across the rng calls).
-            let project = self.player_company.rocket_projects.iter_mut()
-                .find(|p| p.project_id == project_id)?;
-            project.flaws.push(flaw);
+            )
+        }).collect()
+    }
+
+    /// Start a variant of `parent` (26_1_VARIANTS.md §2): a new project
+    /// on the parent's drawings — design work at the modification
+    /// fraction — inheriting the parent's flaws by hardware. A group
+    /// whose engines or engine count changed, or that is new, draws its
+    /// flaws as a new design would (the new design's own draw, kept for
+    /// those groups); every other group carries the parent's, found or
+    /// hidden, with their ids, and a group only resized rolls the
+    /// modification's chance of one more. Endurance flaws carry. `None`
+    /// when the parent's design is not complete: nothing to inherit.
+    pub fn start_rocket_variant(
+        &mut self,
+        parent_id: crate::rocket_project::RocketProjectId,
+        name: String,
+        stage_groups: Vec<Vec<crate::stage::Stage>>,
+    ) -> Option<GameEvent> {
+        use crate::project::DesignStatus;
+        let parent = self.player_company.rocket_projects.iter().find(|p| p.project_id == parent_id)?;
+        if !parent.flaws_drawn {
+            return None;
         }
-        let project = self.player_company.rocket_projects.iter()
-            .find(|p| p.project_id == project_id)?;
+        let parent_name = parent.design.name.clone();
+        let parent_groups = parent.design.stage_groups.clone();
+        let parent_flaws = parent.flaws.clone();
+
+        let changes = modification_changes(&parent_groups, &stage_groups);
+        // A group is new hardware when a stage in it changed engine or
+        // count, or it was added; one past the parent's groups is new.
+        let fresh: Vec<bool> = (0..stage_groups.len()).map(|gi| {
+            let Some(old) = parent_groups.get(gi) else { return true };
+            let new = &stage_groups[gi];
+            old.len() != new.len() || old.iter().zip(new).any(|(a, b)| a.engine.id != b.engine.id || a.engine_count != b.engine_count)
+        }).collect();
+        let is_fresh = |group: Option<usize>| group.is_some_and(|gi| fresh.get(gi).copied().unwrap_or(true));
+
+        self.player_company.start_rocket_project(name.clone(), stage_groups, &self.balance)?;
+        let project = self.player_company.rocket_projects.last_mut()?;
+        let project_id = project.project_id;
+        project.variant_of = Some(parent_id);
+        project.flaws_drawn = true;
+        if let DesignStatus::InDesign { work_required, .. } = &mut project.status {
+            *work_required *= self.balance.work.rocket_modification_work_fraction;
+        }
+        let (groups, features, design) = (
+            project.design.flaw_stage_groups(), project.design.flaw_features(), project.design.clone(),
+        );
+        let complexity = project.complexity;
+
+        // The new design's own draw, kept for the groups that are new.
+        use crate::project::Designable;
+        let bal = &self.balance;
+        let mut drawn = crate::flaw::generate_flaws(
+            crate::flaw::FlawDomain::Rocket, design.flaw_complexity(&crate::project::NoSpec {}, complexity, bal),
+            design.edl_flaw_complexity(bal), groups, &features,
+            &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &bal.flaws,
+        );
+        drawn.extend(crate::flaw::generate_booster_flaws(
+            crate::flaw::FlawDomain::Rocket, design.booster_flaw_complexity(bal), groups, &features,
+            &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &bal.flaws,
+        ));
+        let mut flaws: Vec<crate::flaw::Flaw> = drawn.into_iter().filter(|f| is_fresh(f.stage_group)).collect();
+        // The parent's, for the hardware that is the same.
+        flaws.extend(parent_flaws.into_iter().filter(|f| match f.stage_group {
+            None => true,
+            Some(gi) => gi < groups && !fresh[gi],
+        }));
+        // A group only resized: the modification's chance of one more.
+        let resized: Vec<Change> = changes.into_iter().filter(|(gi, ..)| !fresh.get(*gi).copied().unwrap_or(true)).collect();
+        flaws.extend(self.roll_modification_flaws(&resized, groups, &features));
+
+        let project = self.player_company.rocket_projects.iter_mut().find(|p| p.project_id == project_id)?;
+        project.flaws = flaws;
         Some(GameEvent::project(
-            crate::project::ProjectKind::Rocket, project.design.name.clone(),
-            crate::event::ProjectEvent::DesignModified { new_flaw },
+            crate::project::ProjectKind::Rocket, name,
+            crate::event::ProjectEvent::VariantStarted { parent: parent_name },
         ))
     }
 

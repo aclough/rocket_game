@@ -342,6 +342,11 @@ pub struct DesignProject<D: Designable> {
     /// afresh — which used to forget every flaw found so far.
     #[serde(default)]
     pub flaws_drawn: bool,
+    /// The project this one was made from as a variant
+    /// (26_1_VARIANTS.md): a rocket's family link, for the shared pool
+    /// of hidden flaws. `None` on every other project.
+    #[serde(default)]
+    pub variant_of: Option<D::Id>,
     /// Improvements discovered during testing. Pending ones need a
     /// revision to actualize.
     #[serde(default)]
@@ -437,6 +442,7 @@ impl<D: Designable> DesignProject<D> {
             complexity,
             nre_cost: 0.0,
             flaws_drawn: false,
+            variant_of: None,
             improvements: Vec::new(),
             next_improvement_id: crate::id::IdAllocator::default(),
             cumulative_testing_work: 0.0,

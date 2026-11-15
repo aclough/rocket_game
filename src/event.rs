@@ -201,6 +201,9 @@ pub enum ProjectEvent {
     /// (rockets only today). `new_flaw` is true when the modification
     /// roll introduced a fresh undiscovered flaw.
     DesignModified { new_flaw: bool },
+    /// A variant of `parent` (26_1_VARIANTS.md): the parent's drawings
+    /// and, by hardware, its flaws.
+    VariantStarted { parent: String },
 }
 
 impl GameEvent {
@@ -221,6 +224,8 @@ impl fmt::Display for GameEvent {
                 match event {
                     ProjectEvent::DesignStarted =>
                         write!(f, "Started {} design: {}", kind.noun(), name),
+                    ProjectEvent::VariantStarted { parent } =>
+                        write!(f, "Started {} design: {}, a variant of {}", kind.noun(), name, parent),
                     ProjectEvent::DesignComplete =>
                         write!(f, "{} design complete: {}", k, name),
                     ProjectEvent::FlawDiscovered { description } =>
