@@ -377,3 +377,6 @@ orbit, as a separation, and arrives, where the preview agreed
 beforehand; the same with a top stage too small to finish is flagged by
 the preview as stranded, not dark; a craft parked in LEO sheds its dark
 transfer stage and stays.
+
+**Step 6 — variants.** `docs/plans/26_1_VARIANTS.md`, three commits
+(c7ce908, 42aae50, 96c9463). TODO.txt is empty.
