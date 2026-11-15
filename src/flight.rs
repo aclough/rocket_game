@@ -337,8 +337,7 @@ impl Flight {
         let sim_design = self.design.clone();
         let n_groups = sim_design.stage_groups.len();
 
-        for leg_idx in self.current_leg..self.route.len() {
-            let leg = &self.route[leg_idx];
+        for leg in self.route.iter().skip(self.current_leg) {
 
             let before: Vec<f64> = (0..n_groups)
                 .map(|gi| sim_rocket.group_remaining_delta_v(&sim_design, gi))

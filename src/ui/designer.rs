@@ -198,8 +198,8 @@ impl RocketDesignerState {
     /// Flat index of the current selection (0-based across all inner stages).
     pub(super) fn flat_index(&self) -> usize {
         let mut idx = 0;
-        for gi in 0..self.selected_group.min(self.stage_groups.len()) {
-            idx += self.stage_groups[gi].len();
+        for group in &self.stage_groups[..self.selected_group.min(self.stage_groups.len())] {
+            idx += group.len();
         }
         if !self.on_add_slot() {
             idx += self.selected_inner;
@@ -1333,8 +1333,7 @@ mod autosize_tests {
                     booster.clone(), PickSlot::BoosterFor(0), &empty_company(), &BalanceConfig::default(),
                 );
             }
-            for si in 1..=2 {
-                let b = &st.stage_groups[0][si];
+            for (si, b) in st.stage_groups[0].iter().enumerate().skip(1) {
                 let burn = b.propellant_mass_kg / b.mass_flow_kg_s();
                 assert!((burn - seconds).abs() < 10.0, "booster {si} burns {burn:.0} s, sized to {seconds}");
             }
