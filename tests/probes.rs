@@ -13,6 +13,7 @@
 //! | `campaigns` | campaign announcement/award/cancel rates over 100 seeds |
 //! | `falcon9` | Falcon 9 replicas through the game's models: where the payload goes |
 //! | `engines` | each surveyed real engine beside its game analogue: TWR, Isp, cost, build time |
+//! | `cycles` | every cycle at one thrust per propellant: mass, Isp, complexity, design/build days, cost, each against the gas generator |
 //! | `testing_cadence` | how long the bot tests each project before its first launch, and what it found |
 //! | `deficiencies` | every deficiency of every technology for a few seeds: kind, magnitude, solvability |
 //!
@@ -759,6 +760,80 @@ mod engines {
             let median = rs[rs.len() / 2];
             let within = rs.iter().filter(|r| (0.8..=1.25).contains(*r)).count();
             println!("TWR game/real, {group}: median ×{median:.2}; {within} of {} within 0.8–1.25×", rs.len());
+        }
+    }
+}
+
+mod cycles {
+    //! The cycle trade at one thrust (26_TODO_SWEEP.md §4): for each
+    //! propellant, every cycle that exists for it sized to the same
+    //! sea-level thrust — mass, TWR, Isp, complexity and flaw pool,
+    //! design days, build days, parts and unit cost — with each figure
+    //! as a ratio to the gas generator's. What a player weighing staged
+    //! combustion against a gas generator is actually offered.
+
+    use rocket_tycoon::balance_config::BalanceConfig;
+    use rocket_tycoon::engine::{EngineCycle as C, EngineId};
+    use rocket_tycoon::engine_project::{EngineProject, EngineProjectId, PropellantPreset as P};
+    use rocket_tycoon::resources::engine_material_cost;
+
+    const PAD_PA: f64 = 101_325.0;
+    const G0: f64 = 9.80665;
+
+    struct Row {
+        cycle: C,
+        mass: f64, twr: f64, isp_pad: f64, isp_vac: f64,
+        complexity: u32,
+        design_days: f64, build_days: f64, parts: f64, unit1: f64, unit20: f64,
+    }
+
+    fn sized(cycle: C, preset: P, thrust_kn: f64, bal: &BalanceConfig) -> Option<Row> {
+        let unit = EngineProject::new(EngineProjectId(1), EngineId(1), "probe".into(), cycle, preset, 1.0, bal)?;
+        let sl = |e: &rocket_tycoon::engine::EngineDesign| e.thrust_n * e.isp_fraction_at(PAD_PA);
+        let mut scale = thrust_kn * 1_000.0 / sl(&unit.design_variant(false, &bal.nozzle));
+        let mut ep = unit;
+        for _ in 0..6 {
+            ep = EngineProject::new(EngineProjectId(1), EngineId(1), "probe".into(), cycle, preset, scale, bal)?;
+            scale *= thrust_kn * 1_000.0 / sl(&ep.design_variant(false, &bal.nozzle));
+        }
+        let e = ep.design_variant(false, &bal.nozzle);
+        let pad = e.isp_fraction_at(PAD_PA);
+        let day = bal.costs.daily_manufacturing_salary();
+        let build_days = bal.work.engine_build_work(ep.complexity, e.mass_kg, bal.propellant_handling.multiplier(preset));
+        let parts = engine_material_cost(preset, e.mass_kg, &bal.costs.resource_prices);
+        let unit1 = parts + build_days * day;
+        Some(Row {
+            cycle,
+            mass: e.mass_kg, twr: e.thrust_n * pad / (e.mass_kg * G0),
+            isp_pad: e.isp_s * pad, isp_vac: e.isp_s,
+            complexity: ep.complexity,
+            design_days: bal.work.design_work_required(ep.complexity, ep.scale(&bal.nozzle)),
+            build_days, parts, unit1,
+            unit20: unit1 * bal.work.learning_curve_multiplier(20),
+        })
+    }
+
+    #[test]
+    #[ignore = "prints the cycle trade at one thrust; run with --ignored --nocapture"]
+    fn cycle_trade_at_one_thrust() {
+        let bal = BalanceConfig::default();
+        for (preset, thrust_kn) in [(P::Kerolox, 900.0), (P::Methalox, 900.0), (P::Hydrolox, 900.0), (P::Hypergolic, 300.0)] {
+            println!("── {preset:?} at {thrust_kn:.0} kN sea level");
+            println!("{:<17} {:>7} {:>5} {:>8} {:>3} {:>7} {:>7} {:>6} {:>6} {:>6} | vs gas generator: mass TWR Isp dsgn bld unit20",
+                "cycle", "mass", "TWR", "Isp p/v", "cx", "dsgn d", "bld d", "parts", "$M 1", "$M 20");
+            let rows: Vec<Row> = [C::PressureFed, C::GasGenerator, C::Expander, C::StagedCombustion, C::FullFlow]
+                .into_iter().filter_map(|c| sized(c, preset, thrust_kn, &bal)).collect();
+            let gg = rows.iter().find(|r| r.cycle == C::GasGenerator);
+            for r in &rows {
+                let vs = gg.map_or(String::new(), |g| format!(
+                    "{:.2} {:.2} {:.3} {:.2} {:.2} {:.2}",
+                    r.mass / g.mass, r.twr / g.twr, r.isp_vac / g.isp_vac,
+                    r.design_days / g.design_days, r.build_days / g.build_days, r.unit20 / g.unit20,
+                ));
+                println!("{:<17} {:>6.2}t {:>5.0} {:>3.0}/{:>3.0} {:>4} {:>7.0} {:>7.0} {:>5.1}M {:>5.1}M {:>5.1}M | {}",
+                    format!("{:?}", r.cycle), r.mass / 1_000.0, r.twr, r.isp_pad, r.isp_vac,
+                    r.complexity, r.design_days, r.build_days, r.parts / 1e6, r.unit1 / 1e6, r.unit20 / 1e6, vs);
+            }
         }
     }
 }

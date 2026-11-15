@@ -92,6 +92,70 @@ Q4. What prompted the note — too cheap, too quick, or the bot's choice
     The probe (step 4) prints the trade in days and dollars against
     RD-180/Merlin and we pick the lever from the figures.
 
+### 4b. Design complexity and build complexity (Q9's answer)
+
+Today one number on the project carries three things: how hard the
+design is (design work, `(c/5)^2.5`), how many flaws it draws
+(`flaw_complexity`, the propellants' problems folded in), and how hard
+each unit is to make (build work, `1.43^(c−5)`). Staged combustion is
+two points above the gas generator on all three at once, and 21_2's
+expander trouble was the same knot: one integer that had to be right
+for three uses.
+
+**The split.** `complexity` on the project stays what it is and means
+design: the work to design it, the flaws it draws, the
+`ComplexityPenalty` a young technology adds (deficiencies already have
+their own `BuildTimePenalty`, so the penalty was design-side all along).
+Build complexity is *derived*, not stored: `balance::build_complexity
+(cycle, propellants)` combines a second cycle table with the same
+fuel rule (`max`, +1 when equal, +1 for hydrogen), and `engine_build_
+work` takes it. Nothing new in a save; no migration; a project's build
+complexity follows its cycle and propellant like its handling multiplier
+does.
+
+| cycle | design (today) | build (proposed) |
+|---|---|---|
+| pressure-fed | 5 | 5 |
+| gas generator | 6 | 6 |
+| expander | 6 | 6 |
+| staged combustion | 8 | 7 |
+| full-flow | 9 | 7 |
+| nuclear thermal | 10 | 8 |
+| electric | 8 | 7 |
+| solar sail | 6 | 6 |
+
+Kerolox staged combustion then builds in 1.43 × 1.13 (mass) = 1.6× a gas
+generator's time, unit cost ~1.3× at the twentieth; design 1.91× and the
+flaw pool unchanged. Full-flow builds like staged combustion (the
+production step is the same preburner work; its extra is in the design),
+2.95× → 1.6×. Nuclear thermal 7.2× → 2.9×, electric 2.9× → 1.6×: both
+were paying design complexity on the line.
+
+**Readers.** `engine_build_work` callers — the build order
+(`ManufacturingOrder::new_engine`), the floor's lead-time estimate
+(`floor.rs`), the third-party catalogue price (`catalogue_price`, which
+prices a vendor's unit off build work) — pass build complexity; the
+yardstick and cycle probes print both. Flaws, design work, the editor's
+"Complexity" line and the deficiency penalty keep the design number; the
+editor line reads "Complexity: 8 (build 7)". Rockets and reactors keep
+one number: a rocket's complexity prices integration and refurbishment
+and there is no cycle to split on.
+
+**Prices.** The game's staged-combustion unit prices sit at the real
+RD-180/RD-191 today ($1.9–2.4k/kN against $2.4–2.6k); after the split
+they fall under them, as the gas generator already does (F-1 $1.2k/kN
+against $5.9k). The price *level* is a separate matter the bots' economy
+is tuned to; this step moves the ratio and records the yardstick, and
+the level can be its own pass if you want it.
+
+Q10. The build table above — staged combustion and full-flow one over
+     the gas generator, nuclear thermal two?
+     USER:  Yeah, that looks great
+Q11. Derived rather than stored (no save change, deficiency penalties
+     stay design-side)? The alternative is a second stored field that a
+     `BuildComplexityPenalty` could later move.
+     USER:  Yes, exactly
+
 ## 5. A stage out of power hands over to the next (TODO 4)
 
 Today the daily power tick (`Rocket::run_daily_power_tick`) pools the
@@ -188,3 +252,52 @@ testing-cycle roll in `project.rs` counts the project's uprates
 (offered, accepted or applied) and rolls against that. Tests: the
 arithmetic; a project with one uprate applied never rolls a second at
 zero decay and rolls it as surely as the first at a decay of one.
+
+**Step 4 — the staged-combustion probe.** `probes::cycles` prints every
+cycle at one sea-level thrust per propellant beside the gas generator.
+Kerolox at 900 kN, each as a ratio to the gas generator:
+
+| cycle | mass | TWR | Isp vac (pad) | design days | build days | unit cost (20th) |
+|---|---|---|---|---|---|---|
+| pressure-fed | 1.27 | 0.79 | 0.91 | 0.81 | 0.81 | 1.06 |
+| gas generator | 1.22 t, 75 | — | 311 (271) | 200 d | 123 d | $1.7M |
+| staged combustion | 1.13 | 0.89 | 1.058 (1.09) | 1.91 | 2.20 | 1.62 |
+| full-flow | 1.02 | 0.98 | 1.058 (1.09) | 2.45 | 2.95 | 1.91 |
+
+Methalox and hydrolox read the same shape (staged 1.9–2.2× to design
+and build, 1.6–1.9× the unit cost, for +4–5 % vacuum Isp and 10 %
+less TWR). What the Isp buys, on the Falcon 9 probe's airframe with
+nine scale-1 engines of each family: LEO 14.1 t → 17.0 t (+20 %), GTO
+3.4 → 4.6 t (+35 %) — but nine engines at the twentieth unit cost
+$15M as gas generators and $25M as staged combustion, on a rocket the
+bots build for ~$18M all in, and take twice as long to build and to
+design. So the offer is +20 % payload for +$10M a launch and a year
+more on the critical path, which is the "modest benefit" you saw.
+
+Where the two-times comes from: build work is `1.43^(complexity − 5)`
+and design work `(complexity / 5)^2.5`, and staged combustion is
+complexity 8 against the gas generator's 6 — the cycle has no cost
+lever of its own; complexity carries R&D, flaws and production alike.
+Against the yardstick the game's staged-combustion *prices* are right
+(RD-180 $1.9k/kN in game, $2.6k real; RD-191 2.4 against 2.4) — it is
+the gas generator that is cheap (F-1 $1.2k/kN against $5.9k), and the
+build time that has no real-world anchor at all. The TWR table
+(`first_production_twr_1mn`: staged kerolox 74 against the gas
+generator's 86) is a 21_2 calibration on RD-180/RD-191/RS-27A/F-1 and
+I would leave it.
+
+Q9. The lever. (a) `work.engine_build_complexity_factor` 1.43 → 1.2:
+    staged combustion builds in 1.6× a gas generator's time (unit cost
+    ~1.3×), full-flow 1.7× instead of 3×; pressure-fed barely moves;
+    nuclear-thermal and electric get cheaper to build too. One knob,
+    already in the balance file. (b) A per-cycle production multiplier
+    on build work, so only the closed cycles move and by a chosen
+    amount. (c) Either, plus the design-work exponent 2.5 → 2.0 (staged
+    1.91× → 1.56× to design). I lean to (a) alone: production
+    complexity should grow slower than R&D complexity, and the one knob
+    is the honest fix; design time is the real-world cost of staged
+    combustion and the flaw pool is its real-world risk.
+    USER:  Do you remember our trouble tuning hydrolox expansion cycles versus
+    other things and getting the numbers to work out?  I think maybe what we
+    should do is something like (b) but instead of a modifier split complexity
+    into design and build.
