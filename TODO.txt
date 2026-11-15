@@ -1,18 +1,9 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-[] A launch whose flaws degrade it below what the planner can route gets
-a flight with an empty route: it "arrives" the same day at Earth's
-surface and is paid the partial fraction (seen on seed 16, basic bot,
-2006-03-09). Should fly the nominal path and strand or fall short instead.
-
 [] Check balance on staged combustion build time, price
 
 [] Sort missions by time to expiration
 
 [] If a stage runs out of power try going to the next stage, which might be powered, before the spacecraft is lost.
-
-[] Fix column alignment for rocket designer
-
-[] Make uprates less likely the more uprates have happened
 
 [] Variants.  Create a new rocket via modification

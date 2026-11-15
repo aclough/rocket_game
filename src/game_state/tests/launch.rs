@@ -849,3 +849,65 @@ fn the_table_judges_a_flyback_design_as_it_is_flown() {
         "the drawn reserve is too much for the heavier manifest",
     );
 }
+
+/// A vehicle whose flaws leave it short of the route but inside the
+/// partial band flies the legs it was judged on. It used to get no legs
+/// at all — the planner could not route the degraded design — so the
+/// flight "arrived" where it stood the same day and was paid the partial
+/// fraction (TODO, seed 16, basic bot, 2006-03-09).
+#[test]
+fn a_launch_the_planner_cannot_route_flies_its_nominal_legs() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::LaunchOutcome;
+    let degrade = |pct: u32| certain_flaw(1, FlawPhase::Burn, 0, FlawConsequence::PerformanceDegradation(pct as f64 / 100.0));
+    let mission = crate::contract::Mission::to("leo");
+
+    // Loaded near its capability, so a small degradation of the first
+    // stage lands in the partial band — the shape of the bug, not a
+    // particular number: the pad calls it partial and the planner cannot
+    // route the degraded design.
+    let probe = GameState::new("Test".into(), 1);
+    let (design, _) = make_three_stage_design();
+    let payload = crate::rocket_perf::max_payload_to(&design, "earth_surface", "leo", &probe.balance) * 0.97;
+    let pct = (1..60).find(|&pct| {
+        let mut rng = rand::SeedableRng::seed_from_u64(1);
+        let sim = crate::launch::simulate_launch(&design, "leo", payload, &[], &[degrade(pct)], &mut rng, &probe.balance);
+        matches!(sim.outcome, LaunchOutcome::PartialFailure { .. })
+            && crate::flight::plan_mission_route(&sim.degraded_design, payload, "earth_surface", &mission).is_none()
+    }).expect("some degradation is partial on the pad and unroutable for the planner");
+
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, vec![degrade(pct)]);
+    let (_, record) = gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: payload }], false).expect("launched");
+    assert!(record.is_none(), "a partial failure flies: {record:?}");
+    let flight = gs.active_flights.last().expect("a flight");
+    assert!(flight.launch_partial.is_some(), "judged partial on the pad");
+    assert!(!flight.route.is_empty(), "it flies the legs it was judged on");
+    assert_eq!(flight.route.last().unwrap().to.name(), "leo");
+
+    let mut all_events = Vec::new();
+    for _ in 0..30 {
+        all_events.extend(gs.advance_day());
+        if gs.active_flights.is_empty() {
+            break;
+        }
+    }
+    assert!(gs.active_flights.is_empty(), "the flight ended");
+    // Either it fell short on the ascent and was lost, or the burn
+    // carried it to orbit; it did not arrive on the pad.
+    let arrived_at: Vec<&String> = all_events.iter().filter_map(|e| match e {
+        GameEvent::FlightArrived { destination, .. } => Some(destination),
+        _ => None,
+    }).collect();
+    let last = gs.player_company.launch_history.last().expect("a record");
+    match &last.outcome {
+        LaunchOutcome::Failure { reason } => {
+            assert!(reason.starts_with("Fell short of orbit"), "{reason}");
+            assert!(arrived_at.is_empty(), "{arrived_at:?}");
+        }
+        LaunchOutcome::PartialFailure { .. } => {
+            assert_eq!(arrived_at, vec![&crate::contract::destination_display_name("leo").to_string()]);
+        }
+        other => panic!("{other:?}"),
+    }
+}

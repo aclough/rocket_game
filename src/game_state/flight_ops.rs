@@ -294,12 +294,16 @@ impl GameState {
 
         // Build the route on the degraded design, power-aware per leg so
         // burn times reflect each leg's sun-distance (Phase 2b); a return
-        // carries its stop and the way home.
+        // carries its stop and the way home. A vehicle degraded below
+        // what the planner can route flies the legs it was judged on and
+        // falls short of orbit or strands on them (TODO 2026-11: it used
+        // to get no legs, "arrive" on the pad the same day and be paid
+        // the partial fraction).
         let route = if first_group_thrust <= 0.0 {
             Vec::new()
         } else {
             crate::flight::plan_mission_route(&sim.degraded_design, total_payload_kg, "earth_surface", mission)
-                .map_or_else(Vec::new, |r| r.legs)
+                .map_or(sim.nominal_legs, |r| r.legs)
         };
 
         let flight_id = self.next_flight_id.mint();

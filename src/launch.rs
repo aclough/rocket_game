@@ -662,6 +662,12 @@ pub struct LaunchSimResult {
     pub events_reached: Vec<FlightEvent>,
     /// Extra bus draw the ascent's flaws put on the vehicle, watts.
     pub extra_draw_w: f64,
+    /// The legs the launch was judged against: the planner's route for
+    /// the design as it left the shelf (reserve fitted to this manifest).
+    /// What the flight flies when the vehicle as degraded cannot be
+    /// routed at all — a flight with no legs would "arrive" where it
+    /// stood and be paid for it.
+    pub nominal_legs: Vec<crate::flight::FlightLeg>,
     /// Set when the launch was scrubbed: the flaw's words and the
     /// stand-down.
     pub scrub: Option<(String, u32)>,
@@ -938,6 +944,7 @@ pub fn simulate_launch_mission(
         flaw_rolled_groups: groups.into_iter().collect(),
         events_reached,
         extra_draw_w,
+        nominal_legs: route.map_or_else(Vec::new, |r| r.legs),
         scrub,
         booster_landing,
     }
