@@ -45,6 +45,7 @@ impl GameState {
         let flight_events = self.advance_flights();
         self.emit_all(&mut events, flight_events);
         self.tick_parked_spacecraft(&mut events);
+        self.sync_family_discoveries();
         self.tick_idle_manufacturing_pause(&mut events);
 
         // Today is done — roll over. Everything above ran under today's date.
@@ -107,6 +108,42 @@ impl GameState {
     /// auto-sized to the stage's demand is re-sized to the new demand, so
     /// a heavier stage doesn't silently brown out. Free and immediate: built engines'
     /// revisions aren't tracked yet, so rockets already in inventory fly
+    /// A flaw found on any rocket of a family — a project and its
+    /// variants, which share the flaw ids of the hardware they have in
+    /// common (26_1_VARIANTS.md §2.2) — is found on all of them, quietly
+    /// (Q4). Revision stays per project: each removes its own copy.
+    pub(crate) fn sync_family_discoveries(&mut self) {
+        use std::collections::HashSet;
+        let projects = &mut self.player_company.rocket_projects;
+        if projects.iter().all(|p| p.variant_of.is_none()) {
+            return;
+        }
+        let parent_of: std::collections::HashMap<_, _> = projects.iter()
+            .filter_map(|p| p.variant_of.map(|v| (p.project_id, v)))
+            .collect();
+        let count = projects.len();
+        let root_of = |mut id: crate::rocket_project::RocketProjectId| {
+            let mut hops = 0;
+            while let Some(&up) = parent_of.get(&id) {
+                id = up;
+                hops += 1;
+                if hops > count { break; }
+            }
+            id
+        };
+        let found: HashSet<(crate::rocket_project::RocketProjectId, crate::flaw::FlawId)> = projects.iter()
+            .flat_map(|p| p.flaws.iter().filter(|f| f.discovered).map(move |f| (root_of(p.project_id), f.id)))
+            .collect();
+        for p in projects.iter_mut() {
+            let root = root_of(p.project_id);
+            for f in p.flaws.iter_mut().filter(|f| !f.discovered) {
+                if found.contains(&(root, f.id)) {
+                    f.discovered = true;
+                }
+            }
+        }
+    }
+
     /// the current design too. Flights and spacecraft already launched
     /// keep the vehicle they flew. Contracted engines have no project and
     /// never change.
