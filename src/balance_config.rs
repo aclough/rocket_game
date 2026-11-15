@@ -1856,8 +1856,13 @@ pub struct UpratesConfig {
     /// Flights an engine must have flown on the company's rockets.
     pub min_flights: u32,
     /// Chance per testing cycle, once both are met, while no uprate is
-    /// already on offer.
+    /// already on offer — for the first uprate; see `chance_decay`.
     pub chance_per_cycle: f64,
+    /// Each uprate already rolled on the project multiplies the chance
+    /// by this (26_TODO_SWEEP.md §3): the easy gains go first, so the
+    /// fourth uprate on an engine comes at a third of the first's odds
+    /// at 0.7. The same shape as `flaws.improvement_decay`.
+    pub chance_decay: f64,
     /// Raise chamber pressure on the existing hardware: thrust up by the
     /// fraction at the same mass, pad Isp up through the nozzle model
     /// (RD-253 → RD-275 → RD-276, Merlin 1C → 1D, RS-68 → 68A).
@@ -1884,6 +1889,14 @@ pub struct UprateRoll {
     pub flaw_chance: f64,
 }
 
+impl UpratesConfig {
+    /// The per-cycle chance of the next uprate when `rolled` have
+    /// already come up on the project.
+    pub fn chance_after(&self, rolled: usize) -> f64 {
+        self.chance_per_cycle * self.chance_decay.powi(rolled as i32)
+    }
+}
+
 impl Default for UpratesConfig {
     fn default() -> Self {
         let r = |weight, min, max, flaw_rolls, flaw_chance| UprateRoll { weight, min, max, flaw_rolls, flaw_chance };
@@ -1891,6 +1904,7 @@ impl Default for UpratesConfig {
             min_testing_cycles: 10,
             min_flights: 5,
             chance_per_cycle: 0.03,
+            chance_decay: 0.7,
             chamber_pressure: r(0.25, 0.15, 0.30, 3, 0.25),
             turbomachinery: r(0.25, 0.10, 0.20, 2, 0.25),
             injector: r(0.25, 0.03, 0.06, 2, 0.20),
@@ -2049,5 +2063,17 @@ mod tests {
             assert!(prices.price_per_kg(*r) > 0.0);
         }
         assert_eq!(prices.price_per_kg(Resource::Electronics), 80_000.0);
+    }
+
+    /// 26_TODO_SWEEP.md §3: each uprate already rolled makes the next
+    /// rarer, by the configured factor.
+    #[test]
+    fn uprate_chance_decays_with_each_one_rolled() {
+        let up = UpratesConfig::default();
+        assert_eq!(up.chance_after(0), up.chance_per_cycle);
+        assert!((up.chance_after(3) - up.chance_per_cycle * 0.7f64.powi(3)).abs() < 1e-12);
+        let mut flat = up.clone();
+        flat.chance_decay = 1.0;
+        assert_eq!(flat.chance_after(5), flat.chance_per_cycle);
     }
 }

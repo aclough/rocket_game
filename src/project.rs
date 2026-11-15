@@ -586,12 +586,15 @@ impl<D: Designable> DesignProject<D> {
                     let cycles = (self.cumulative_testing_work / balance_cfg.work.testing_cycle_work) as u32;
                     let up = &balance_cfg.uprates;
                     let offered = self.improvements.iter().any(|i| !i.accepted && !i.actualized);
+                    // Each uprate already rolled makes the next rarer
+                    // (26_TODO_SWEEP.md §3).
+                    let rolled = self.improvements.iter().filter(|i| D::is_uprate(&i.kind)).count();
                     let project_key = format!("{:?}", self.project_id);
                     let mut uprng = crate::seed::world_query_for(
                         world_seed, crate::seed::WorldQuery::Uprate { project: &project_key, cycle: cycles },
                     );
                     if cycles >= up.min_testing_cycles && self.flights >= up.min_flights && !offered
-                        && uprng.gen::<f64>() < up.chance_per_cycle
+                        && uprng.gen::<f64>() < up.chance_after(rolled)
                     {
                         let id = self.next_improvement_id.mint();
                         if let Some(uprate) = self.design.roll_uprate(&mut uprng, id, balance_cfg) {

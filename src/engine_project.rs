@@ -1567,6 +1567,39 @@ mod tests {
         }
     }
 
+    /// 26_TODO_SWEEP.md §3: an uprate already rolled on the project
+    /// lowers the odds of the next; at a decay of zero there is never a
+    /// second, at one the roll is as certain as the first.
+    #[test]
+    fn an_uprate_already_rolled_makes_the_next_rarer() {
+        let mut cfg = bal();
+        cfg.uprates.chance_per_cycle = 1.0;
+        cfg.flaws.improvement_discovery_chance = 0.0;
+        let qualified = |cfg: &BalanceConfig| {
+            let mut p = create_test_project();
+            p.status = EngineDesignStatus::Testing { work_completed: 0.0 };
+            p.flaws.clear();
+            p.cumulative_testing_work = cfg.work.testing_cycle_work * 20.0;
+            p.flights = cfg.uprates.min_flights;
+            // One uprate already on the engine, applied.
+            let id = p.next_improvement_id.mint();
+            let mut first = p.design.roll_uprate(&mut rand::SeedableRng::seed_from_u64(1), id, cfg).expect("an uprate");
+            first.accepted = true;
+            first.actualized = true;
+            p.improvements.push(first);
+            p
+        };
+        cfg.uprates.chance_decay = 0.0;
+        let mut p = qualified(&cfg);
+        test_cycles(&mut p, &cfg, 5);
+        assert_eq!(p.offered_uprates().count(), 0, "no second uprate at zero decay");
+
+        cfg.uprates.chance_decay = 1.0;
+        let mut p = qualified(&cfg);
+        test_cycles(&mut p, &cfg, 1);
+        assert_eq!(p.offered_uprates().count(), 1, "the second is as certain as the first at no decay");
+    }
+
     /// 21_ENGINES.md step 7: an uprate needs both a testing record and
     /// flight heritage; it waits for acceptance; a revision then applies
     /// it and rolls its flaws.
