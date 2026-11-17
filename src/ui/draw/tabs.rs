@@ -626,25 +626,23 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
 /// revised away; hidden ones that are still hidden stay unsaid.
 fn stale_note(game: &crate::game_state::GameState, r: &crate::manufacturing::InventoryRocket) -> String {
     let company = &game.player_company;
+    if company.rocket_retrofit_changes(r).is_none() {
+        return String::new();
+    }
     let Some(rp) = company.rocket_projects.iter().find(|rp| rp.project_id == r.rocket_project_id) else {
         return String::new();
     };
-    let mut stale = r.revision < rp.revision;
     let mut fixed = r.rocket_flaws.iter()
         .filter(|f| f.discovered && !rp.flaws.iter().any(|live| live.id == f.id))
         .count();
     for snap in &r.stage_engine_flaws {
         if let crate::engine_project::EngineSource::PlayerDesign(pid) = snap.source {
             if let Some(ep) = company.engine_projects.iter().find(|ep| ep.project_id == pid) {
-                stale |= snap.revision < ep.revision;
                 fixed += snap.flaws.iter()
                     .filter(|f| f.discovered && !ep.flaws.iter().any(|live| live.id == f.id))
                     .count();
             }
         }
-    }
-    if !stale {
-        return String::new();
     }
     match fixed {
         0 => " · STALE: built before the latest revision".to_string(),

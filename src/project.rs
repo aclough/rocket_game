@@ -330,6 +330,8 @@ pub struct DesignProject<D: Designable> {
     pub spec: D::Spec,
     pub status: DesignStatus,
     pub flaws: Vec<Flaw>,
+    /// Revisions completed. Stamped onto build orders and inventory
+    /// units, which read as behind once it passes theirs.
     pub revision: u32,
     pub teams_assigned: u32,
     pub complexity: u32,
@@ -673,6 +675,13 @@ impl<D: Designable> DesignProject<D> {
                     && remaining_improvement_ids.is_empty()
                     && remaining_tech_deficiency_ids.is_empty()
                 {
+                    // The revision counts once it is all in: a unit
+                    // built or retrofitted while it was in work is
+                    // stamped with the revision before, so it reads as
+                    // behind once this one lands and gets the fixes.
+                    // Counting at the start stamped the new number on
+                    // snapshots that still carried the flaw.
+                    self.revision += 1;
                     let leftover = *work_completed;
                     self.status = DesignStatus::Testing { work_completed: leftover };
                 }
@@ -684,7 +693,8 @@ impl<D: Designable> DesignProject<D> {
 
     /// Start revising every discovered flaw, pending improvement and
     /// unsolved tech deficiency. Testing-only; false if not in Testing
-    /// or there is nothing to revise.
+    /// or there is nothing to revise. `revision` counts up when the
+    /// work completes, not here.
     pub fn start_revision(&mut self) -> bool {
         if !matches!(self.status, DesignStatus::Testing { .. }) {
             return false;
@@ -701,7 +711,6 @@ impl<D: Designable> DesignProject<D> {
         if flaw_ids.is_empty() && improvement_ids.is_empty() && tech_def_ids.is_empty() {
             return false;
         }
-        self.revision += 1;
         self.quiet_cycles = 0;
         self.status = DesignStatus::Revising {
             remaining_flaw_ids: flaw_ids,

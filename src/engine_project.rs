@@ -1514,6 +1514,7 @@ mod tests {
 
         assert!(proj.start_revision());
         assert!(matches!(proj.status, EngineDesignStatus::Revising { .. }));
+        assert_eq!(proj.revision, 0, "the revision counts when it lands, not when it starts");
 
         // Work through all revisions (30 work units each, sqrt(4) = 2/day)
         for _ in 0..50 {

@@ -647,6 +647,96 @@ fn a_retrofit_brings_a_shelved_rocket_up_to_date() {
     assert!(gs.player_company.rocket_retrofit_changes(r).is_none());
 }
 
+/// A unit is behind its project the moment the project drops a flaw the
+/// unit still carries, revision number or no: a snapshot taken while
+/// that revision was in work, or a save from before revisions counted
+/// on completion. A revision that left the flaws alone outs nothing.
+#[test]
+fn a_unit_carrying_a_revised_away_flaw_is_behind_at_the_same_revision() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let mut gs = GameState::new("Test".into(), 1);
+    let _ = shelve_rocket(&mut gs, Vec::new());
+    let mut eng = certain_flaw(50, FlawPhase::Burn, 0, FlawConsequence::EngineLoss);
+    eng.stage_group = None;
+    gs.player_company.engine_projects[0].flaws = vec![eng];
+    let design = gs.player_company.rocket_projects[0].design.clone();
+    gs.player_company.manufacturing.inventory.rockets[0].stage_engine_flaws =
+        crate::launch::engine_snapshots_for(&design, &gs.player_company.engine_projects, &[]);
+
+    // The Lifter's project loses the flaw without the counter moving.
+    gs.player_company.engine_projects[0].flaws.clear();
+    let r = &gs.player_company.manufacturing.inventory.rockets[0];
+    assert_eq!(gs.player_company.rocket_retrofit_changes(r), Some(2), "one engine snapshot per Lifter stage");
+
+    // A revision behind with the same flaws is nothing to retrofit.
+    let mut gs = GameState::new("Test".into(), 1);
+    let _ = shelve_rocket(&mut gs, Vec::new());
+    gs.player_company.rocket_projects[0].revision += 1;
+    let r = &gs.player_company.manufacturing.inventory.rockets[0];
+    assert!(gs.player_company.rocket_retrofit_changes(r).is_none());
+}
+
+/// The sequence that left a fixed flaw flying: a flaw found, its
+/// revision started, and auto-retrofit taking the shelved unit in the
+/// next morning while the fix was still in work, copying the flaw back
+/// on under the new revision number. Now the unit waits on the shelf
+/// until the revision lands, then goes in and comes back without it.
+#[test]
+fn auto_retrofit_waits_for_the_revision_to_land() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, Vec::new());
+    let mut eng = certain_flaw(50, FlawPhase::Burn, 0, FlawConsequence::EngineLoss);
+    eng.stage_group = None;
+    eng.discovered = true;
+    let ep = &mut gs.player_company.engine_projects[0];
+    ep.flaws = vec![eng];
+    ep.status = crate::engine_project::EngineDesignStatus::Testing { work_completed: 0.0 };
+    ep.auto_revise = true;
+    ep.teams_assigned = 4;
+    let design = gs.player_company.rocket_projects[0].design.clone();
+    gs.player_company.manufacturing.inventory.rockets[0].stage_engine_flaws =
+        crate::launch::engine_snapshots_for(&design, &gs.player_company.engine_projects, &[]);
+    let balance = gs.balance.clone();
+    gs.player_company.hire_manufacturing_team("Line 1".into(), &balance);
+
+    let events = gs.advance_day();
+    assert!(events.iter().any(|e| matches!(e, GameEvent::AutoRevisionStarted { .. })), "{events:?}");
+    assert_eq!(gs.player_company.engine_projects[0].revision, 0, "the revision counts when it lands");
+
+    // While the fix is in work the unit stays put; the day it lands,
+    // the unit goes in.
+    let mut landed = None;
+    for _ in 0..100 {
+        let events = gs.advance_day();
+        if events.iter().any(|e| matches!(e, GameEvent::Project { event: crate::event::ProjectEvent::RevisionComplete, .. })) {
+            landed = Some(events);
+            break;
+        }
+        assert!(!events.iter().any(|e| matches!(e, GameEvent::RetrofitOrdered { .. })), "not while revising: {events:?}");
+        assert_eq!(gs.player_company.manufacturing.inventory.rockets.len(), 1);
+    }
+    let events = landed.expect("the revision completes");
+    assert_eq!(gs.player_company.engine_projects[0].revision, 1);
+    assert!(gs.player_company.engine_projects[0].flaws.is_empty());
+    assert!(events.iter().any(|e| matches!(e, GameEvent::RetrofitOrdered { .. })), "{events:?}");
+
+    // And comes back without the flaw.
+    let mut done = false;
+    for _ in 0..200 {
+        if gs.advance_day().iter().any(|e| matches!(e, GameEvent::RetrofitComplete { .. })) {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    let r = &gs.player_company.manufacturing.inventory.rockets[0];
+    assert_eq!(r.item_id, item);
+    assert!(r.stage_engine_flaws.iter().all(|s| s.flaws.is_empty()), "the fix applied: {:?}", r.stage_engine_flaws);
+    assert_eq!(r.revision, 0, "the rocket project itself never revised");
+    assert!(gs.player_company.rocket_retrofit_changes(r).is_none());
+}
+
 /// Auto-retrofit orders the retrofit the day a unit falls behind, and
 /// a rocket in retrofit still counts as stock for the auto-build target.
 #[test]

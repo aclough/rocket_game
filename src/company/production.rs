@@ -57,6 +57,17 @@ fn symmetric_difference(a: &[crate::flaw::Flaw], b: &[crate::flaw::Flaw]) -> u32
     (only_a + only_b) as u32
 }
 
+/// How a built unit's flaw snapshot stands against its project: whether
+/// it is behind, and the flaws the two disagree on. Behind means a
+/// revision it missed, or a flaw it carries that the project has since
+/// revised away — a snapshot taken while that revision was in work, or
+/// from before revisions counted on completion. Hidden flaws a
+/// modification adds to the project do not out a unit on their own.
+fn snapshot_lag(unit_revision: u32, unit_flaws: &[crate::flaw::Flaw], project_revision: u32, project_flaws: &[crate::flaw::Flaw]) -> (bool, u32) {
+    let carries_fixed = unit_flaws.iter().any(|f| !project_flaws.iter().any(|g| g.id == f.id));
+    (unit_revision < project_revision || carries_fixed, symmetric_difference(unit_flaws, project_flaws))
+}
+
 impl Company {
     /// Set the auto-build inventory target for a rocket project
     /// (0 removes the target). The project must be in Testing.
@@ -466,29 +477,29 @@ impl Company {
     /// What a retrofit of this shelved rocket would change: the flaws its
     /// snapshots and its designs' current flaws disagree on, over the
     /// rocket project and every player engine project on it. `None` when
-    /// the unit is current. A unit is stale only on a revision it missed,
-    /// so hidden flaws added to a design by a modification do not out a
-    /// unit on their own.
+    /// the unit is current — not behind (see `snapshot_lag`), or behind
+    /// on a revision that left its flaws as they are.
     pub fn rocket_retrofit_changes(&self, r: &InventoryRocket) -> Option<u32> {
         let rp = self.rocket_projects.iter().find(|rp| rp.project_id == r.rocket_project_id)?;
-        let mut stale = r.revision < rp.revision;
-        let mut changed = symmetric_difference(&r.rocket_flaws, &rp.flaws);
+        let (mut stale, mut changed) = snapshot_lag(r.revision, &r.rocket_flaws, rp.revision, &rp.flaws);
         for snap in &r.stage_engine_flaws {
             if let EngineSource::PlayerDesign(pid) = snap.source {
                 if let Some(ep) = self.engine_projects.iter().find(|ep| ep.project_id == pid) {
-                    stale |= snap.revision < ep.revision;
-                    changed += symmetric_difference(&snap.flaws, &ep.flaws);
+                    let (behind, differ) = snapshot_lag(snap.revision, &snap.flaws, ep.revision, &ep.flaws);
+                    stale |= behind;
+                    changed += differ;
                 }
             }
         }
-        stale.then_some(changed)
+        (stale && changed > 0).then_some(changed)
     }
 
     /// The same for a loose engine on the shelf.
     pub fn engine_retrofit_changes(&self, e: &InventoryEngine) -> Option<u32> {
         let EngineSource::PlayerDesign(pid) = e.source else { return None };
         let ep = self.engine_projects.iter().find(|ep| ep.project_id == pid)?;
-        (e.revision < ep.revision).then(|| symmetric_difference(&e.flaws, &ep.flaws))
+        let (stale, changed) = snapshot_lag(e.revision, &e.flaws, ep.revision, &ep.flaws);
+        (stale && changed > 0).then_some(changed)
     }
 
     /// Take a shelved rocket into a retrofit order that will return it
