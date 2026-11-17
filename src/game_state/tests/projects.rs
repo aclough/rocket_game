@@ -535,6 +535,40 @@ fn parent_with_flaws(gs: &mut GameState) -> RocketProjectId {
     id
 }
 
+/// 27_ROCKET_IMPROVEMENTS.md §2.4: a variant's carried stage keeps what
+/// testing took off it, and the record of the actualised improvements
+/// comes along so the pane says why; a pending one stays with the
+/// parent, and the variant's own finds number on from there.
+#[test]
+fn a_variant_carries_the_parent_s_actualised_improvements() {
+    use crate::project::{Designable, Improvement, ImprovementId};
+    use crate::rocket_project::RocketImprovementKind;
+    let mut gs = GameState::new("Test".into(), 1);
+    let parent = parent_with_flaws(&mut gs);
+    let rp = &mut gs.player_company.rocket_projects[0];
+    let s1 = rp.design.stage_groups[0][0].id;
+    let landed = RocketImprovementKind::Turnaround { stage: s1, frac: 0.1 };
+    rp.design.apply_improvement(&landed);
+    rp.design.stage_groups[0][0].landings = 2;
+    rp.improvements = vec![
+        Improvement { id: ImprovementId(0), description: "S1: Quick-release leg pins".into(), kind: landed, actualized: true, accepted: true },
+        Improvement { id: ImprovementId(1), description: "S1: Thinner tank domes".into(),
+            kind: RocketImprovementKind::Structure { stage: s1, frac: 0.02 }, actualized: false, accepted: true },
+    ];
+    rp.next_improvement_id = crate::id::IdAllocator::starting_at(2);
+    let groups = rp.design.stage_groups.clone();
+    gs.start_rocket_variant(parent, "Twin".into(), groups).expect("started");
+
+    let variant = gs.player_company.rocket_projects.last_mut().unwrap();
+    assert_eq!(variant.improvements.len(), 1, "the actualised one only: {:?}", variant.improvements);
+    assert_eq!(variant.improvements[0].description, "S1: Quick-release leg pins");
+    let s = &variant.design.stage_groups[0][0];
+    assert!((s.refinements.turnaround - 0.9).abs() < 1e-12, "the stage keeps its factor");
+    assert_eq!(s.landings, 2, "and its landings");
+    assert_eq!(variant.next_improvement_id.mint(), ImprovementId(1), "numbers on from the carried record");
+    assert_eq!(gs.player_company.rocket_projects[0].improvements.len(), 2, "the parent keeps both");
+}
+
 /// 26_1_VARIANTS.md §2.2: a variant inherits the parent's flaws by
 /// hardware. A resize keeps every group's, found as found and hidden as
 /// hidden, with their ids; the learning curve starts over; the parent

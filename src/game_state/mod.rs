@@ -588,6 +588,11 @@ impl GameState {
         let parent_name = parent.design.name.clone();
         let parent_groups = parent.design.stage_groups.clone();
         let parent_flaws = parent.flaws.clone();
+        // What the parent's testing already took off its stages travels
+        // with the stages' refinements; the record travels with it so
+        // the pane says where a factor came from and the decay counts
+        // it (27_ROCKET_IMPROVEMENTS.md §2.4). Pending ones stay behind.
+        let parent_improvements: Vec<_> = parent.improvements.iter().filter(|i| i.actualized).cloned().collect();
 
         let changes = modification_changes(&parent_groups, &stage_groups);
         // A group is new hardware when a stage in it changed engine or
@@ -607,6 +612,9 @@ impl GameState {
         if let DesignStatus::InDesign { work_required, .. } = &mut project.status {
             *work_required *= self.balance.work.rocket_modification_work_fraction;
         }
+        let next_improvement = parent_improvements.iter().map(|i| i.id.0 + 1).max().unwrap_or(0);
+        project.improvements = parent_improvements;
+        project.next_improvement_id = crate::id::IdAllocator::starting_at(next_improvement);
         let (groups, features, design) = (
             project.design.flaw_stage_groups(), project.design.flaw_features(), project.design.clone(),
         );
