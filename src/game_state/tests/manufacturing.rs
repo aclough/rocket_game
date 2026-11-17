@@ -912,6 +912,46 @@ fn shelve_flown_stage(gs: &mut GameState, condition: crate::manufacturing::Stage
     item_id
 }
 
+/// 27_ROCKET_IMPROVEMENTS.md step 1: a stage's refinements reach the
+/// shop — its turnaround factor on a refurbishment's work, its build
+/// factor on a new build's, with the project's tech build-time
+/// multiplier (inert until now) — and leave the parts alone.
+#[test]
+fn a_stage_s_refinements_shorten_its_refurbishment_and_its_build() {
+    use crate::manufacturing::{ManufacturingOrderType, StageCondition};
+    let mut gs = GameState::with_money("Test".into(), 5_000_000_000.0, 42);
+    setup_buildable_rocket(&mut gs);
+    let bal = gs.balance.clone();
+    let rp = &mut gs.player_company.rocket_projects[0];
+    rp.build_time_multiplier = 1.5;
+    let s1 = &mut rp.design.stage_groups[0][0];
+    s1.refinements.turnaround = 0.75;
+    s1.refinements.build = 0.8;
+    let (mass, material, complexity) = (s1.structural_mass_kg, s1.material, rp.complexity);
+    let plain = bal.work.stage_build_work(mass, material);
+
+    // A new build first: the stage's build factor and the project's
+    // multiplier on the work, the parts as they were.
+    gs.player_company.order_rocket_build(0, &bal).expect("built");
+    let stage_order = gs.player_company.manufacturing.orders.iter()
+        .find(|o| matches!(o.order_type, ManufacturingOrderType::Stage { group_index: 0, .. }))
+        .expect("the first stage's order");
+    let expected = plain * 0.8 * 1.5 * bal.work.learning_curve_multiplier(0);
+    assert!((stage_order.work_required - expected).abs() < 1e-6, "{} vs {expected}", stage_order.work_required);
+    let parts_plain = crate::resources::tank_material_cost(mass, material, &bal.costs.resource_prices)
+        + crate::resources::stage_assembly_cost(material.geometry_mass_kg(mass), &bal.costs);
+    assert!((stage_order.material_cost - parts_plain * bal.work.learning_curve_multiplier(0)).abs() < 1.0, "the parts are what they were");
+
+    // Then a flown one back through the shop (one build behind it now).
+    let flown = shelve_flown_stage(&mut gs, StageCondition::Flown, 1);
+    gs.player_company.order_refurbish_stage(flown, &bal).expect("ordered");
+    let order = gs.player_company.manufacturing.orders.last().unwrap();
+    let expected = bal.flyback.refurbish_work_fraction * plain * 0.75
+        * (1.0 + bal.flyback.refurbish_complexity_factor * complexity as f64)
+        * bal.work.learning_curve_multiplier(1);
+    assert!((order.work_required - expected).abs() < 1e-6, "{} vs {expected}", order.work_required);
+}
+
 /// Refurbishment (25_3_REUSE.md §2.5) is a fraction of the stage's
 /// build work, more for a complex rocket, twice as much for a hard
 /// landing, and a tenth of its parts; the stage comes back ready with

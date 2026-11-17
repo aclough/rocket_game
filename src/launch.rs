@@ -1124,6 +1124,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         }
     }
 
@@ -1186,6 +1187,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         // A first stage whose nozzle is built for altitude: 40 kPa exit at
         // a 101 kPa pad is well into the penalty.

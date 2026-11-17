@@ -282,10 +282,13 @@ impl ManufacturingOrder {
         material: crate::structure::StructuralMaterial,
         edl_material_cost: f64,
         prior_builds: u32,
+        build_multiplier: f64,
         balance_cfg: &crate::balance_config::BalanceConfig,
     ) -> Self {
         let stage_total_mass = structural_mass_kg; // structural mass drives build work
-        let base_work = balance_cfg.work.stage_build_work(stage_total_mass, material);
+        // The stage's own build refinement times the project's tech
+        // build-time multiplier (27_ROCKET_IMPROVEMENTS.md §2.2).
+        let base_work = balance_cfg.work.stage_build_work(stage_total_mass, material) * build_multiplier;
         let learning = balance_cfg.work.learning_curve_multiplier(prior_builds);
         // Assembly hardware follows the geometry, like the fittings; the
         // shield and legs are priced as fitted (`edl_hardware_cost`).
@@ -958,7 +961,7 @@ mod tests {
             "S1".into(),
             3000.0,
             crate::structure::StructuralMaterial::Aluminium, 0.0,
-            0,
+            0, 1.0,
             &bal(),
         );
         assert!(order.work_required > 0.0);
@@ -1065,7 +1068,7 @@ mod tests {
         let mut mfg = Manufacturing::new();
         let id = mfg.next_order_id.mint();
         let mut order = ManufacturingOrder::new_stage(
-            id, RocketProjectId(1), 0, 0, "S1".into(), 3000.0, crate::structure::StructuralMaterial::Aluminium, 0.0, 0, &bal(),
+            id, RocketProjectId(1), 0, 0, "S1".into(), 3000.0, crate::structure::StructuralMaterial::Aluminium, 0.0, 0, 1.0, &bal(),
         );
         order.teams_assigned = 2;
         mfg.orders.push(order);
@@ -1084,7 +1087,7 @@ mod tests {
         let mut mfg = Manufacturing::new();
         let id = mfg.next_order_id.mint();
         let mut order = ManufacturingOrder::new_stage(
-            id, RocketProjectId(1), 0, 0, "S1".into(), 3000.0, crate::structure::StructuralMaterial::Aluminium, 0.0, 0, &bal(),
+            id, RocketProjectId(1), 0, 0, "S1".into(), 3000.0, crate::structure::StructuralMaterial::Aluminium, 0.0, 0, 1.0, &bal(),
         );
         order.teams_assigned = 2;
         order.waiting_for_prerequisites = false; // manually unblock

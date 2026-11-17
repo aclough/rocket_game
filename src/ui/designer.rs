@@ -511,6 +511,7 @@ fn apply_picked_engine_to_designer(
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
+        refinements: Default::default(), landings: 0,
     };
     state.next_stage_id += 1;
 
@@ -1226,6 +1227,7 @@ mod sync_tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let mut state = RocketDesignerState {
             mode: DesignerMode::New,
@@ -1317,6 +1319,7 @@ mod autosize_tests {
                 engine: e, engine_count: 1,
                 propellant_mass_kg: 100.0, structural_mass_kg: 0.0,
                 fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             }]);
             st.engine_sources.push(vec![EngineSource::PlayerDesign(
                 crate::engine_project::EngineProjectId(i as u64 + 1))]);
@@ -1621,6 +1624,7 @@ mod nozzle_variant_tests {
                     engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: 1,
                     propellant_mass_kg: 10_000.0, structural_mass_kg: 1_000.0,
                     fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                    refinements: Default::default(), landings: 0,
                 };
                 state.push_new_group(stage, EngineSource::PlayerDesign(pid));
             }
@@ -1676,6 +1680,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1726,6 +1731,7 @@ mod nozzle_variant_tests {
                 engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: if gi == 0 { 9 } else { 1 },
                 propellant_mass_kg: if gi == 0 { 400_000.0 } else { 100_000.0 }, structural_mass_kg: 0.0, fairing: None,
                 material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1785,6 +1791,7 @@ mod nozzle_variant_tests {
                 engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: 2,
                 propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
                 material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1854,6 +1861,7 @@ mod nozzle_variant_tests {
             engine: ep.design_variant(false, &app.game.balance.nozzle), engine_count: 1,
             propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
             material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
@@ -1908,6 +1916,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1957,6 +1966,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
+                refinements: Default::default(), landings: 0,
             },
             EngineSource::Contracted(crate::third_party::ContractedEngineId(1)),
         );

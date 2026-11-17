@@ -645,6 +645,7 @@ impl BasicPolicy {
                 }),
                 legs: edl.legs.then_some(Legs { mass_kg: 0.0 }),
                 recovery: edl.canopy.map(|kind| Recovery { kind, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 }),
+                refinements: Default::default(), landings: 0,
             }]
         }).collect();
         // Structure from the model the designer uses, so the bot's

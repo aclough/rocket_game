@@ -503,6 +503,7 @@ mod falcon9 {
             material: rocket_tycoon::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         }
     }
 
@@ -1069,11 +1070,13 @@ mod small_launch {
             id: StageId(1), name: "S1".into(), engine: bep.design_variant(false, &bal.nozzle),
             engine_count: boost.3, propellant_mass_kg: 10_000.0, structural_mass_kg: 1_000.0,
             fairing: None, material: rocket_tycoon::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let mut s2 = Stage {
             id: StageId(2), name: "S2".into(), engine: uep.design_variant(true, &bal.nozzle),
             engine_count: upper.3, propellant_mass_kg: 2_000.0, structural_mass_kg: 200.0,
             fairing: None, material: rocket_tycoon::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         s1.power_sources.push(rocket_tycoon::power::solar_panel_for_stage_demand(&s1));
         s2.power_sources.push(rocket_tycoon::power::solar_panel_for_stage_demand(&s2));
@@ -1509,6 +1512,7 @@ mod materials {
                 let mk = |id, engine, count, prop| Stage {
                     id: StageId(id), name: format!("S{id}"), engine, engine_count: count, propellant_mass_kg: prop,
                     structural_mass_kg: 0.0, fairing: None, material, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                    refinements: Default::default(), landings: 0,
                 };
                 let mut groups = vec![
                     vec![mk(1, bep.design_variant(false, &bal.nozzle), b.3, b.4)],

@@ -839,6 +839,7 @@ fn a_flyback_booster_comes_back_after_separation() {
     assert_eq!(landing.rocket_name, "Shelf booster");
     assert_eq!(landing.destination, "earth_surface");
     assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })), "{events:?}");
+    assert_eq!(gs.player_company.rocket_projects[0].design.stage_groups[0][0].landings, 1, "counted on the project's stage");
     let shelf = &gs.player_company.manufacturing.inventory.stages;
     assert_eq!(shelf.len(), 1);
     assert_eq!((shelf[0].group_index, shelf[0].stage_index, shelf[0].flights, shelf[0].condition), (0, 0, 1, StageCondition::Flown));

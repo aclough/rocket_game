@@ -358,6 +358,7 @@ mod tests {
             engine_count: 1,
             propellant_mass_kg: 50_000.0, structural_mass_kg: 3_000.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         if panel_w > 0.0 {
             s1.power_sources.push(PowerSource::new_solar_panel(panel_w));
@@ -476,6 +477,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: vec![PowerSource::new_rtg(RtgClass::Cassini)],
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         // small battery for bookkeeping
         s1.power_sources.push(PowerSource::new_battery(0.5));
@@ -511,6 +513,7 @@ mod tests {
             engine_count: 1,
             propellant_mass_kg: 1_000.0, structural_mass_kg: 100.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         if panel_w > 0.0 {
             stage.power_sources.push(PowerSource::new_solar_panel(panel_w));
@@ -591,6 +594,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: vec![PowerSource::new_fuel_cell(fuel_cell_w)],
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         RocketDesign {
             id: RocketDesignId(1), name: "HydroloxCell".into(),
@@ -630,6 +634,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: vec![PowerSource::new_fuel_cell(1_000.0)],
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let design = RocketDesign {
             id: RocketDesignId(1), name: "IonCell".into(),
@@ -679,6 +684,7 @@ mod tests {
             engine: kerolox_engine(id, thrust, 500.0, 300.0), engine_count: 1,
             propellant_mass_kg: prop, structural_mass_kg: structural,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let s1 = stage(1, 1_000_000.0, 50_000.0, 3_000.0);
         let mut s2 = stage(2, 100_000.0, 5_000.0, 400.0);

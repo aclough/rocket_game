@@ -391,6 +391,7 @@ mod tests {
             propellant_mass_kg: 100_000.0, structural_mass_kg: 5_000.0, fairing: None,
             material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let plain = s1.clone();
         s1.legs = Some(Legs { mass_kg: 300.0 });
@@ -442,6 +443,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let s2 = Stage {
             id: StageId(2), name: "S2".into(),
@@ -451,6 +453,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let rocket = RocketDesign {
@@ -492,6 +495,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let rocket = RocketDesign {
@@ -531,6 +535,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let srb = Stage {
             id: StageId(2), name: "SRB".into(),
@@ -540,6 +545,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let rocket = RocketDesign {
@@ -575,12 +581,14 @@ mod tests {
             engine: core_engine, engine_count: 1,
             propellant_mass_kg: 100_000.0, structural_mass_kg: 5_000.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let srb = Stage {
             id: StageId(2), name: "SRB".into(),
             engine: srb_engine, engine_count: 1,
             propellant_mass_kg: 30_000.0, structural_mass_kg: 2_000.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let design = RocketDesign {
             id: RocketDesignId(1), name: "CorePlusSRBs".into(),
@@ -621,12 +629,14 @@ mod tests {
             engine: core_engine, engine_count: 1,
             propellant_mass_kg: 100_000.0, structural_mass_kg: 5_000.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let srb = Stage {
             id: StageId(2), name: "SRB".into(),
             engine: srb_engine, engine_count: 1,
             propellant_mass_kg: 30_000.0, structural_mass_kg: 2_000.0,
             fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let design = RocketDesign {
             id: RocketDesignId(1), name: "CorePlusSRBs".into(),
@@ -663,6 +673,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let srb = Stage {
             id: StageId(2), name: "SRB".into(),
@@ -672,6 +683,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let payload = 10_000.0;
@@ -710,6 +722,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let srb = Stage {
             id: StageId(2), name: "SRB".into(),
@@ -719,6 +732,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let upper = Stage {
             id: StageId(3), name: "Upper".into(),
@@ -728,6 +742,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let rocket = RocketDesign {
@@ -760,6 +775,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let s2 = Stage {
             id: StageId(2), name: "S2".into(),
@@ -769,6 +785,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {
@@ -800,6 +817,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let s2 = Stage {
             id: StageId(2), name: "S2".into(),
@@ -809,6 +827,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {
@@ -853,6 +872,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let lander_stage = Stage {
             id: StageId(11), name: "Lander".into(),
@@ -862,6 +882,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {
@@ -890,6 +911,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {
@@ -923,6 +945,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let s2 = Stage {
             id: StageId(2), name: "S2".into(),
@@ -932,6 +955,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {
@@ -974,6 +998,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {

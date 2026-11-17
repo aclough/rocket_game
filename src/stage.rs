@@ -285,6 +285,34 @@ pub struct Stage {
     /// Comes down through air under this (§2.2).
     #[serde(default)]
     pub recovery: Option<Recovery>,
+    /// What testing has taken off this stage (27_ROCKET_IMPROVEMENTS.md
+    /// §2.2): multipliers the model honours. 1.0 until an improvement
+    /// lands.
+    #[serde(default)]
+    pub refinements: Refinements,
+    /// Times this stage has come back from a flight, counted on the
+    /// project's design when a booster is recovered: the gate on a
+    /// turnaround improvement.
+    #[serde(default)]
+    pub landings: u32,
+}
+
+/// Multipliers an improvement leaves on a stage
+/// (27_ROCKET_IMPROVEMENTS.md §2.2): on the model's structural mass,
+/// on a flown stage's refurbishment work, on its build work. Each 1.0
+/// until testing takes something off.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Refinements {
+    pub structure: f64,
+    pub turnaround: f64,
+    pub build: f64,
+}
+
+impl Default for Refinements {
+    fn default() -> Self {
+        Refinements { structure: 1.0, turnaround: 1.0, build: 1.0 }
+    }
 }
 
 impl Stage {
@@ -646,7 +674,7 @@ pub fn dry_mass_for(
         .collect();
     let structural = crate::structure::compute_structural_mass(
         propellant_kg, &mix, &stage.engine, stage.engine_count, is_first, interstage_carried_kg, stage.material,
-    ).total;
+    ).total * stage.refinements.structure;
     let mut probe = stage.clone();
     probe.structural_mass_kg = structural;
     probe.dry_mass_kg()
@@ -820,7 +848,8 @@ pub fn recompute_structural_masses(stage_groups: &mut [Vec<Stage>]) {
                 carried,
                 stage.material,
             );
-            stage.structural_mass_kg = breakdown.total;
+            // Lighter than the model where testing found how.
+            stage.structural_mass_kg = breakdown.total * stage.refinements.structure;
         }
         stack_above += stage_groups[gi].iter().map(|s| s.wet_mass_kg()).sum::<f64>();
     }
@@ -839,6 +868,7 @@ mod tests {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 1,
             propellant_mass_kg: 1_000.0, structural_mass_kg: 100.0, fairing: None,
             material: crate::structure::StructuralMaterial::Composite, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let mut json: serde_json::Value = serde_json::to_value(&s).unwrap();
         json.as_object_mut().unwrap().remove("material");
@@ -864,6 +894,7 @@ mod tests {
             propellant_mass_kg: 300.0, structural_mass_kg: 1_500.0, fairing: None,
             material: crate::structure::StructuralMaterial::Steel, power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let bare = capsule.dry_mass_kg();
         let slim = capsule.body_diameter_m(&bodies);
@@ -893,6 +924,7 @@ mod tests {
         let mut s = Stage {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 9,
             propellant_mass_kg: 411_000.0, structural_mass_kg: 0.0, fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         };
         let d = s.diameter_m(10.0);
         assert!((d - 3.7).abs() < 0.15, "F9 S1 {d}");
@@ -934,6 +966,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
         }
     }
 
@@ -1021,5 +1054,21 @@ mod tests {
         let dv_light = s.delta_v(1_000.0);
         let dv_heavy = s.delta_v(10_000.0);
         assert!(dv_light > dv_heavy);
+    }
+
+    /// 27_ROCKET_IMPROVEMENTS.md step 1: a structure refinement scales
+    /// what the model sizes, in the recompute and in the probe the
+    /// sizing solver prices with.
+    #[test]
+    fn a_structure_refinement_lightens_the_model() {
+        let mut groups = vec![vec![test_stage()]];
+        recompute_structural_masses(&mut groups);
+        let plain = groups[0][0].structural_mass_kg;
+        groups[0][0].refinements.structure = 0.9;
+        recompute_structural_masses(&mut groups);
+        let s = &groups[0][0];
+        assert!((s.structural_mass_kg - 0.9 * plain).abs() < 1e-9);
+        let probe = dry_mass_for(s, s.propellant_mass_kg, true, None);
+        assert!((probe - s.dry_mass_kg()).abs() < 1e-6, "the probe prices the lighter stage: {probe} vs {}", s.dry_mass_kg());
     }
 }

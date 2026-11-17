@@ -171,7 +171,9 @@ impl Company {
         let rp = self.rocket_projects.iter().find(|rp| rp.project_id == s.rocket_project_id)?;
         let stage = rp.design.stage_groups.get(s.group_index)?.get(s.stage_index)?;
         let prices = &balance_cfg.costs.resource_prices;
-        let build_work = balance_cfg.work.stage_build_work(stage.structural_mass_kg, stage.material);
+        // Shorter where testing found how (27_ROCKET_IMPROVEMENTS.md §2.2).
+        let build_work = balance_cfg.work.stage_build_work(stage.structural_mass_kg, stage.material)
+            * stage.refinements.turnaround;
         let material = crate::resources::tank_material_cost(stage.structural_mass_kg, stage.material, prices)
             + crate::resources::stage_assembly_cost(stage.material.geometry_mass_kg(stage.structural_mass_kg), &balance_cfg.costs)
             + crate::resources::edl_hardware_cost(stage, prices);
@@ -220,6 +222,7 @@ impl Company {
         let rocket_name = rp.design.name.clone();
         let rocket_project_id = rp.project_id;
         let design_id = rp.design.id;
+        let build_time_multiplier = rp.build_time_multiplier;
         let mut total_cost = 0.0;
 
         // Get current build count for this rocket design (for learning curve)
@@ -343,6 +346,7 @@ impl Company {
                     stage.material,
                     crate::resources::edl_hardware_cost(stage, &balance_cfg.costs.resource_prices),
                     rocket_prior,
+                    stage.refinements.build * build_time_multiplier,
                     balance_cfg,
                 );
                 total_cost += order.material_cost;

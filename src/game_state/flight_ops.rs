@@ -1577,6 +1577,15 @@ impl GameState {
                     flights,
                     condition,
                 });
+                // Counted on the project's stage, where testing looks for
+                // a turnaround to find (27_ROCKET_IMPROVEMENTS.md §2.2).
+                if let Some(s) = self.player_company.rocket_projects.iter_mut()
+                    .find(|rp| rp.project_id == inv_rocket.rocket_project_id)
+                    .and_then(|rp| rp.design.stage_groups.first_mut())
+                    .and_then(|g| g.get_mut(landing.stage_index))
+                {
+                    s.landings += 1;
+                }
                 self.emit(events, GameEvent::BoosterRecovered { rocket_name: name, outcome: outcome.summary(), flights });
             }
         }
