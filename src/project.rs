@@ -176,17 +176,6 @@ fn accepted_default() -> bool {
     true
 }
 
-/// Improvement kind for designs that have no improvements (rockets).
-/// Uninhabited, so a `Vec<Improvement<Never>>` is always empty.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Never {}
-
-impl fmt::Display for Never {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
-    }
-}
-
 /// Spec for designs whose project carries no parameters beyond the
 /// design itself. Flattens to nothing in a save.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -216,8 +205,7 @@ pub trait Designable: Clone + fmt::Debug {
     /// Player choices the project keeps beside the design so the design
     /// can be re-derived (engine: preset and scale). [`NoSpec`] if none.
     type Spec: Clone + fmt::Debug + Serialize + DeserializeOwned;
-    /// What an improvement changes on this design. [`Never`] if the
-    /// kind has no improvements.
+    /// What an improvement changes on this design.
     type ImprovementKind: Clone + fmt::Debug + fmt::Display + Serialize + DeserializeOwned;
 
     const KIND: ProjectKind;

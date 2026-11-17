@@ -1024,6 +1024,9 @@ pub struct FlawsConfig {
     pub improvement_discovery_chance: f64,
     /// Chance per testing cycle to discover a reactor improvement.
     pub reactor_improvement_discovery_chance: f64,
+    /// Chance per testing cycle to discover a rocket improvement
+    /// (27_ROCKET_IMPROVEMENTS.md §2.3).
+    pub rocket_improvement_discovery_chance: f64,
     /// Per-improvement decay on the discovery chance — M4 Task 4e:
     /// effective chance = base x decay^(improvements already found on
     /// that design). The first few +thrust/+isp tweaks come easily,
@@ -1179,6 +1182,7 @@ impl Default for FlawsConfig {
             reactor_endurance_fraction: 0.30,
             improvement_discovery_chance: 0.08,
             reactor_improvement_discovery_chance: 0.08,
+            rocket_improvement_discovery_chance: 0.06,
             improvement_decay: 0.7,
             modification_flaw_prob_per_change: 0.10,
             discovery_exponent_bench: 2.0,
@@ -1921,7 +1925,18 @@ pub struct EngineImprovementsConfig {
     pub thrust: ImprovementRoll,
 }
 
-/// What testing discovers, by engine family and for reactors.
+/// The three veins a rocket's testing can find, each on one stage
+/// (27_ROCKET_IMPROVEMENTS.md §2.1): lighter structure, a shorter
+/// refurbishment (only for a stage that has come back), less build
+/// work. Magnitudes are fractions taken off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RocketImprovementsConfig {
+    pub structure: ImprovementRoll,
+    pub turnaround: ImprovementRoll,
+    pub production: ImprovementRoll,
+}
+
+/// What testing discovers, by engine family, for reactors and for rockets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImprovementsConfig {
@@ -1931,6 +1946,7 @@ pub struct ImprovementsConfig {
     pub solar_sail: EngineImprovementsConfig,
     pub reactor_power: ImprovementRoll,
     pub reactor_mass: ImprovementRoll,
+    pub rocket: RocketImprovementsConfig,
 }
 
 impl Default for ImprovementsConfig {
@@ -1944,6 +1960,11 @@ impl Default for ImprovementsConfig {
             solar_sail: family(r(0.0, 0.0, 0.0), r(0.50, 0.02, 0.06), r(0.50, 0.02, 0.05)),
             reactor_power: r(0.55, 0.01, 0.04),
             reactor_mass: r(0.45, 0.02, 0.06),
+            rocket: RocketImprovementsConfig {
+                structure: r(0.45, 0.01, 0.03),
+                turnaround: r(0.35, 0.05, 0.15),
+                production: r(0.20, 0.05, 0.12),
+            },
         }
     }
 }

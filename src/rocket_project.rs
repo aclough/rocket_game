@@ -6,8 +6,11 @@ use serde::{Serialize, Deserialize};
 use crate::balance;
 use crate::balance_config::{BalanceConfig, FlawsConfig};
 use crate::flaw::FlawDomain;
-use crate::project::{DesignProject, DesignStatus, Designable, Direction, Improvement, ImprovementId, Never, NoSpec, ProjectKind, ProjectRef};
+use rand::Rng;
+
+use crate::project::{DesignProject, DesignStatus, Designable, Direction, Improvement, ImprovementId, NoSpec, ProjectKind, ProjectRef};
 use crate::rocket::RocketDesign;
+use crate::stage::StageId;
 use crate::technology::TechDeficiencyKind;
 
 /// Unique identifier for a rocket project.
@@ -21,15 +24,89 @@ pub type RocketDesignStatus = DesignStatus;
 /// A rocket design project with workflow state.
 pub type RocketProject = DesignProject<RocketDesign>;
 
+/// What a rocket improvement takes off one stage
+/// (27_ROCKET_IMPROVEMENTS.md §2.1). The stage is named by id; a record
+/// whose stage has since been removed stays in the list, moot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RocketImprovementKind {
+    /// This stage's structural mass down by the fraction.
+    Structure { stage: StageId, frac: f64 },
+    /// This stage's refurbishment work down by the fraction.
+    Turnaround { stage: StageId, frac: f64 },
+    /// This stage's build work down by the fraction.
+    Production { stage: StageId, frac: f64 },
+}
+
+impl std::fmt::Display for RocketImprovementKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RocketImprovementKind::Structure { frac, .. } => write!(f, "-{:.0}% dry mass", frac * 100.0),
+            RocketImprovementKind::Turnaround { frac, .. } => write!(f, "-{:.0}% refurbishment", frac * 100.0),
+            RocketImprovementKind::Production { frac, .. } => write!(f, "-{:.0}% build work", frac * 100.0),
+        }
+    }
+}
+
+pub type RocketImprovement = Improvement<RocketImprovementKind>;
+
+/// Roll one rocket improvement (27_ROCKET_IMPROVEMENTS.md §2.3): the
+/// vein by weight — `Turnaround` only counts when some stage has come
+/// back — then a stage uniformly among those it can land on, its size,
+/// and the story behind it.
+fn generate_rocket_improvement(
+    design: &RocketDesign, rng: &mut StdRng, id: ImprovementId,
+    cfg: &crate::balance_config::RocketImprovementsConfig,
+) -> RocketImprovement {
+    let stages: Vec<&crate::stage::Stage> = design.stage_groups.iter().flatten().collect();
+    let landed: Vec<&crate::stage::Stage> = stages.iter().copied().filter(|s| s.landings > 0).collect();
+    let turnaround_weight = if landed.is_empty() { 0.0 } else { cfg.turnaround.weight };
+    let total = cfg.structure.weight + turnaround_weight + cfg.production.weight;
+    let roll: f64 = rng.gen::<f64>() * total;
+    let (vein, pool): (u8, &[&crate::stage::Stage]) = if roll < cfg.structure.weight || total <= 0.0 {
+        (0, &stages)
+    } else if roll < cfg.structure.weight + turnaround_weight {
+        (1, &landed)
+    } else {
+        (2, &stages)
+    };
+    let roll_cfg = match vein { 0 => &cfg.structure, 1 => &cfg.turnaround, _ => &cfg.production };
+    let frac = rng.gen_range(roll_cfg.min..roll_cfg.max);
+    let stage = pool[rng.gen_range(0..pool.len())];
+    let pick = rng.gen_range(0u32..3);
+    let kind = match vein {
+        0 => RocketImprovementKind::Structure { stage: stage.id, frac },
+        1 => RocketImprovementKind::Turnaround { stage: stage.id, frac },
+        _ => RocketImprovementKind::Production { stage: stage.id, frac },
+    };
+    let story = match (&kind, pick) {
+        (RocketImprovementKind::Structure { .. }, 0) => "Thinner tank domes",
+        (RocketImprovementKind::Structure { .. }, 1) => "Lighter interstage truss",
+        (RocketImprovementKind::Structure { .. }, _) => "Optimized stringer layout",
+        (RocketImprovementKind::Turnaround { .. }, 0) => "Quick-release leg pins",
+        (RocketImprovementKind::Turnaround { .. }, 1) => "Borescope-only engine inspection",
+        (RocketImprovementKind::Turnaround { .. }, _) => "Cooler entry burn profile",
+        (RocketImprovementKind::Production { .. }, 0) => "Friction-stir welding fixture",
+        (RocketImprovementKind::Production { .. }, 1) => "Common bulkhead tooling",
+        (RocketImprovementKind::Production { .. }, _) => "Fewer tank inspection points",
+    };
+    let stage_name = if stage.name.is_empty() { format!("stage {}", stage.id.0) } else { stage.name.clone() };
+    RocketImprovement {
+        id,
+        description: format!("{stage_name}: {story}"),
+        kind,
+        actualized: false,
+        accepted: true,
+    }
+}
+
 impl Designable for RocketDesign {
     type Id = RocketProjectId;
     fn project_ref(id: Self::Id) -> ProjectRef {
         ProjectRef::Rocket(id)
     }
     type Spec = NoSpec;
-    /// Rockets have no improvements: the vehicle is tankage and
-    /// structure sized by the player, not a device with a stat curve.
-    type ImprovementKind = Never;
+    /// Each one lands on a single stage (27_ROCKET_IMPROVEMENTS.md).
+    type ImprovementKind = RocketImprovementKind;
     const KIND: ProjectKind = ProjectKind::Rocket;
 
     fn name(&self) -> &str {
@@ -64,16 +141,33 @@ impl Designable for RocketDesign {
         crate::edl::booster_complexity(self, &balance_cfg.edl)
     }
 
-    fn improvement_chance(_cfg: &FlawsConfig) -> Option<f64> {
-        None
+    fn improvement_chance(cfg: &FlawsConfig) -> Option<f64> {
+        Some(cfg.rocket_improvement_discovery_chance)
     }
 
-    fn roll_improvement(&self, _rng: &mut StdRng, _id: ImprovementId, _balance_cfg: &BalanceConfig) -> Improvement<Never> {
-        unreachable!("rocket projects have no improvements: improvement_chance is None")
+    fn roll_improvement(&self, rng: &mut StdRng, id: ImprovementId, balance_cfg: &BalanceConfig) -> RocketImprovement {
+        generate_rocket_improvement(self, rng, id, &balance_cfg.improvements.rocket)
     }
 
-    fn apply_improvement(&mut self, kind: &Never) {
-        match *kind {}
+    /// Lands on the named stage's refinements (27_ROCKET_IMPROVEMENTS.md
+    /// §2.2); a structure gain also comes off the stored structural
+    /// mass today, so the design is lighter before the next recompute.
+    fn apply_improvement(&mut self, kind: &RocketImprovementKind) {
+        let (id, keep) = match kind {
+            RocketImprovementKind::Structure { stage, frac }
+            | RocketImprovementKind::Turnaround { stage, frac }
+            | RocketImprovementKind::Production { stage, frac } => (*stage, 1.0 - frac),
+        };
+        for stage in self.stage_groups.iter_mut().flatten().filter(|s| s.id == id) {
+            match kind {
+                RocketImprovementKind::Structure { .. } => {
+                    stage.refinements.structure *= keep;
+                    stage.structural_mass_kg *= keep;
+                }
+                RocketImprovementKind::Turnaround { .. } => stage.refinements.turnaround *= keep,
+                RocketImprovementKind::Production { .. } => stage.refinements.build *= keep,
+            }
+        }
     }
 
     /// Rockets carry no technology, so no deficiency ever reaches one.
@@ -293,5 +387,97 @@ mod tests {
         let mut staged = simple_two_stage_design();
         staged.stage_groups.pop();
         assert_ne!(staged.fingerprint(), f, "dropping a stage changes the vehicle");
+    }
+
+    /// 27_ROCKET_IMPROVEMENTS.md step 2: each vein lands on the stage it
+    /// names and nowhere else — structure on the stored mass as well as
+    /// the factor, the other two on their factors alone.
+    #[test]
+    fn an_improvement_lands_on_its_stage_only() {
+        let mut design = simple_two_stage_design();
+        let (s1, s2) = (design.stage_groups[0][0].id, design.stage_groups[1][0].id);
+        let before = design.stage_groups[0][0].structural_mass_kg;
+        let other = design.stage_groups[1][0].structural_mass_kg;
+        design.apply_improvement(&RocketImprovementKind::Structure { stage: s1, frac: 0.02 });
+        design.apply_improvement(&RocketImprovementKind::Turnaround { stage: s2, frac: 0.10 });
+        design.apply_improvement(&RocketImprovementKind::Production { stage: s2, frac: 0.05 });
+        let (a, b) = (&design.stage_groups[0][0], &design.stage_groups[1][0]);
+        assert!((a.structural_mass_kg - before * 0.98).abs() < 1e-9);
+        assert!((a.refinements.structure - 0.98).abs() < 1e-12);
+        assert_eq!((a.refinements.turnaround, a.refinements.build), (1.0, 1.0));
+        assert_eq!(b.structural_mass_kg, other, "the other stage keeps its mass");
+        assert_eq!(b.refinements.structure, 1.0);
+        assert!((b.refinements.turnaround - 0.90).abs() < 1e-12 && (b.refinements.build - 0.95).abs() < 1e-12);
+    }
+
+    /// A turnaround is only found on a stage that has come back; the
+    /// roll falls to the other veins until one has, and then names
+    /// only a landed stage.
+    #[test]
+    fn a_turnaround_is_only_found_on_a_stage_that_has_landed() {
+        let mut cfg = bal();
+        cfg.improvements.rocket.structure.weight = 1.0;
+        cfg.improvements.rocket.turnaround.weight = 100.0;
+        cfg.improvements.rocket.production.weight = 0.0;
+        let mut design = simple_two_stage_design();
+        let mut rng = test_rng();
+        for i in 0..40 {
+            let imp = design.roll_improvement(&mut rng, ImprovementId(i), &cfg);
+            assert!(matches!(imp.kind, RocketImprovementKind::Structure { .. }), "nothing has landed: {imp:?}");
+            assert!(!imp.actualized && imp.accepted);
+        }
+        design.stage_groups[0][0].landings = 1;
+        let s1 = design.stage_groups[0][0].id;
+        let mut turnarounds = 0;
+        for i in 0..40 {
+            let imp = design.roll_improvement(&mut rng, ImprovementId(i), &cfg);
+            if let RocketImprovementKind::Turnaround { stage, frac } = imp.kind {
+                assert_eq!(stage, s1, "only the landed stage");
+                assert!((0.05..0.15).contains(&frac));
+                assert!(imp.description.starts_with("S1: "), "{}", imp.description);
+                turnarounds += 1;
+            }
+        }
+        assert!(turnarounds > 30, "{turnarounds} of 40 at a hundred to one");
+    }
+
+    /// A rocket in testing finds an improvement the way an engine does,
+    /// and the next revision lands it on the stage.
+    #[test]
+    fn testing_finds_an_improvement_and_a_revision_lands_it() {
+        let mut cfg = bal();
+        cfg.flaws.rocket_improvement_discovery_chance = 1.0;
+        cfg.improvements.rocket.turnaround.weight = 0.0;
+        cfg.improvements.rocket.production.weight = 0.0;
+        let design = simple_two_stage_design();
+        let mut proj = RocketProject::new(RocketProjectId(1), design, &cfg);
+        proj.teams_assigned = 4;
+        let mut rng = test_rng();
+        let mut next_flaw_id = crate::id::IdAllocator::<crate::flaw::FlawId>::starting_at(0);
+        let mut found = false;
+        for _ in 0..200 {
+            let events = proj.apply_daily_work(&mut rng, &mut next_flaw_id, &cfg, 0);
+            if events.iter().any(|e| matches!(e, WorkEvent::ImprovementDiscovered { .. })) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "a certain roll finds one on the first cycle");
+        let imp = proj.improvements[0].clone();
+        let RocketImprovementKind::Structure { stage, frac } = imp.kind else { panic!("{:?}", imp.kind) };
+        let before = proj.design.stage_groups.iter().flatten().find(|s| s.id == stage).unwrap().structural_mass_kg;
+
+        proj.flaws.clear();
+        assert!(proj.start_revision(), "a pending improvement is something to revise");
+        for _ in 0..100 {
+            proj.apply_daily_work(&mut rng, &mut next_flaw_id, &cfg, 0);
+            if matches!(proj.status, RocketDesignStatus::Testing { .. }) {
+                break;
+            }
+        }
+        assert!(proj.improvements[0].actualized);
+        let after = proj.design.stage_groups.iter().flatten().find(|s| s.id == stage).unwrap();
+        assert!((after.structural_mass_kg - before * (1.0 - frac)).abs() < 1e-9);
+        assert!((after.refinements.structure - (1.0 - frac)).abs() < 1e-12);
     }
 }

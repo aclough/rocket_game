@@ -438,6 +438,7 @@ pub(super) fn draw_rockets_tab(frame: &mut Frame, app: &App, area: Rect, border_
         }
 
         push_flaw_lines(&mut lines, &project.flaws, ProjectKind::Rocket);
+        push_improvement_lines(&mut lines, &project.improvements);
 
         // Inventory count
         let built = company.manufacturing.inventory.rocket_count(project.project_id);
