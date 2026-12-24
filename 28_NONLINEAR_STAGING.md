@@ -265,8 +265,9 @@ pub struct Role {
     pub start: RoleStart,
 }
 pub enum RoleStart {
-    Launched,                            // flies itself off the pad
-    CarriedBy(RoleId),                   // aboard another role at the start
+    OnPad,                               // a unit from inventory; its first Fly is its launch
+    CarriedBy(RoleId),                   // packed aboard another role before that role launches
+    Parked,                              // a spacecraft already out there, picked when the plan is launched
 }
 
 pub enum Step {
@@ -299,6 +300,21 @@ roles  Saturn (launched) · CSM (on Saturn) · LEM (on CSM)
 12  Deliver  CSM  contract
 ```
 
+Two launches, a transfer stage sent up first and the ship after it:
+
+```
+roles  Tug (on pad) · Ship (on pad)
+ 1  Fly      Tug → LEO
+ 2  Fly      Ship → LEO                  the second launch
+ 3  Dock     Ship onto Tug
+ 4  Fly      Tug → Mars orbit
+ 5  Release  Tug lets go Ship
+ 6  Fly      Ship → Mars surface
+```
+
+Make the Tug `Parked` and the same script is the reusable tug: step 1
+goes, and launching the plan asks which parked spacecraft plays it.
+
 The steps run **in order, one at a time**: while the LEM is down, the
 CSM is simply parked, paying its power and endurance flaws as any
 parked spacecraft does. Two parts moving at once is left for later; no
@@ -306,7 +322,9 @@ case in §3 needs it.
 
 A plan lives on the company (`mission_plans`), named, and is a
 template: roles name designs, not units. Launching it takes a unit of
-each role's design from inventory. Copy and edit for a similar mission.
+each role's design from inventory (or the parked spacecraft chosen for
+a `Parked` role) and holds them for the run. Copy and edit for a
+similar mission.
 
 ### 7.2 Checking it before launch
 
@@ -337,19 +355,36 @@ the carrier's flight.
 **When it goes wrong.** A role lost, or a step that can no longer
 close (a flaw cost the delta-v): the run stops, the game pauses with a
 report, and every surviving vehicle is where it is, in the fleet, for
-the player to fly by hand. No automatic replanning.
+the player to fly by hand; units still on the ground go back to
+inventory. No automatic replanning, no fallbacks in the script. A pad
+abort is the exception: the run waits out the stand-down and launches
+again.
 
 ### 7.4 Where the player meets it
 
-A Missions screen: the saved plans; an editor that is the script
-listing above with the margin column beside it; launch; and the runs
-in progress with their cursor. Single-vehicle launches stay on the
-Launches tab as they are.
+A Missions tab of its own: the saved plans; an editor that is the
+script listing above with the margin column beside it; launch; and the
+runs in progress with their cursor. Single-vehicle launches stay on
+the Launches tab as they are.
 
-### 7.5 The rendezvous flaw (Q4)
+The Δv planner moves here and is absorbed. Today it is a modal off
+Launches: pick a design or a spacecraft, a payload and a start, then
+add legs and payload drops and watch the delta-v left. That is the
+editor with one role. So the planner key opens the editor on an
+unsaved one-role plan, and saving it is optional; `DvPlannerState`,
+`PlanAction` and the two planner modals go once the editor covers
+them.
 
-A `Rendezvous` phase in the rocket flaw pool, rolled for the vehicle
-that docks, at the `Dock` step. Its one consequence is new and mild:
+### 7.5 The docking port and the rendezvous flaw (Q4, Q10)
+
+`Stage.docking_port: Option<DockingPort>`, a fitting like legs with a
+fixed mass from balance, set in the designer. A `Dock` needs one on
+each side; the dry run says so when it is missing. A role that rides
+up stacked and is only ever released needs none.
+
+A `Rendezvous` phase in the rocket flaw pool, generated only for a
+design with a port and rolled for the vehicle that docks (`who`), at
+the `Dock` step. Its one consequence is new and mild:
 extra delta-v spent on the approach (a few tens of m/s of the docking
 vehicle's propellant), never a loss. Found and revised like any flaw.
 Words: "approach radar drops lock, a second pass", "thruster plume
@@ -362,23 +397,30 @@ Payload::Cargo { kind: CargoKind, mass_kg: f64, origin: LocationId, contract: Op
 ```
 
 `CargoKind` is data (regolith, asteroid sample, …), and a location
-says what can be loaded there. A contract can ask for *N kg of kind K
+lists the kinds it offers. `Load` is instant and free; the limit is
+what the vehicle can then lift. A contract can ask for *N kg of kind K
 from origin O at destination D*, which is the sample return; the
 outbound `ContractDelivery` stays as it is. The depot loop later holds
 the same thing.
 
 ### 7.7 Steps
 
-1. **The script and the dry run.** `MissionPlan`, `Role`, `Step`
-   (flight steps only: Fly, Release, Dock, Wait, Abandon), validation,
-   the step-by-step feasibility as a pure function; an Apollo-shaped
-   test with its margins. No behaviour change; oracle identical.
+1. **The script and the dry run.** `MissionPlan`, `Role` with all
+   three starts, `Step` (flight steps only: Fly, Release, Dock, Wait,
+   Abandon), validation, the step-by-step feasibility as a pure
+   function; tests with margins for the Apollo shape and the
+   two-launch shape. No behaviour change; oracle identical.
 2. **The run.** `MissionRun`, nested packing to any depth, release at
-   any stop, the daily advance, the stop-and-report. Tests fly the
-   Apollo shape to the end and through a mid-mission loss. Oracle
-   identical (bots fly no scripts).
-3. **The Missions screen.** Plans, editor with margins, launch, runs.
-4. **The rendezvous flaw.**
+   any stop, launches at any step, the daily advance, the
+   stop-and-report, the pad-abort wait. Tests fly both shapes to the
+   end and through a mid-mission loss. Oracle identical (bots fly no
+   scripts).
+3. **The Missions tab.** Plans, editor with margins, launch, runs; the
+   Δv planner folded in and its modals removed.
+4. **The docking port and the rendezvous flaw.** The fitting, the
+   designer control, the dry-run check, the flaw; the manual dock needs a port too. A
+   save migration fits a 0 kg port to everything already in space
+   (Q14); designs and inventory default to none.
 5. **Tagged cargo.** `Payload::Cargo`, Load / Transfer / Deliver, the
    contract kind, Asteroid Prospecting's sample return restored.
 6. **A bot and bands; file.**
@@ -387,30 +429,104 @@ the same thing.
 
 7. **One step at a time** (§7.1): everything not named by the current
    step waits. Good enough for a first pass?
-   USER:
+   USER:  Yes
+   CLAUDE: Kept.
 
 8. **Where roles start.** Everything on one launch (as drafted), or
    also a role that is *launched on its own* in a later step, or one
    that is *a spacecraft already parked* somewhere (the reusable tug)?
    The second and third make two-launch missions; I would add "already
    parked" in step 2 and leave multi-launch for after.
-   USER:
+   USER:  I think it would probably be good to include multiple launches from
+   the getgo.
+   CLAUDE: In from step 1. It costs little in the model: a role that
+   starts on the pad is launched by its own first `Fly`, whenever the
+   script reaches it, so two such roles are two launches (§7.1, and the
+   second example there). "Already parked" is in too. What it does
+   raise is when the units are taken (Q13).
 
 9. **When it goes wrong** (§7.3): stop, pause, hand the pieces to the
    player. Or should a script be able to carry a fallback (e.g. "if
    the lander is lost, CSM flies home")?
-   USER:
+   USER:  Hand it back.
+   CLAUDE: As §7.3. One softening: a pad abort is not a failure, the
+   run waits out the stand-down and tries the launch again.
 
 10. **Does docking need hardware?** A docking port as a fitting on a
     stage (small mass, like legs) would make "can this dock" a design
     choice and decide which designs draw the rendezvous flaw. Without
     it every rocket can dock and every rocket's pool gets the words.
-    USER:
+    USER:  Yes, that's a good idea.
+    CLAUDE: §7.5: `Stage.docking_port`, a fixed mass from balance,
+    wanted on both sides of a `Dock`. Riding up stacked and being
+    released needs none, as now. It also lands on the manual dock
+    action that exists today (Q14).
 
 11. **Loading cargo:** instant and free at a location that offers the
     kind, or time per ton? And is what a location offers fixed data,
     or something a contract defines?
-    USER:
+    USER:  At our 1 day granularity I think instant and free is the right way
+    to go.
+    CLAUDE: Done that way. For the half you did not answer I have taken
+    fixed data: a location lists the kinds it offers, a contract names
+    one of them.
 
 12. **A Missions tab of its own** (§7.4), or inside Launches?
-    USER:
+    USER:  It's own tab but maybe we want to pull Plan from Launches in here?
+    CLAUDE: Yes, and I think it goes further than moving it: the Δv
+    planner *is* a one-role script (legs and "drop payload", margins as
+    you go, from a design or a parked spacecraft). The Missions editor
+    does all of that and can save the result, so I would have it
+    replace the planner rather than sit beside it (§7.4, Q15).
+
+## 9. Questions on the answers
+
+13. **When are the units taken?** With several launches, either every
+    role's unit must be in inventory when the plan is launched and is
+    held for the run (simple, and the dry run is then about real
+    hardware), or each is taken at its own launch step and the run
+    waits if it is not built yet (lets you start before the second
+    rocket is finished, but a run can then sit waiting forever). I
+    would hold them all at the start.
+    USER:  Yes, requre sufficient inventory to start a mission.  If we want
+    projects that have multiple builds we can add a new abstraction above
+    missions later.
+    CLAUDE: Held at the start, then. §7.1 already says so.
+
+14. **Ports and the manual dock.** Once the port exists, should the
+    by-hand dock on the Launches tab need it too? I think it must, or
+    the fitting is optional in practice. Spacecraft already flying in
+    old saves would then be unable to dock; I would accept that
+    rather than grandfather them.
+    USER:  Would it be feasible to give old save ships a zero mass dock apratus?
+    CLAUDE: Yes, cheaply. `DockingPort { mass_kg }` carries its own
+    mass, as `Legs` does, so the save migration that arrives with the
+    port (step 4) fits one at 0 kg to the top stage of every spacecraft
+    and flight already off the ground. Designs and units still in
+    inventory get none: those can be revised to fit a real one. The
+    manual dock then needs a port like the script does.
+
+15. **Replace the Δv planner** with the one-role editor (§7.4), rather
+    than keep both?
+    USER:  Yes
+    CLAUDE: Replaced, in step 3.
+
+## 10. Record
+
+**Step 1 (the script and the dry run).** `src/mission.rs`:
+`MissionScript` (not `MissionPlan`: `path_planning` already has an
+enum of that name for one route's verdict), `Role`, `RoleStart`,
+`Step`, `validate`, and `dry_run(script, vehicles, pad, bal)`, which
+returns a `StepReport` per step (days, delta-v needed and left, load,
+landing and entry verdicts) up to the first that does not close.
+`rocket_perf::fly_route_powered` is `trip_power_along`'s body taking a
+vehicle as it stands, so the dry run burns and ticks power with the
+flights' own code. Vehicles that wait run the parked power tick.
+Not judged yet: power of a vehicle while it is aboard another (the
+game does not tick it either).
+
+Found on the way, for step 2: `fly_spacecraft` plans its path on the
+design with full tanks (`shortest_path_for_rocket`) and only builds
+the route on the real vehicle, so a part-spent spacecraft can be sent
+on a route it cannot finish. The dry run plans on the vehicle's state
+(`shortest_path_for_rocket_state`); the run should make the two agree.

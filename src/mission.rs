@@ -1,0 +1,790 @@
+//! Mission scripts (28_NONLINEAR_STAGING.md §7): a mission of several
+//! vehicles that split and rejoin, written down before launch as a
+//! list of steps over *roles*, and the dry run that checks it.
+//!
+//! The hierarchy is fixed: a vehicle aboard another is cargo, and only
+//! a vehicle that is aboard nothing flies. The steps run in order, one
+//! at a time; whatever the current step does not name waits where it
+//! is.
+//!
+//! Named `MissionScript` because `path_planning::MissionPlan` is the
+//! planner's verdict on a single route.
+
+use serde::{Deserialize, Serialize};
+
+use crate::balance_config::BalanceConfig;
+use crate::edl::{EntryVerdict, LandingVerdict};
+use crate::location::{LocationId, DELTA_V_MAP};
+use crate::rocket::{Rocket, RocketDesign};
+use crate::rocket_project::RocketProjectId;
+
+/// A role in a script, by its place in `MissionScript::roles`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RoleId(pub usize);
+
+/// Where a role is when the script begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoleStart {
+    /// A unit from inventory, on the ground; its first `Fly` is its
+    /// launch.
+    OnPad,
+    /// Packed aboard another role before that role flies.
+    CarriedBy(RoleId),
+    /// A spacecraft already out there, picked when the script is
+    /// launched.
+    Parked,
+}
+
+/// A part in the mission and the design that plays it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Role {
+    pub name: String,
+    pub project: RocketProjectId,
+    pub start: RoleStart,
+}
+
+/// One thing the mission does.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Step {
+    /// `who` flies itself, and everything aboard it, to `to`. From the
+    /// pad this is its launch; onto a surface, its landing.
+    Fly { who: RoleId, to: LocationId },
+    /// `carrier` lets go of `who`, which is then a vehicle of its own
+    /// at the same place.
+    Release { carrier: RoleId, who: RoleId },
+    /// `who` goes aboard `onto`, at the same place.
+    Dock { who: RoleId, onto: RoleId },
+    /// Everything waits.
+    Wait { days: u32 },
+    /// `who` is left where it is, with whatever is aboard it, and takes
+    /// no further part.
+    Abandon { who: RoleId },
+}
+
+/// A mission written down: a template over designs, not units, so the
+/// same script flies again with fresh hardware.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MissionScript {
+    pub name: String,
+    pub roles: Vec<Role>,
+    pub steps: Vec<Step>,
+}
+
+impl MissionScript {
+    pub fn role(&self, id: RoleId) -> Option<&Role> {
+        self.roles.get(id.0)
+    }
+
+    fn role_name(&self, id: RoleId) -> &str {
+        self.role(id).map_or("?", |r| r.name.as_str())
+    }
+
+    /// What is wrong with the script as written, before any vehicle is
+    /// considered: a step naming a role that does not exist, a role
+    /// carried by itself or in a ring, a role nobody could tell apart.
+    /// Empty when the script is well formed.
+    pub fn validate(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let n = self.roles.len();
+        if n == 0 {
+            problems.push("the mission has no roles".to_string());
+        }
+        for (i, role) in self.roles.iter().enumerate() {
+            if role.name.trim().is_empty() {
+                problems.push(format!("role {} has no name", i + 1));
+            }
+            if self.roles[..i].iter().any(|r| r.name == role.name) {
+                problems.push(format!("two roles are named {}", role.name));
+            }
+            if let RoleStart::CarriedBy(carrier) = role.start {
+                if carrier.0 >= n {
+                    problems.push(format!("{} starts aboard a role that does not exist", role.name));
+                } else if self.root_carrier(RoleId(i)).is_none() {
+                    problems.push(format!("{} is carried in a ring", role.name));
+                }
+            }
+        }
+        for (i, step) in self.steps.iter().enumerate() {
+            let named: &[RoleId] = match step {
+                Step::Fly { who, .. } | Step::Abandon { who } => &[*who],
+                Step::Release { carrier, who } => &[*carrier, *who],
+                Step::Dock { who, onto } => &[*who, *onto],
+                Step::Wait { .. } => &[],
+            };
+            if named.iter().any(|r| r.0 >= n) {
+                problems.push(format!("step {} names a role that does not exist", i + 1));
+            } else if named.len() == 2 && named[0] == named[1] {
+                problems.push(format!("step {} names {} twice", i + 1, self.role_name(named[0])));
+            }
+        }
+        problems
+    }
+
+    /// The role at the bottom of `id`'s starting stack — itself when it
+    /// starts aboard nothing — or `None` when the carrying runs in a
+    /// ring or off the list.
+    fn root_carrier(&self, id: RoleId) -> Option<RoleId> {
+        let mut at = id;
+        for _ in 0..=self.roles.len() {
+            match self.role(at)?.start {
+                RoleStart::CarriedBy(carrier) => at = carrier,
+                RoleStart::OnPad | RoleStart::Parked => return Some(at),
+            }
+        }
+        None
+    }
+
+    /// The step as a line of the listing.
+    pub fn describe_step(&self, step: &Step) -> String {
+        match step {
+            Step::Fly { who, to } => format!("Fly      {} → {}", self.role_name(*who), to.location().display_name),
+            Step::Release { carrier, who } => format!("Release  {} lets go {}", self.role_name(*carrier), self.role_name(*who)),
+            Step::Dock { who, onto } => format!("Dock     {} onto {}", self.role_name(*who), self.role_name(*onto)),
+            Step::Wait { days } => format!("Wait     {days} days"),
+            Step::Abandon { who } => format!("Abandon  {}", self.role_name(*who)),
+        }
+    }
+}
+
+// ── The dry run ──────────────────────────────────────────────────────
+
+/// The vehicle that plays a role, as the script starts.
+#[derive(Debug, Clone)]
+pub struct RoleVehicle {
+    pub design: RocketDesign,
+    pub rocket: Rocket,
+    /// Where a `Parked` role is. Ignored for the other starts.
+    pub parked_at: Option<LocationId>,
+}
+
+impl RoleVehicle {
+    /// A unit fresh from the factory.
+    pub fn fresh(design: &RocketDesign) -> Self {
+        RoleVehicle {
+            rocket: design.instantiate(crate::rocket::RocketId(0), 0.0),
+            design: design.clone(),
+            parked_at: None,
+        }
+    }
+}
+
+/// Where a role is at some point in the script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// Not yet launched.
+    OnPad,
+    /// A vehicle of its own, here.
+    At(LocationId),
+    /// Aboard another role.
+    Aboard(RoleId),
+    /// Left behind here.
+    Abandoned(LocationId),
+}
+
+/// Why a step does not close.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepProblem {
+    /// The script itself is malformed (`MissionScript::validate`).
+    Malformed(String),
+    /// No vehicle was given for the role, or a parked one has no place.
+    NoVehicle { role: RoleId },
+    /// The role has been abandoned.
+    Gone { role: RoleId },
+    /// The role is aboard another and cannot act for itself.
+    Aboard { role: RoleId, carrier: RoleId },
+    /// The role is still on the ground.
+    NotLaunched { role: RoleId },
+    /// `Release` of a role that is not aboard that carrier.
+    NotAboard { role: RoleId, carrier: RoleId },
+    /// `Dock` of two roles that are in different places.
+    Apart { role: RoleId, at: LocationId, other: RoleId, other_at: LocationId },
+    /// `Fly` to where the role already is.
+    AlreadyThere { role: RoleId, at: LocationId },
+    /// The planner finds no way there with what the vehicle has left.
+    Unreachable { role: RoleId, from: LocationId, to: LocationId, dv_left: f64 },
+    /// The stack is left without the delta-v for the route on this day
+    /// of the step.
+    Stranded { role: RoleId, day: u32 },
+    /// The role's batteries run out on this day of the step, flying or
+    /// waiting.
+    Dark { role: RoleId, day: u32 },
+    /// The vehicle cannot be set down there.
+    CannotLand { role: RoleId, to: LocationId, verdict: LandingVerdict },
+    /// The vehicle meets air it has no shield for.
+    NoShield { role: RoleId, to: LocationId },
+}
+
+impl StepProblem {
+    pub fn describe(&self, script: &MissionScript) -> String {
+        let name = |r: &RoleId| script.role_name(*r);
+        let place = |l: &LocationId| l.location().display_name;
+        match self {
+            StepProblem::Malformed(why) => why.clone(),
+            StepProblem::NoVehicle { role } => format!("no vehicle for {}", name(role)),
+            StepProblem::Gone { role } => format!("{} has been abandoned", name(role)),
+            StepProblem::Aboard { role, carrier } => format!("{} is aboard {}", name(role), name(carrier)),
+            StepProblem::NotLaunched { role } => format!("{} has not launched", name(role)),
+            StepProblem::NotAboard { role, carrier } => format!("{} is not aboard {}", name(role), name(carrier)),
+            StepProblem::Apart { role, at, other, other_at } =>
+                format!("{} is at {}, {} at {}", name(role), place(at), name(other), place(other_at)),
+            StepProblem::AlreadyThere { role, at } => format!("{} is already at {}", name(role), place(at)),
+            StepProblem::Unreachable { role, from, to, dv_left } =>
+                format!("{} cannot reach {} from {} on {:.0} m/s", name(role), place(to), place(from), dv_left),
+            StepProblem::Stranded { role, day } => format!("{} is stranded on day {day}", name(role)),
+            StepProblem::Dark { role, day } => format!("{} goes dark on day {day}", name(role)),
+            StepProblem::CannotLand { role, to, verdict } =>
+                format!("{} cannot land on {}: {}", name(role), place(to), verdict.summary()),
+            StepProblem::NoShield { role, to } => format!("{} has no heat shield for {}", name(role), place(to)),
+        }
+    }
+}
+
+/// What the dry run found for one step.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StepReport {
+    /// Calendar days the step takes.
+    pub days: u32,
+    /// For a `Fly`: the delta-v the route costs the stack, ascent
+    /// gravity loss included.
+    pub dv_needed: Option<f64>,
+    /// For a `Fly`: the delta-v the vehicle has left on arrival, still
+    /// carrying what it carried.
+    pub dv_left: Option<f64>,
+    /// For a `Fly`: the mass aboard, kg.
+    pub load_kg: Option<f64>,
+    /// For a `Fly` onto a surface: how it comes down.
+    pub landing: Option<LandingVerdict>,
+    /// For a `Fly` through air onto a surface: how the entry goes.
+    pub entry: Option<EntryVerdict>,
+    pub problem: Option<StepProblem>,
+}
+
+/// The script flown on paper, with no dice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DryRun {
+    /// One report per step, up to and including the first that does
+    /// not close; the steps after it are not judged.
+    pub steps: Vec<StepReport>,
+    /// Where every role ends up (as of the failing step, if one fails).
+    pub whereabouts: Vec<Whereabouts>,
+}
+
+impl DryRun {
+    /// The first step that does not close, and why.
+    pub fn first_problem(&self) -> Option<(usize, &StepProblem)> {
+        self.steps.iter().enumerate().find_map(|(i, s)| s.problem.as_ref().map(|p| (i, p)))
+    }
+
+    /// Whether the whole script closes.
+    pub fn closes(&self) -> bool {
+        self.first_problem().is_none()
+    }
+
+    pub fn total_days(&self) -> u32 {
+        self.steps.iter().map(|s| s.days).sum()
+    }
+}
+
+/// A role in the middle of a dry run.
+struct RoleState {
+    design: RocketDesign,
+    rocket: Rocket,
+    at: Whereabouts,
+}
+
+/// Fly `script` on paper: `vehicles[i]` plays `script.roles[i]`, and
+/// roles that start on the ground launch from `pad`. Masses, delta-v,
+/// power and the way down are carried from each step into the next
+/// with the code the flights themselves run; nothing is rolled, so a
+/// script that closes here closes in flight unless a flaw bites.
+pub fn dry_run(script: &MissionScript, vehicles: &[Option<RoleVehicle>], pad: LocationId, bal: &BalanceConfig) -> DryRun {
+    let fail = |problem: StepProblem, whereabouts: Vec<Whereabouts>| DryRun {
+        steps: vec![StepReport { problem: Some(problem), ..StepReport::default() }],
+        whereabouts,
+    };
+    if let Some(why) = script.validate().into_iter().next() {
+        return fail(StepProblem::Malformed(why), Vec::new());
+    }
+    let mut roles: Vec<RoleState> = Vec::with_capacity(script.roles.len());
+    for (i, role) in script.roles.iter().enumerate() {
+        let Some(vehicle) = vehicles.get(i).and_then(|v| v.as_ref()) else {
+            return fail(StepProblem::NoVehicle { role: RoleId(i) }, Vec::new());
+        };
+        let at = match role.start {
+            RoleStart::OnPad => Whereabouts::OnPad,
+            RoleStart::CarriedBy(carrier) => Whereabouts::Aboard(carrier),
+            RoleStart::Parked => match vehicle.parked_at {
+                Some(at) => Whereabouts::At(at),
+                None => return fail(StepProblem::NoVehicle { role: RoleId(i) }, Vec::new()),
+            },
+        };
+        roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at });
+    }
+
+    let mut steps = Vec::with_capacity(script.steps.len());
+    for step in &script.steps {
+        let report = run_step(step, &mut roles, pad, bal);
+        let failed = report.problem.is_some();
+        steps.push(report);
+        if failed {
+            break;
+        }
+    }
+    DryRun { steps, whereabouts: roles.iter().map(|r| r.at).collect() }
+}
+
+/// Everything aboard `carrier`, at any depth, in kg.
+fn load_kg(roles: &[RoleState], carrier: RoleId) -> f64 {
+    roles.iter().enumerate()
+        .filter(|(_, r)| r.at == Whereabouts::Aboard(carrier))
+        .map(|(i, r)| r.rocket.attached_mass_kg(&r.design) + load_kg(roles, RoleId(i)))
+        .fold(0.0, |sum, kg| sum + kg)
+}
+
+/// Where a role that acts for itself is, or why it cannot act.
+fn free_at(roles: &[RoleState], role: RoleId) -> Result<LocationId, StepProblem> {
+    match roles[role.0].at {
+        Whereabouts::At(at) => Ok(at),
+        Whereabouts::OnPad => Err(StepProblem::NotLaunched { role }),
+        Whereabouts::Aboard(carrier) => Err(StepProblem::Aboard { role, carrier }),
+        Whereabouts::Abandoned(_) => Err(StepProblem::Gone { role }),
+    }
+}
+
+/// `days` of waiting for every vehicle that is out there on its own,
+/// bar `except` (the one flying, which pays its own way). The parked
+/// tick, shedding included.
+fn wait(roles: &mut [RoleState], days: u32, except: Option<RoleId>) -> Option<StepProblem> {
+    for (i, role) in roles.iter_mut().enumerate() {
+        let Whereabouts::At(at) = role.at else { continue };
+        if except == Some(RoleId(i)) {
+            continue;
+        }
+        let sun_au = at.location().sun_distance_au();
+        for day in 1..=days {
+            if role.rocket.run_daily_power_tick_shedding(&role.design, sun_au).dark {
+                return Some(StepProblem::Dark { role: RoleId(i), day });
+            }
+        }
+    }
+    None
+}
+
+fn run_step(step: &Step, roles: &mut [RoleState], pad: LocationId, bal: &BalanceConfig) -> StepReport {
+    let problem = |problem| StepReport { problem: Some(problem), ..StepReport::default() };
+    match *step {
+        Step::Fly { who, to } => fly(roles, who, to, pad, bal),
+        Step::Release { carrier, who } => {
+            if roles[who.0].at != Whereabouts::Aboard(carrier) {
+                return problem(StepProblem::NotAboard { role: who, carrier });
+            }
+            match free_at(roles, carrier) {
+                Ok(at) => {
+                    roles[who.0].at = Whereabouts::At(at);
+                    StepReport::default()
+                }
+                Err(p) => problem(p),
+            }
+        }
+        Step::Dock { who, onto } => {
+            let (at, other_at) = match (free_at(roles, who), free_at(roles, onto)) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(p), _) | (_, Err(p)) => return problem(p),
+            };
+            if at != other_at {
+                return problem(StepProblem::Apart { role: who, at, other: onto, other_at });
+            }
+            roles[who.0].at = Whereabouts::Aboard(onto);
+            StepReport::default()
+        }
+        Step::Wait { days } => StepReport { days, problem: wait(roles, days, None), ..StepReport::default() },
+        Step::Abandon { who } => match free_at(roles, who) {
+            Ok(at) => {
+                roles[who.0].at = Whereabouts::Abandoned(at);
+                StepReport::default()
+            }
+            Err(p) => problem(p),
+        },
+    }
+}
+
+fn fly(roles: &mut [RoleState], who: RoleId, to: LocationId, pad: LocationId, bal: &BalanceConfig) -> StepReport {
+    let problem = |problem| StepReport { problem: Some(problem), ..StepReport::default() };
+    let launching = roles[who.0].at == Whereabouts::OnPad;
+    let from = if launching {
+        pad
+    } else {
+        match free_at(roles, who) {
+            Ok(at) => at,
+            Err(p) => return problem(p),
+        }
+    };
+    if from == to {
+        return problem(StepProblem::AlreadyThere { role: who, at: from });
+    }
+    let load = load_kg(roles, who);
+    let role = &mut roles[who.0];
+    role.rocket.payload_mass_kg = load;
+    let path = if launching {
+        // A launch flies the copy of the design that holds this
+        // manifest's flyback reserve (25_4_FLIGHT_RESERVE.md §2.1).
+        if let Some(flown) = crate::edl::flown_for(&role.design, load, from.name(), bal) {
+            role.rocket = flown.instantiate(role.rocket.id, load);
+            role.design = flown;
+        }
+        DELTA_V_MAP.shortest_path_for_rocket(from.name(), to.name(), &role.design, load)
+    } else {
+        DELTA_V_MAP.shortest_path_for_rocket_state(from.name(), to.name(), &role.design, &role.rocket)
+    };
+    let Some((path, _)) = path else {
+        let dv_left = role.rocket.remaining_delta_v(&role.design);
+        return problem(StepProblem::Unreachable { role: who, from, to, dv_left });
+    };
+    let route = crate::flight::build_route_for_rocket(&path, &role.design, &role.rocket, load);
+    let dv_needed: f64 = route.iter().map(|l| l.delta_v_cost).sum();
+    let days: u32 = route.iter().map(|l| l.total_days()).sum();
+    let power = crate::rocket_perf::fly_route_powered(&role.design, &mut role.rocket, &route, bal);
+    let mut report = StepReport {
+        days,
+        dv_needed: Some(dv_needed),
+        dv_left: Some(role.rocket.remaining_delta_v(&role.design)),
+        load_kg: Some(load),
+        ..StepReport::default()
+    };
+    role.at = Whereabouts::At(to);
+    if let Some(day) = power.stranded_on_day {
+        report.problem = Some(StepProblem::Stranded { role: who, day });
+        return report;
+    }
+    if let Some(day) = power.dark_on_day {
+        report.problem = Some(StepProblem::Dark { role: who, day });
+        return report;
+    }
+
+    // Coming down, judged as the flight judges it: at the mass that
+    // touches down, at the speed the route meets the air.
+    if let Some(surface) = DELTA_V_MAP.surface_properties(to.name()) {
+        let touchdown_kg = role.rocket.attached_mass_kg(&role.design) + load;
+        if surface.has_atmosphere {
+            let entry_speed = crate::edl::route_entry_speed(&route)
+                .or_else(|| route.last().and_then(|l| l.from.location().entry_speed_m_s))
+                .unwrap_or(0.0);
+            let entry = crate::edl::entry_verdict(&role.design, touchdown_kg, entry_speed, &bal.edl, &bal.bodies);
+            let shielded = entry.survives();
+            report.entry = Some(entry);
+            if !shielded {
+                report.problem = Some(StepProblem::NoShield { role: who, to });
+                return report;
+            }
+        }
+        report.landing = crate::edl::landing_verdict_at_mass(&role.design, touchdown_kg, to.name(), &bal.edl, &bal.bodies);
+        if let Some(verdict) = report.landing.as_ref().filter(|v| !v.can_land()) {
+            report.problem = Some(StepProblem::CannotLand { role: who, to, verdict: verdict.clone() });
+            return report;
+        }
+    }
+
+    report.problem = wait(roles, days, Some(who));
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineCycle;
+    use crate::power::PowerSource;
+    use crate::rocket::RocketDesignId;
+    use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
+    use crate::test_util::{bal, kerolox_engine};
+
+    fn loc(id: &str) -> LocationId {
+        LocationId::of(id)
+    }
+
+    /// A stage that keeps its own lights on.
+    fn stage(id: u64, name: &str, thrust_n: f64, isp: f64, engines: u32, prop: f64, structure: f64) -> Stage {
+        Stage {
+            id: StageId(id), name: name.into(),
+            engine: kerolox_engine(id, thrust_n, thrust_n / 1_000.0, isp), engine_count: engines,
+            propellant_mass_kg: prop, structural_mass_kg: structure, fairing: None,
+            material: crate::structure::StructuralMaterial::Aluminium,
+            power_sources: vec![PowerSource::new_solar_panel(5_000.0), PowerSource::new_battery(20.0)],
+            landing: None, heat_shield: None, legs: None, recovery: None,
+            refinements: Default::default(), landings: 0,
+        }
+    }
+
+    fn design(id: u64, name: &str, groups: Vec<Stage>) -> RocketDesign {
+        RocketDesign { id: RocketDesignId(id), name: name.into(), stage_groups: groups.into_iter().map(|s| vec![s]).collect() }
+    }
+
+    /// Two stages that put `payload_kg` in LEO with a little to spare.
+    fn launcher(payload_kg: f64) -> RocketDesign {
+        let scale = payload_kg / 50_000.0;
+        design(1, "Saturn", vec![
+            stage(1, "S-I", 9_000_000.0 * scale, 300.0, 5, 2_300_000.0 * scale, 110_000.0 * scale),
+            stage(2, "S-II", 4_000_000.0 * scale, 345.0, 1, 260_000.0 * scale, 16_000.0 * scale),
+        ])
+    }
+
+    /// The mother ship: carries the lander to lunar orbit, and comes
+    /// home through the air under a canopy.
+    fn csm() -> RocketDesign {
+        let b = bal();
+        let mut s = stage(3, "CSM", 100_000.0, 320.0, 1, 62_000.0, 3_500.0);
+        s.heat_shield = Some(HeatShield { rating: EntryRating::LunarReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+        s.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+        s.propellant_mass_kg = 0.0;
+        s.fit_edl(200.0, &b.edl, &b.bodies);
+        s.propellant_mass_kg = 62_000.0;
+        design(2, "CSM", vec![s])
+    }
+
+    /// Down to the lunar surface and back up on one stage.
+    fn lem() -> RocketDesign {
+        let b = bal();
+        let mut s = stage(4, "LEM", 45_000.0, 311.0, 1, 9_500.0, 1_800.0);
+        s.engine.cycle = EngineCycle::PressureFed;
+        s.landing = Some(LandingBurn { engines: 1, on: loc("lunar_surface"), flyback: None });
+        s.legs = Some(Legs { mass_kg: 0.0 });
+        s.fit_edl(0.0, &b.edl, &b.bodies);
+        design(3, "LEM", vec![s])
+    }
+
+    fn role(name: &str, id: u64, start: RoleStart) -> Role {
+        Role { name: name.into(), project: RocketProjectId(id), start }
+    }
+
+    fn apollo() -> (MissionScript, Vec<Option<RoleVehicle>>) {
+        let (csm, lem) = (csm(), lem());
+        let stack = csm.total_mass_kg() + lem.total_mass_kg();
+        let (saturn, ship, lander) = (RoleId(0), RoleId(1), RoleId(2));
+        let script = MissionScript {
+            name: "Lunar landing".into(),
+            roles: vec![
+                role("Saturn", 1, RoleStart::OnPad),
+                role("CSM", 2, RoleStart::CarriedBy(saturn)),
+                role("LEM", 3, RoleStart::CarriedBy(ship)),
+            ],
+            steps: vec![
+                Step::Fly { who: saturn, to: loc("leo") },
+                Step::Release { carrier: saturn, who: ship },
+                Step::Abandon { who: saturn },
+                Step::Fly { who: ship, to: loc("lunar_orbit") },
+                Step::Release { carrier: ship, who: lander },
+                Step::Fly { who: lander, to: loc("lunar_surface") },
+                Step::Wait { days: 3 },
+                Step::Fly { who: lander, to: loc("lunar_orbit") },
+                Step::Dock { who: lander, onto: ship },
+                Step::Release { carrier: ship, who: lander },
+                Step::Abandon { who: lander },
+                Step::Fly { who: ship, to: loc("earth_surface") },
+            ],
+        };
+        let vehicles = vec![
+            Some(RoleVehicle::fresh(&launcher(stack))),
+            Some(RoleVehicle::fresh(&csm)),
+            Some(RoleVehicle::fresh(&lem)),
+        ];
+        (script, vehicles)
+    }
+
+    fn show(script: &MissionScript, run: &DryRun) -> String {
+        script.steps.iter().zip(&run.steps).enumerate().map(|(i, (step, r))| format!(
+            "{:>2} {:<34} {:>3}d need {:>6.0} left {:>6.0} load {:>7.0} {}\n", i + 1, script.describe_step(step), r.days,
+            r.dv_needed.unwrap_or(0.0), r.dv_left.unwrap_or(0.0), r.load_kg.unwrap_or(0.0),
+            r.problem.as_ref().map_or(String::new(), |p| p.describe(script)),
+        )).collect()
+    }
+
+    /// The whole of §7.1's first listing, on paper: every step closes,
+    /// each vehicle pays for what is aboard it at the time, and the
+    /// margins are the ones the next step starts from.
+    #[test]
+    fn the_apollo_shape_closes_step_by_step() {
+        let (script, vehicles) = apollo();
+        assert!(script.validate().is_empty(), "{:?}", script.validate());
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        assert!(run.closes(), "{}", show(&script, &run));
+        assert_eq!(run.steps.len(), script.steps.len());
+        assert_eq!(run.whereabouts, vec![
+            Whereabouts::Abandoned(loc("leo")),
+            Whereabouts::At(loc("earth_surface")),
+            Whereabouts::Abandoned(loc("lunar_orbit")),
+        ]);
+
+        // The launcher lifts both; the mother ship carries the lander
+        // out and comes home alone.
+        let (csm, lem) = (csm(), lem());
+        let launch = &run.steps[0];
+        assert!((launch.load_kg.unwrap() - (csm.total_mass_kg() + lem.total_mass_kg())).abs() < 1e-6);
+        let out = &run.steps[3];
+        assert!((out.load_kg.unwrap() - lem.total_mass_kg()).abs() < 1e-6);
+        assert_eq!(out.days, 4);
+        let home = &run.steps[11];
+        assert_eq!(home.load_kg, Some(0.0));
+        assert!(matches!(home.entry, Some(EntryVerdict::Ok { .. })), "{:?}", home.entry);
+        assert!(home.landing.as_ref().is_some_and(|v| v.can_land()), "{:?}", home.landing);
+
+        // The lander's ascent starts from what its descent left: the
+        // state is carried, not re-made.
+        let (down, up) = (&run.steps[5], &run.steps[7]);
+        assert!(down.landing.as_ref().is_some_and(|v| v.can_land()), "{:?}", down.landing);
+        assert!(down.dv_needed.unwrap() > 1_700.0, "the braking burn's gravity loss is charged");
+        assert!(up.dv_left.unwrap() < down.dv_left.unwrap() - 1_700.0);
+        assert!(up.dv_left.unwrap() >= 0.0);
+        assert_eq!(run.total_days(), 4 + 3 + 4);
+    }
+
+    /// A lander too heavy to get back up: the script names the ascent,
+    /// not the landing before it, and judges nothing after.
+    #[test]
+    fn the_first_step_that_does_not_close_is_named() {
+        let (script, mut vehicles) = apollo();
+        let mut heavy = lem();
+        heavy.stage_groups[0][0].propellant_mass_kg = 6_500.0;
+        vehicles[2] = Some(RoleVehicle::fresh(&heavy));
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let (at, problem) = run.first_problem().expect("the ascent does not close");
+        assert_eq!(at, 7, "{}", show(&script, &run));
+        assert!(matches!(problem, StepProblem::Unreachable { role: RoleId(2), .. }), "{problem:?}");
+        assert_eq!(run.steps.len(), 8);
+        assert_eq!(run.whereabouts[2], Whereabouts::At(loc("lunar_surface")));
+        assert!(problem.describe(&script).starts_with("LEM cannot reach Lunar Orbit from Lunar Surface"));
+    }
+
+    /// Two launches (§7.1's second listing): the tug goes up first and
+    /// waits, the ship follows and docks, the tug takes it on. The
+    /// same script with the tug already parked needs one launch.
+    #[test]
+    fn two_launches_meet_in_orbit_and_a_parked_tug_saves_one() {
+        let (tug_design, ship_design) = (csm(), lem());
+        let (lift_a, tug, lift_b, ship) = (RoleId(0), RoleId(1), RoleId(2), RoleId(3));
+        let mut script = MissionScript {
+            name: "Tug and ship".into(),
+            roles: vec![
+                role("Lifter A", 1, RoleStart::OnPad),
+                role("Tug", 2, RoleStart::CarriedBy(lift_a)),
+                role("Lifter B", 1, RoleStart::OnPad),
+                role("Ship", 3, RoleStart::CarriedBy(lift_b)),
+            ],
+            steps: vec![
+                Step::Fly { who: lift_a, to: loc("leo") },
+                Step::Release { carrier: lift_a, who: tug },
+                Step::Abandon { who: lift_a },
+                Step::Fly { who: lift_b, to: loc("leo") },
+                Step::Release { carrier: lift_b, who: ship },
+                Step::Abandon { who: lift_b },
+                Step::Dock { who: ship, onto: tug },
+                Step::Fly { who: tug, to: loc("lunar_orbit") },
+                Step::Release { carrier: tug, who: ship },
+                Step::Fly { who: ship, to: loc("lunar_surface") },
+            ],
+        };
+        let mut vehicles = vec![
+            Some(RoleVehicle::fresh(&launcher(tug_design.total_mass_kg()))),
+            Some(RoleVehicle::fresh(&tug_design)),
+            Some(RoleVehicle::fresh(&launcher(ship_design.total_mass_kg()))),
+            Some(RoleVehicle::fresh(&ship_design)),
+        ];
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        assert!(run.closes(), "{}", show(&script, &run));
+        assert!((run.steps[0].load_kg.unwrap() - tug_design.total_mass_kg()).abs() < 1e-6);
+        assert!((run.steps[3].load_kg.unwrap() - ship_design.total_mass_kg()).abs() < 1e-6);
+        assert!((run.steps[7].load_kg.unwrap() - ship_design.total_mass_kg()).abs() < 1e-6, "the tug carries the ship on");
+        assert_eq!(run.whereabouts[3], Whereabouts::At(loc("lunar_surface")));
+
+        // Docking before the ship is up: they are apart.
+        let mut early = script.clone();
+        early.steps.swap(3, 6);
+        let run = dry_run(&early, &vehicles, loc("earth_surface"), &bal());
+        assert_eq!(run.first_problem(), Some((3, &StepProblem::Aboard { role: ship, carrier: lift_b })));
+
+        // The tug already parked in LEO: its lifter's steps go, and so
+        // does a launch.
+        script.roles[1].start = RoleStart::Parked;
+        script.steps.drain(0..3);
+        vehicles[1].as_mut().unwrap().parked_at = Some(loc("leo"));
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        assert!(run.closes(), "{}", show(&script, &run));
+        assert_eq!(run.whereabouts[0], Whereabouts::OnPad, "lifter A never flew");
+        // A parked role with no spacecraft chosen cannot be checked.
+        vehicles[1].as_mut().unwrap().parked_at = None;
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        assert_eq!(run.first_problem(), Some((0, &StepProblem::NoVehicle { role: tug })));
+    }
+
+    /// Whatever the current step does not name waits, and pays for the
+    /// wait: a mother ship on batteries alone gets its lander down, and
+    /// is dark before a long stay on the surface is over.
+    #[test]
+    fn a_waiting_vehicle_runs_its_power_down() {
+        let (mut script, mut vehicles) = apollo();
+        let mut dim = csm();
+        dim.stage_groups[0][0].power_sources = vec![PowerSource::new_battery(20.0)];
+        vehicles[1] = Some(RoleVehicle::fresh(&dim));
+        assert!(dry_run(&script, &vehicles, loc("earth_surface"), &bal()).closes(), "three days is within the battery");
+        script.steps[6] = Step::Wait { days: 400 };
+        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let (at, problem) = run.first_problem().expect("the ship goes dark");
+        assert_eq!(at, 6, "{}", show(&script, &run));
+        let StepProblem::Dark { role: RoleId(1), day } = problem else { panic!("{problem:?}") };
+        assert!((1..400).contains(day), "{day}");
+        // With its panels it sits there as long as it likes.
+        vehicles[1] = Some(RoleVehicle::fresh(&csm()));
+        assert!(dry_run(&script, &vehicles, loc("earth_surface"), &bal()).closes());
+    }
+
+    /// A vehicle aboard another is cargo: it cannot fly, be docked or
+    /// be abandoned until it is let go; and one that was let go cannot
+    /// be let go again.
+    #[test]
+    fn only_a_free_vehicle_acts() {
+        let (mut script, vehicles) = apollo();
+        let (saturn, ship, lander) = (RoleId(0), RoleId(1), RoleId(2));
+        let pad = loc("earth_surface");
+        let mut first = |steps: Vec<Step>| {
+            script.steps = steps;
+            dry_run(&script, &vehicles, pad, &bal()).first_problem().map(|(i, p)| (i, p.clone()))
+        };
+        let up = Step::Fly { who: saturn, to: loc("leo") };
+        assert_eq!(first(vec![Step::Fly { who: ship, to: loc("leo") }]),
+            Some((0, StepProblem::Aboard { role: ship, carrier: saturn })));
+        assert_eq!(first(vec![Step::Release { carrier: saturn, who: ship }]),
+            Some((0, StepProblem::NotLaunched { role: saturn })), "nothing is let go on the pad");
+        assert_eq!(first(vec![up, Step::Release { carrier: saturn, who: lander }]),
+            Some((1, StepProblem::NotAboard { role: lander, carrier: saturn })), "the lander is aboard the ship, not the launcher");
+        assert_eq!(first(vec![up, Step::Abandon { who: saturn }, Step::Release { carrier: saturn, who: ship }]),
+            Some((2, StepProblem::Gone { role: saturn })), "what is aboard an abandoned vehicle went with it");
+        assert_eq!(first(vec![up, Step::Fly { who: saturn, to: loc("leo") }]),
+            Some((1, StepProblem::AlreadyThere { role: saturn, at: loc("leo") })));
+        assert_eq!(first(vec![up, Step::Release { carrier: saturn, who: ship }, Step::Release { carrier: saturn, who: ship }]),
+            Some((2, StepProblem::NotAboard { role: ship, carrier: saturn })));
+    }
+
+    #[test]
+    fn a_malformed_script_is_refused_before_it_is_flown() {
+        let (script, vehicles) = apollo();
+        let mut ring = script.clone();
+        ring.roles[0].start = RoleStart::CarriedBy(RoleId(2));
+        assert!(ring.validate().iter().any(|p| p.contains("carried in a ring")), "{:?}", ring.validate());
+        let run = dry_run(&ring, &vehicles, loc("earth_surface"), &bal());
+        assert!(matches!(run.first_problem(), Some((0, StepProblem::Malformed(_)))));
+
+        let mut stray = script.clone();
+        stray.steps.push(Step::Abandon { who: RoleId(7) });
+        assert_eq!(stray.validate(), vec!["step 13 names a role that does not exist".to_string()]);
+
+        let mut twins = script.clone();
+        twins.roles[2].name = "CSM".into();
+        assert_eq!(twins.validate(), vec!["two roles are named CSM".to_string()]);
+
+        let mut selfish = script.clone();
+        selfish.steps[8] = Step::Dock { who: RoleId(2), onto: RoleId(2) };
+        assert_eq!(selfish.validate(), vec!["step 9 names LEM twice".to_string()]);
+
+        // A script survives a save.
+        let json = serde_json::to_string(&script).unwrap();
+        assert_eq!(serde_json::from_str::<MissionScript>(&json).unwrap(), script);
+    }
+}

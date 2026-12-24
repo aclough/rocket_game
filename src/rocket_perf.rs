@@ -134,13 +134,26 @@ pub fn trip_power_along(
     payload_kg: f64,
     bal: &crate::balance_config::BalanceConfig,
 ) -> TripPower {
+    let mut rocket = design.instantiate(crate::rocket::RocketId(0), payload_kg);
+    let route = crate::flight::build_route_for_rocket(path, design, &rocket, payload_kg);
+    fly_route_powered(design, &mut rocket, &route, bal)
+}
+
+/// `trip_power_along` on a vehicle as it stands: flies `route` on
+/// `rocket`, burning its propellant and ticking its power, and leaves
+/// it in the state it arrives in. A mission script's dry run carries
+/// that state from one step into the next (28_NONLINEAR_STAGING.md
+/// §7.2). On a failure the rocket is left as of the day it failed.
+pub fn fly_route_powered(
+    design: &RocketDesign,
+    rocket: &mut crate::rocket::Rocket,
+    route: &[crate::flight::FlightLeg],
+    bal: &crate::balance_config::BalanceConfig,
+) -> TripPower {
     let sun_au_at = |loc: &str| {
         DELTA_V_MAP.location(loc).map_or(1.0, |l| l.sun_distance_au())
     };
     let cfg = &bal.flight;
-
-    let mut rocket = design.instantiate(crate::rocket::RocketId(0), payload_kg);
-    let route = crate::flight::build_route_for_rocket(path, design, &rocket, payload_kg);
 
     // Every leg costs at least the day it closes on, so a route of N legs
     // is never shorter than N days however fast the transfers are.
@@ -169,7 +182,7 @@ pub fn trip_power_along(
             if power.dark {
                 return TripPower { dark_on_day: Some(day), ..lit(flight_days) };
             }
-            if !power.shed.is_empty() && short_after_shed(&rocket, &route, li) {
+            if !power.shed.is_empty() && short_after_shed(rocket, route, li) {
                 return TripPower { stranded_on_day: Some(day), ..lit(flight_days) };
             }
         }
@@ -182,7 +195,7 @@ pub fn trip_power_along(
         if power.dark {
             return TripPower { dark_on_day: Some(day), ..lit(flight_days) };
         }
-        if !power.shed.is_empty() && short_after_shed(&rocket, &route, li + 1) {
+        if !power.shed.is_empty() && short_after_shed(rocket, route, li + 1) {
             return TripPower { stranded_on_day: Some(day), ..lit(flight_days) };
         }
     }

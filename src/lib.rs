@@ -32,6 +32,7 @@ pub mod competitor;
 pub mod reputation;
 pub mod launch;
 pub mod flight;
+pub mod mission;
 pub mod economy;
 pub mod geopolitics;
 pub mod technology;
