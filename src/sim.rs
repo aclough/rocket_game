@@ -388,7 +388,7 @@ pub fn run_seed(
     let mean_rocket_unit_cost = (!unit_costs.is_empty())
         .then(|| unit_costs.iter().sum::<f64>() / unit_costs.len() as f64);
     let mean_contract_payment = (tally.contracts_completed > 0)
-        .then(|| tally.payment_total / tally.contracts_completed as f64);
+        .then_some(tally.payment_total / tally.contracts_completed as f64);
 
     RunSummary {
         seed,
