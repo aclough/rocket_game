@@ -100,9 +100,13 @@ fn test_flaw_scoping_by_stage_usage() {
     };
     gs.spacecraft.push(sc);
 
-    // Fly spacecraft to GEO (LEO→GTO→GEO, 3940 m/s total, exceeds stage 3 dv)
-    // Stage 3 will be exhausted and jettisoned mid-flight, triggering flaw roll.
+    // GEO (LEO→GTO→GEO, 3940 m/s) is more than stage 3 has left: a
+    // spacecraft is planned on what it has, so that flight is refused
+    // and the craft stays put.
     gs.fly_spacecraft(0, "geo");
+    assert!(gs.active_flights.is_empty() && gs.spacecraft.len() == 1, "not sent where it cannot get to");
+    // GTO is within stage 3: its burn rolls the stage's engine flaws.
+    gs.fly_spacecraft(0, "gto");
     assert_eq!(gs.active_flights.len(), 1, "Should have one active flight");
     assert!(gs.spacecraft.is_empty(), "Spacecraft should be consumed");
 
@@ -114,7 +118,7 @@ fn test_flaw_scoping_by_stage_usage() {
         }
     }
 
-    // Flight should have completed (stranded after stage exhaustion is OK)
+    // Flight should have completed
     assert!(gs.active_flights.is_empty(),
         "Flight should have completed, still have {} active", gs.active_flights.len());
 

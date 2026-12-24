@@ -87,6 +87,7 @@ raw_ids!(
     crate::flight::FlightId,
     crate::rocket::RocketId,
     crate::game_state::SpacecraftId,
+    crate::mission::MissionRunId,
 );
 
 #[cfg(test)]

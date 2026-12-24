@@ -45,6 +45,7 @@ impl GameState {
         let flight_events = self.advance_flights();
         self.emit_all(&mut events, flight_events);
         self.tick_parked_spacecraft(&mut events);
+        self.advance_missions(&mut events);
         self.sync_family_discoveries();
         self.tick_idle_manufacturing_pause(&mut events);
 

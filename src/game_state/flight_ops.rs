@@ -782,9 +782,11 @@ impl GameState {
             return;
         }
 
+        // Planned on the vehicle as it stands, not the design with full
+        // tanks: a part-spent craft is not sent where it cannot get to.
         let path = crate::location::DELTA_V_MAP
-            .shortest_path_for_rocket(
-                sc.location.name(), destination, &sc.design, payload_mass,
+            .shortest_path_for_rocket_state(
+                sc.location.name(), destination, &sc.design, &sc.rocket,
             );
         let route = match path {
             Some((path, _)) => crate::flight::build_route_for_rocket(

@@ -1,0 +1,391 @@
+//! Flying a mission script (28_NONLINEAR_STAGING.md §7.3): a
+//! `MissionRun` issues each step of its script as one of the
+//! operations the player has by hand — launch, fly, undock, dock —
+//! waits for it to finish, and moves on. When a step cannot be done
+//! the run stops and everything that survives is the player's.
+
+use super::*;
+use crate::flight::Payload;
+use crate::launch::LaunchOutcome;
+use crate::mission::{
+    Bound, MissionRun, MissionRunId, MissionScript, RoleId, RoleRun, RoleStart, RoleVehicle, RunState, Step,
+};
+use crate::rocket::RocketId;
+
+/// Where a vehicle that is off the ground is today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Located {
+    /// `active_flights[i]`
+    Flight(usize),
+    /// `spacecraft[i]`
+    Spacecraft(usize),
+    /// A payload of some flight or spacecraft, at any depth.
+    Aboard,
+    /// Nowhere: destroyed, stranded, or gone dark.
+    Missing,
+}
+
+/// Whether `payloads` hold the vehicle, at any depth.
+fn aboard_any(payloads: &[Payload], id: RocketId) -> bool {
+    payloads.iter().any(|p| match p {
+        Payload::Spacecraft { rocket, nested_payloads, .. } => rocket.id == id || aboard_any(nested_payloads, id),
+        _ => false,
+    })
+}
+
+/// What a step came to today.
+enum Progress {
+    /// Done: on to the next step.
+    Next,
+    /// Under way, or held up for a reason that passes; look again
+    /// tomorrow.
+    Wait,
+}
+
+impl GameState {
+    fn locate_vehicle(&self, id: RocketId) -> Located {
+        if let Some(i) = self.active_flights.iter().position(|f| f.rocket.id == id) {
+            return Located::Flight(i);
+        }
+        if let Some(i) = self.spacecraft.iter().position(|s| s.rocket.id == id) {
+            return Located::Spacecraft(i);
+        }
+        let carried = self.active_flights.iter().any(|f| aboard_any(&f.payloads, id))
+            || self.spacecraft.iter().any(|s| aboard_any(&s.payloads, id));
+        if carried { Located::Aboard } else { Located::Missing }
+    }
+
+    fn rocket_design(&self, project: RocketProjectId) -> Option<&RocketDesign> {
+        self.player_company.rocket_projects.iter().find(|rp| rp.project_id == project).map(|rp| &rp.design)
+    }
+
+    /// The vehicles `script` would fly with today, for its dry run: a
+    /// fresh unit of each role's design, and for a parked role the
+    /// spacecraft `parked` names. `None` where a role has no design or
+    /// no spacecraft chosen.
+    pub fn mission_vehicles(&self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)]) -> Vec<Option<RoleVehicle>> {
+        script.roles.iter().enumerate().map(|(i, role)| match role.start {
+            RoleStart::Parked => {
+                let (_, id) = parked.iter().find(|(r, _)| *r == RoleId(i))?;
+                let sc = self.spacecraft.iter().find(|s| s.id == *id)?;
+                Some(RoleVehicle { design: sc.design.clone(), rocket: sc.rocket.clone(), parked_at: Some(sc.location) })
+            }
+            RoleStart::OnPad | RoleStart::CarriedBy(_) => self.rocket_design(role.project).map(RoleVehicle::fresh),
+        }).collect()
+    }
+
+    /// Launch `script`: check it closes with the hardware at hand, take
+    /// a unit of each role's design out of inventory (and the chosen
+    /// spacecraft for each parked role), and issue its first step.
+    /// Nothing is taken unless everything is there.
+    pub fn start_mission(&mut self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)]) -> Result<MissionRunId, String> {
+        if let Some(problem) = script.validate().into_iter().next() {
+            return Err(problem);
+        }
+        // Who plays what.
+        let mut units: Vec<crate::manufacturing::InventoryItemId> = Vec::new();
+        let mut picks: Vec<Result<crate::manufacturing::InventoryItemId, RocketId>> = Vec::new();
+        for (i, role) in script.roles.iter().enumerate() {
+            match role.start {
+                RoleStart::Parked => {
+                    let sc = parked.iter().find(|(r, _)| *r == RoleId(i))
+                        .and_then(|(_, id)| self.spacecraft.iter().find(|s| s.id == *id))
+                        .ok_or_else(|| format!("no spacecraft chosen for {}", role.name))?;
+                    if sc.rocket_project_id != role.project {
+                        return Err(format!("{} is not the design {} calls for", sc.name, role.name));
+                    }
+                    if !sc.payloads.is_empty() {
+                        return Err(format!("{} is carrying something already", sc.name));
+                    }
+                    let id = sc.rocket.id;
+                    let busy = self.mission_runs.iter().filter(|r| r.is_running())
+                        .flat_map(|r| &r.roles).any(|r| matches!(r.bound, Bound::Vehicle(v) if v == id));
+                    if busy || picks.contains(&Err(id)) {
+                        return Err(format!("{} is already on a mission", sc.name));
+                    }
+                    picks.push(Err(id));
+                }
+                RoleStart::OnPad | RoleStart::CarriedBy(_) => {
+                    let design = self.rocket_design(role.project)
+                        .ok_or_else(|| format!("{} has no design", role.name))?;
+                    let unit = self.player_company.manufacturing.inventory.rockets.iter()
+                        .find(|r| r.rocket_project_id == role.project && !units.contains(&r.item_id))
+                        .ok_or_else(|| format!("no {} in inventory for {}", design.name, role.name))?;
+                    units.push(unit.item_id);
+                    picks.push(Ok(unit.item_id));
+                }
+            }
+        }
+        // Does it close, with these?
+        let pad = crate::location::LocationId::of("earth_surface");
+        let dry = crate::mission::dry_run(script, &self.mission_vehicles(script, parked), pad, &self.balance);
+        if let Some((step, problem)) = dry.first_problem() {
+            return Err(format!("step {}: {}", step + 1, problem.describe(script)));
+        }
+
+        let roles = script.roles.iter().zip(picks).map(|(role, pick)| RoleRun {
+            bound: match pick {
+                Ok(item_id) => Bound::Held(Box::new(
+                    self.player_company.manufacturing.inventory.take_rocket(item_id).expect("found above"),
+                )),
+                Err(id) => Bound::Vehicle(id),
+            },
+            aboard: match role.start {
+                RoleStart::CarriedBy(carrier) => Some(carrier),
+                RoleStart::OnPad | RoleStart::Parked => None,
+            },
+        }).collect();
+        let id = self.next_mission_run_id.mint();
+        self.mission_runs.push(MissionRun {
+            id, script: script.clone(), cursor: 0, roles, issued: false, wait_until: None,
+            state: RunState::Running, started: self.date,
+        });
+        self.log(GameEvent::MissionStarted { mission: script.name.clone() });
+        let mut events = Vec::new();
+        self.advance_missions(&mut events);
+        Ok(id)
+    }
+
+    /// The daily turn of every running mission: finish the step that
+    /// was under way if it has finished, and issue steps until one has
+    /// to be waited for.
+    pub(super) fn advance_missions(&mut self, events: &mut Vec<GameEvent>) {
+        for i in 0..self.mission_runs.len() {
+            if !self.mission_runs[i].is_running() {
+                continue;
+            }
+            // Out of the list while it is driven: its steps are the
+            // game's own operations and need the whole state.
+            let mut run = self.mission_runs.remove(i);
+            self.drive_mission(&mut run, events);
+            self.mission_runs.insert(i, run);
+        }
+    }
+
+    fn drive_mission(&mut self, run: &mut MissionRun, events: &mut Vec<GameEvent>) {
+        loop {
+            // A role that is nowhere any more ends the mission, whatever
+            // step it was wanted for.
+            let lost = run.roles.iter().position(|r| matches!(r.bound, Bound::Vehicle(id) if self.locate_vehicle(id) == Located::Missing));
+            if let Some(role) = lost {
+                let reason = format!("{} was lost", run.script.roles[role].name);
+                return self.stop_mission(run, reason, events);
+            }
+            let Some(step) = run.script.steps.get(run.cursor).copied() else {
+                run.state = RunState::Done;
+                self.release_held(run);
+                return self.emit(events, GameEvent::MissionCompleted { mission: run.script.name.clone() });
+            };
+            match self.do_step(run, step, events) {
+                Ok(Progress::Next) => {
+                    run.cursor += 1;
+                    run.issued = false;
+                    run.wait_until = None;
+                }
+                Ok(Progress::Wait) => return,
+                Err(reason) => return self.stop_mission(run, reason, events),
+            }
+        }
+    }
+
+    /// Stop the run where it is and hand everything back: units still
+    /// on the ground return to inventory, vehicles stay where they are
+    /// in the fleet. The game pauses on it.
+    fn stop_mission(&mut self, run: &mut MissionRun, reason: String, events: &mut Vec<GameEvent>) {
+        self.release_held(run);
+        run.state = RunState::Stopped { step: run.cursor, reason: reason.clone() };
+        self.emit(events, GameEvent::MissionStopped { mission: run.script.name.clone(), step: run.cursor + 1, reason });
+        self.speed = GameSpeed::Paused;
+    }
+
+    /// Units the run still holds on the ground go back on the shelf.
+    fn release_held(&mut self, run: &mut MissionRun) {
+        for role in &mut run.roles {
+            if matches!(role.bound, Bound::Held(_)) {
+                if let Bound::Held(unit) = std::mem::replace(&mut role.bound, Bound::Released) {
+                    self.player_company.manufacturing.inventory.rockets.push(*unit);
+                }
+            }
+        }
+    }
+
+    /// The parked spacecraft playing `role`, by its place in the fleet.
+    fn parked_role(&self, run: &MissionRun, role: RoleId) -> Result<usize, String> {
+        let name = &run.script.roles[role.0].name;
+        match run.roles[role.0].bound {
+            Bound::Vehicle(id) => match self.locate_vehicle(id) {
+                Located::Spacecraft(i) => Ok(i),
+                Located::Flight(_) => Err(format!("{name} is in flight")),
+                Located::Aboard => Err(format!("{name} is aboard another vehicle")),
+                Located::Missing => Err(format!("{name} was lost")),
+            },
+            Bound::Held(_) => Err(format!("{name} has not launched")),
+            Bound::Released => Err(format!("{name} is out of the mission")),
+        }
+    }
+
+    fn do_step(&mut self, run: &mut MissionRun, step: Step, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
+        match step {
+            Step::Fly { who, to } => self.do_fly(run, who, to, events),
+            Step::Release { carrier, who } => {
+                let ci = self.parked_role(run, carrier)?;
+                let Bound::Vehicle(id) = run.roles[who.0].bound else {
+                    return Err(format!("{} is not aboard {}", run.script.roles[who.0].name, run.script.roles[carrier.0].name));
+                };
+                let pi = self.spacecraft[ci].payloads.iter()
+                    .position(|p| matches!(p, Payload::Spacecraft { rocket, .. } if rocket.id == id))
+                    .ok_or_else(|| format!("{} is not aboard {}", run.script.roles[who.0].name, run.script.roles[carrier.0].name))?;
+                self.undock_payload(ci, pi);
+                run.roles[who.0].aboard = None;
+                Ok(Progress::Next)
+            }
+            Step::Dock { who, onto } => {
+                let (small, large) = (self.parked_role(run, who)?, self.parked_role(run, onto)?);
+                if !self.dock_spacecraft(small, large) {
+                    return Err(format!(
+                        "{} and {} are not in the same place", run.script.roles[who.0].name, run.script.roles[onto.0].name,
+                    ));
+                }
+                run.roles[who.0].aboard = Some(onto);
+                Ok(Progress::Next)
+            }
+            Step::Wait { days } => {
+                let until = *run.wait_until.get_or_insert(self.date.add_days(days));
+                Ok(if self.date >= until { Progress::Next } else { Progress::Wait })
+            }
+            Step::Abandon { who } => {
+                self.parked_role(run, who)?;
+                // What is aboard it goes with it.
+                let mut going = vec![who];
+                while let Some(role) = going.pop() {
+                    run.roles[role.0].bound = Bound::Released;
+                    going.extend((0..run.roles.len()).map(RoleId).filter(|r| run.roles[r.0].aboard == Some(role)
+                        && !matches!(run.roles[r.0].bound, Bound::Released)));
+                }
+                Ok(Progress::Next)
+            }
+        }
+    }
+
+    fn do_fly(&mut self, run: &mut MissionRun, who: RoleId, to: crate::location::LocationId, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
+        let name = run.script.roles[who.0].name.clone();
+        if let Bound::Held(unit) = &run.roles[who.0].bound {
+            return self.launch_role(run, who, to, (**unit).clone(), events);
+        }
+        let Bound::Vehicle(id) = run.roles[who.0].bound else {
+            return Err(format!("{name} is out of the mission"));
+        };
+        match self.locate_vehicle(id) {
+            Located::Flight(_) => Ok(Progress::Wait),
+            Located::Spacecraft(i) if run.issued => {
+                let at = self.spacecraft[i].location;
+                if at == to { Ok(Progress::Next) } else {
+                    Err(format!("{name} stopped at {}", at.location().display_name))
+                }
+            }
+            Located::Spacecraft(i) => {
+                self.fly_spacecraft(i, to.name());
+                if !matches!(self.locate_vehicle(id), Located::Flight(_)) {
+                    return Err(format!("{name} cannot reach {}", to.location().display_name));
+                }
+                run.issued = true;
+                Ok(Progress::Wait)
+            }
+            Located::Aboard => Err(format!("{name} is aboard another vehicle")),
+            Located::Missing => Err(format!("{name} was lost")),
+        }
+    }
+
+    /// Pack every role still on the ground that is aboard `carrier`,
+    /// and what is aboard those, as spacecraft payloads that stay
+    /// aboard until the script lets them go. The ids minted for them
+    /// are reported in `packed`; nothing is bound until the launch has
+    /// gone.
+    fn pack_carried(&mut self, run: &MissionRun, carrier: RoleId, packed: &mut Vec<(RoleId, RocketId)>) -> Result<Vec<Payload>, String> {
+        let mut payloads = Vec::new();
+        for i in 0..run.roles.len() {
+            let Bound::Held(unit) = &run.roles[i].bound else { continue };
+            if run.roles[i].aboard != Some(carrier) {
+                continue;
+            }
+            let design = self.rocket_design(unit.rocket_project_id).cloned()
+                .ok_or_else(|| format!("{} has no design", run.script.roles[i].name))?;
+            let nested_payloads = self.pack_carried(run, RoleId(i), packed)?;
+            let nested_kg: f64 = nested_payloads.iter().map(|p| p.mass_kg()).sum();
+            let rocket_id = self.next_rocket_id.mint();
+            packed.push((RoleId(i), rocket_id));
+            payloads.push(Payload::Spacecraft {
+                deploy_at: None,
+                rocket: design.instantiate(rocket_id, nested_kg),
+                design,
+                nested_payloads,
+                rocket_project_id: unit.rocket_project_id,
+                name: unit.rocket_name.clone(),
+                rocket_flaws: unit.rocket_flaws.clone(),
+                stage_engine_flaws: unit.stage_engine_flaws.clone(),
+            });
+        }
+        Ok(payloads)
+    }
+
+    /// A role's first flight: its launch, with everything that starts
+    /// aboard it. A pad abort or a blocked pad is waited out; a vehicle
+    /// lost on the way up ends the mission.
+    fn launch_role(
+        &mut self, run: &mut MissionRun, who: RoleId, to: crate::location::LocationId,
+        unit: crate::manufacturing::InventoryRocket, events: &mut Vec<GameEvent>,
+    ) -> Result<Progress, String> {
+        let name = run.script.roles[who.0].name.clone();
+        if unit.grounded_until.is_some_and(|until| until > self.date) {
+            return Ok(Progress::Wait);
+        }
+        let item_id = unit.item_id;
+        let mut packed = Vec::new();
+        let payloads = self.pack_carried(run, who, &mut packed)?;
+        // The pad takes the unit from the shelf, so it goes back there
+        // for the moment of the launch.
+        self.player_company.manufacturing.inventory.rockets.push(unit);
+        let launched = self.launch_mission(item_id, &crate::contract::Mission::to(to.name()), payloads, true);
+        let retake = |game: &mut GameState, run: &mut MissionRun| {
+            if let Some(unit) = game.player_company.manufacturing.inventory.take_rocket(item_id) {
+                run.roles[who.0].bound = Bound::Held(Box::new(unit));
+            }
+        };
+        match launched {
+            // Something stands in the way today (no recovery ship free).
+            None => {
+                retake(self, run);
+                Ok(Progress::Wait)
+            }
+            Some((launch_events, Some(record))) => {
+                events.extend(launch_events);
+                match record.outcome {
+                    // Back on the shelf, grounded: held again, and the
+                    // roles aboard it never left.
+                    LaunchOutcome::Scrubbed { .. } => {
+                        retake(self, run);
+                        Ok(Progress::Wait)
+                    }
+                    _ => {
+                        // Everything aboard went with it.
+                        run.roles[who.0].bound = Bound::Released;
+                        for (role, _) in packed {
+                            run.roles[role.0].bound = Bound::Released;
+                        }
+                        Err(format!("{name} was lost at launch"))
+                    }
+                }
+            }
+            Some((launch_events, None)) => {
+                events.extend(launch_events);
+                let flight = self.active_flights.last().expect("a launch that left is a flight");
+                run.roles[who.0].bound = Bound::Vehicle(flight.rocket.id);
+                for (role, id) in packed {
+                    run.roles[role.0].bound = Bound::Vehicle(id);
+                }
+                run.issued = true;
+                Ok(Progress::Wait)
+            }
+        }
+    }
+}

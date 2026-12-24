@@ -530,3 +530,38 @@ design with full tanks (`shortest_path_for_rocket`) and only builds
 the route on the real vehicle, so a part-spent spacecraft can be sent
 on a route it cannot finish. The dry run plans on the vehicle's state
 (`shortest_path_for_rocket_state`); the run should make the two agree.
+
+**Step 2 (the run).** `MissionRun` (in `mission.rs`) on
+`GameState.mission_runs`, driven by `game_state/mission_ops.rs`:
+`start_mission(script, parked)` refuses a script that is malformed,
+short of hardware or that does not close in the dry run with the
+hardware at hand, then takes the units and issues the first step;
+`advance_missions` runs in the daily tick after the parked-spacecraft
+tick. Decisions made on the way:
+
+- **Held units leave inventory.** The run owns them
+  (`Bound::Held(unit)`) until they launch, so nothing else can fly,
+  pack or retrofit them, and no inventory reader needed a new check.
+  They go back on the shelf if the run stops.
+- **A role is its `RocketId`.** A vehicle keeps that id as a flight, a
+  parked spacecraft and a payload, so the run stores only the id and
+  looks up where it is; there is no second record of location to
+  drift.
+- **Carried roles ride with `deploy_at: None`** and are let go by the
+  script's `Release` (the existing undock), so arrival needed no
+  change to release at any stop. Packing is to any depth.
+- **Timing.** A step is issued the day after the one before it
+  finishes, so a run takes up to a day longer per flight than the dry
+  run says.
+- **`fly_spacecraft` now plans on the vehicle as it stands** (the
+  finding above). One old test sent a craft to GEO on a stage that
+  could not get there and relied on it stranding; it now checks the
+  refusal and flies to GTO.
+- A launch failure destroys what is aboard, as it does for a manual
+  manifest. A pad abort returns the carrier to being held, grounded,
+  and the carried units never left.
+
+Found on the way, not fixed: on the **manual** launch screen a pad
+abort drops the spacecraft packed as payloads (`build_launch_payloads`
+has already taken them from inventory and the scrub path lets the
+manifest go). The script path does not have this.

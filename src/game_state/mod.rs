@@ -18,6 +18,7 @@ pub use crate::company::{Company, BidRule, MonthlyFinancials};
 mod advance;
 mod flight_ops;
 mod market_ops;
+mod mission_ops;
 pub use market_ops::{BidBasis, CostBasis};
 mod tech_ops;
 
@@ -236,6 +237,12 @@ pub struct GameState {
     pub active_campaigns: Vec<contract::Campaign>,
     #[serde(default = "default_next_campaign_id")]
     pub next_campaign_id: IdAllocator<contract::CampaignId>,
+    /// Mission scripts launched and not yet cleared away: running,
+    /// done or stopped (28_NONLINEAR_STAGING.md §7.3).
+    #[serde(default)]
+    pub mission_runs: Vec<crate::mission::MissionRun>,
+    #[serde(default = "default_next_mission_run_id")]
+    pub next_mission_run_id: IdAllocator<crate::mission::MissionRunId>,
     /// Tunable balance parameters this game was created with. Saves
     /// remember their balance; old saves load with defaults.
     #[serde(default)]
@@ -265,6 +272,7 @@ pub struct GameState {
 pub type TripKey = (u64, String, String, u64);
 
 fn default_next_contract_id() -> IdAllocator<contract::ContractId> { IdAllocator::starting_at(1) }
+fn default_next_mission_run_id() -> IdAllocator<crate::mission::MissionRunId> { IdAllocator::starting_at(1) }
 fn default_next_campaign_id() -> IdAllocator<contract::CampaignId> { IdAllocator::starting_at(1) }
 fn default_next_flight_id() -> IdAllocator<crate::flight::FlightId> { IdAllocator::starting_at(1) }
 fn default_next_rocket_id() -> IdAllocator<crate::rocket::RocketId> { IdAllocator::starting_at(1) }
@@ -436,6 +444,8 @@ impl GameState {
             award_history: Vec::new(),
             active_campaigns: Vec::new(),
             next_campaign_id: IdAllocator::starting_at(1),
+            mission_runs: Vec::new(),
+            next_mission_run_id: IdAllocator::starting_at(1),
             technologies,
             balance,
             payload_capability_cache: RefCell::new(HashMap::new()),

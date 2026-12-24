@@ -146,6 +146,67 @@ impl MissionScript {
     }
 }
 
+// ── A script being flown ─────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MissionRunId(pub u64);
+
+/// The hardware playing a role in a run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Bound {
+    /// Still on the ground: the unit, taken out of inventory and held
+    /// by the run so nothing else flies, packs or retrofits it.
+    Held(Box<crate::manufacturing::InventoryRocket>),
+    /// Off the ground. A vehicle keeps its `RocketId` as a flight, a
+    /// parked spacecraft and a payload aboard another, so the id is
+    /// the role's handle and where it is now is looked up, not stored.
+    Vehicle(crate::rocket::RocketId),
+    /// Out of the mission: abandoned by the script, or handed back
+    /// when the run stopped.
+    Released,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleRun {
+    pub bound: Bound,
+    /// The role this one is aboard, as the script has it so far.
+    pub aboard: Option<RoleId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RunState {
+    Running,
+    Done,
+    /// The step (0-based) that could not be done, and why. Everything
+    /// that survives is the player's to fly by hand.
+    Stopped { step: usize, reason: String },
+}
+
+/// A script in flight (28_NONLINEAR_STAGING.md §7.3). It holds its own
+/// copy of the script, so editing the saved one changes nothing
+/// already launched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissionRun {
+    pub id: MissionRunId,
+    pub script: MissionScript,
+    /// The step being done.
+    pub cursor: usize,
+    /// One per role of the script, in its order.
+    pub roles: Vec<RoleRun>,
+    /// The current step is a flight that has left and not yet arrived.
+    pub issued: bool,
+    /// The current step is a wait that ends on this date.
+    pub wait_until: Option<crate::calendar::GameDate>,
+    pub state: RunState,
+    pub started: crate::calendar::GameDate,
+}
+
+impl MissionRun {
+    pub fn is_running(&self) -> bool {
+        self.state == RunState::Running
+    }
+}
+
 // ── The dry run ──────────────────────────────────────────────────────
 
 /// The vehicle that plays a role, as the script starts.
@@ -489,7 +550,7 @@ fn fly(roles: &mut [RoleState], who: RoleId, to: LocationId, pad: LocationId, ba
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::EngineCycle;
     use crate::power::PowerSource;
@@ -519,7 +580,7 @@ mod tests {
     }
 
     /// Two stages that put `payload_kg` in LEO with a little to spare.
-    fn launcher(payload_kg: f64) -> RocketDesign {
+    pub(crate) fn launcher(payload_kg: f64) -> RocketDesign {
         let scale = payload_kg / 50_000.0;
         design(1, "Saturn", vec![
             stage(1, "S-I", 9_000_000.0 * scale, 300.0, 5, 2_300_000.0 * scale, 110_000.0 * scale),
@@ -529,7 +590,7 @@ mod tests {
 
     /// The mother ship: carries the lander to lunar orbit, and comes
     /// home through the air under a canopy.
-    fn csm() -> RocketDesign {
+    pub(crate) fn csm() -> RocketDesign {
         let b = bal();
         let mut s = stage(3, "CSM", 100_000.0, 320.0, 1, 62_000.0, 3_500.0);
         s.heat_shield = Some(HeatShield { rating: EntryRating::LunarReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
@@ -541,7 +602,7 @@ mod tests {
     }
 
     /// Down to the lunar surface and back up on one stage.
-    fn lem() -> RocketDesign {
+    pub(crate) fn lem() -> RocketDesign {
         let b = bal();
         let mut s = stage(4, "LEM", 45_000.0, 311.0, 1, 9_500.0, 1_800.0);
         s.engine.cycle = EngineCycle::PressureFed;

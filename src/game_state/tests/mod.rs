@@ -7,6 +7,7 @@ mod flights;
 mod geopolitics;
 mod launch;
 mod manufacturing;
+mod missions;
 mod projects;
 mod reactors;
 mod retire;

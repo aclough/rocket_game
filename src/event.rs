@@ -100,6 +100,13 @@ pub enum GameEvent {
     SpacecraftDocked { small: String, large: String, location: String },
     SpacecraftUndocked { payload: String, carrier: String, location: String },
     SpacecraftStranded { rocket_name: String, location: String },
+    /// A mission script was launched (28_NONLINEAR_STAGING.md §7.3).
+    MissionStarted { mission: String },
+    /// A mission script ran to its last step.
+    MissionCompleted { mission: String },
+    /// A mission script could not go on: `step` is the line of the
+    /// listing, 1-based. What survives is handed back to the player.
+    MissionStopped { mission: String, step: usize, reason: String },
     /// Vehicle destroyed mid-flight (a catastrophic stage loss broke the
     /// stack apart), as distinct from merely stranded.
     SpacecraftLost { rocket_name: String, location: String, reason: String },
@@ -357,6 +364,10 @@ impl fmt::Display for GameEvent {
                 write!(f, "Undocked: {} from {} at {}", payload, carrier, location),
             GameEvent::SpacecraftStranded { rocket_name, location } =>
                 write!(f, "Spacecraft stranded: {} at {}", rocket_name, location),
+            GameEvent::MissionStarted { mission } => write!(f, "Mission started: {}", mission),
+            GameEvent::MissionCompleted { mission } => write!(f, "Mission complete: {}", mission),
+            GameEvent::MissionStopped { mission, step, reason } =>
+                write!(f, "Mission stopped: {} at step {} — {}", mission, step, reason),
             GameEvent::SpacecraftLost { rocket_name, location, reason } =>
                 write!(f, "Vehicle destroyed: {} at {} ({})", rocket_name, location, reason),
             GameEvent::PowerLost { rocket_name, location } =>
@@ -481,6 +492,8 @@ impl GameEvent {
             | GameEvent::SpacecraftDocked { .. }
             | GameEvent::SpacecraftUndocked { .. }
             | GameEvent::SpacecraftStranded { .. }
+            | GameEvent::MissionStarted { .. }
+            | GameEvent::MissionCompleted { .. }
             | GameEvent::PowerLost { .. }
             | GameEvent::StageShedForPower { .. }
             | GameEvent::MidFlightFlawActivated { .. }
@@ -507,6 +520,7 @@ impl GameEvent {
                 if *liftable { EventImportance::Critical } else { EventImportance::Notable }
             }
             GameEvent::SpacecraftLost { .. }
+            | GameEvent::MissionStopped { .. }
             | GameEvent::LandingFailed { .. }
             | GameEvent::BoosterLost { .. }
             | GameEvent::EconomicShift { .. } => EventImportance::Critical,
