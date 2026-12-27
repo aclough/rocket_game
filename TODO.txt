@@ -1,2 +1,6 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
+- Manual launch: a pad abort (scrub) loses any spacecraft packed as
+  payloads. build_launch_payloads takes them out of inventory and the
+  Scrubbed path in launch_mission returns only the carrier. Mission
+  scripts are not affected.
