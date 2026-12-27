@@ -13,7 +13,6 @@
 use crate::contract::ContractStatus;
 use crate::engine::EngineCycle;
 use crate::engine_project::{EngineDesignStatus, EngineProjectId, PropellantPreset};
-use crate::flight::Payload;
 use crate::game_state::GameState;
 use crate::project::{ProjectKind, ProjectRef};
 use crate::rocket_project::{RocketDesignStatus, RocketProjectId};
@@ -734,19 +733,6 @@ impl BasicPolicy {
             .is_some_and(|p| game.mission_can_serve(p, mission, payload_kg))
     }
 
-    /// Contract ids currently being carried by a flight in transit.
-    fn contracts_in_flight(game: &GameState) -> Vec<crate::contract::ContractId> {
-        let mut ids = Vec::new();
-        for flight in &game.active_flights {
-            for p in &flight.payloads {
-                if let Payload::ContractDelivery { contract_id, .. } = p {
-                    ids.push(*contract_id);
-                }
-            }
-        }
-        ids
-    }
-
     fn accept_and_launch(&mut self, game: &mut GameState) {
         // Need a rocket in inventory to do anything.
         let Some(rocket_item_id) = game.player_company.manufacturing
@@ -773,7 +759,7 @@ impl BasicPolicy {
 
         // 1) An already-accepted contract not currently flying (e.g. a
         //    previous attempt blew up) takes priority.
-        let in_flight = Self::contracts_in_flight(game);
+        let in_flight = game.contracts_spoken_for();
         let pending = game.player_company.active_contracts.iter()
             .position(|c| matches!(c.status, ContractStatus::Accepted)
                 && !in_flight.contains(&c.id));

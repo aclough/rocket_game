@@ -43,6 +43,24 @@ pub struct Role {
     pub start: RoleStart,
 }
 
+/// A contract slot in a script, by its place in
+/// `MissionScript::contracts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ContractSlotId(pub usize);
+
+/// Room in a script for a customer's cargo (28_1_MISSIONS_TAB.md §5).
+/// A script is flown again and a contract is not, so which contract
+/// fills the slot is picked when the script is launched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContractSlot {
+    pub name: String,
+    /// The role it is packed on, on the ground, and stays on until it
+    /// is delivered.
+    pub aboard: RoleId,
+    /// The mass the dry run assumes while no contract is picked, kg.
+    pub planning_kg: f64,
+}
+
 /// One thing the mission does.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Step {
@@ -59,6 +77,10 @@ pub enum Step {
     /// `who` is left where it is, with whatever is aboard it, and takes
     /// no further part.
     Abandon { who: RoleId },
+    /// The slot's cargo is handed over where the role carrying it is,
+    /// which must be where its contract wants it. Nothing happens for a
+    /// slot flown empty.
+    Deliver { slot: ContractSlotId },
 }
 
 /// A mission written down: a template over designs, not units, so the
@@ -68,6 +90,8 @@ pub struct MissionScript {
     pub name: String,
     pub roles: Vec<Role>,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub contracts: Vec<ContractSlot>,
 }
 
 impl MissionScript {
@@ -77,6 +101,17 @@ impl MissionScript {
 
     fn role_name(&self, id: RoleId) -> &str {
         self.role(id).map_or("?", |r| r.name.as_str())
+    }
+
+    pub(crate) fn slot_name(&self, id: ContractSlotId) -> &str {
+        self.contracts.get(id.0).map_or("?", |s| s.name.as_str())
+    }
+
+    /// The cargo the dry run assumes while the script is being written:
+    /// each slot at its planning mass, bound for wherever the script
+    /// delivers it.
+    pub fn planned_cargo(&self) -> Vec<Option<SlotCargo>> {
+        self.contracts.iter().map(|s| Some(SlotCargo { kg: s.planning_kg, destination: None })).collect()
     }
 
     /// What is wrong with the script as written, before any vehicle is
@@ -104,12 +139,34 @@ impl MissionScript {
                 }
             }
         }
+        for (i, slot) in self.contracts.iter().enumerate() {
+            if slot.name.trim().is_empty() {
+                problems.push(format!("contract slot {} has no name", i + 1));
+            }
+            if self.contracts[..i].iter().any(|s| s.name == slot.name) {
+                problems.push(format!("two contract slots are named {}", slot.name));
+            }
+            if !(slot.planning_kg.is_finite() && slot.planning_kg >= 0.0) {
+                problems.push(format!("{} has no sensible planning mass", slot.name));
+            }
+            if slot.aboard.0 >= n {
+                problems.push(format!("{} is aboard a role that does not exist", slot.name));
+            } else if self.root_carrier(slot.aboard).is_some_and(|r| self.roles[r.0].start == RoleStart::Parked) {
+                // Customers hand their cargo over on the ground.
+                problems.push(format!("{} is aboard {}, which does not start on the ground", slot.name, self.role_name(slot.aboard)));
+            }
+        }
         for (i, step) in self.steps.iter().enumerate() {
+            if let Step::Deliver { slot } = step {
+                if slot.0 >= self.contracts.len() {
+                    problems.push(format!("step {} names a contract slot that does not exist", i + 1));
+                }
+            }
             let named: &[RoleId] = match step {
                 Step::Fly { who, .. } | Step::Abandon { who } => &[*who],
                 Step::Release { carrier, who } => &[*carrier, *who],
                 Step::Dock { who, onto } => &[*who, *onto],
-                Step::Wait { .. } => &[],
+                Step::Wait { .. } | Step::Deliver { .. } => &[],
             };
             if named.iter().any(|r| r.0 >= n) {
                 problems.push(format!("step {} names a role that does not exist", i + 1));
@@ -142,6 +199,7 @@ impl MissionScript {
             Step::Dock { who, onto } => format!("Dock     {} onto {}", self.role_name(*who), self.role_name(*onto)),
             Step::Wait { days } => format!("Wait     {days} days"),
             Step::Abandon { who } => format!("Abandon  {}", self.role_name(*who)),
+            Step::Deliver { slot } => format!("Deliver  {}", self.slot_name(*slot)),
         }
     }
 }
@@ -173,6 +231,18 @@ pub struct RoleRun {
     pub aboard: Option<RoleId>,
 }
 
+/// What fills a contract slot in a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotRun {
+    /// `None` for a slot flown empty.
+    pub contract: Option<crate::contract::ContractId>,
+    /// Why the last flight that carried the cargo came up short, if it
+    /// did: the flight that brings it to its destination decides the
+    /// pay (28_1_MISSIONS_TAB.md §5.2), and a parked vehicle no longer
+    /// knows how its flight went.
+    pub partial: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RunState {
     Running,
@@ -193,6 +263,9 @@ pub struct MissionRun {
     pub cursor: usize,
     /// One per role of the script, in its order.
     pub roles: Vec<RoleRun>,
+    /// One per contract slot of the script, in its order.
+    #[serde(default)]
+    pub contracts: Vec<SlotRun>,
     /// The current step is a flight that has left and not yet arrived.
     pub issued: bool,
     /// The current step is a wait that ends on this date.
@@ -227,6 +300,14 @@ impl RoleVehicle {
             parked_at: None,
         }
     }
+}
+
+/// The cargo in a contract slot, for the dry run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlotCargo {
+    pub kg: f64,
+    /// Where the contract wants it; `None` while no contract is picked.
+    pub destination: Option<LocationId>,
 }
 
 /// Where a role is at some point in the script.
@@ -273,6 +354,10 @@ pub enum StepProblem {
     CannotLand { role: RoleId, to: LocationId, verdict: LandingVerdict },
     /// The vehicle meets air it has no shield for.
     NoShield { role: RoleId, to: LocationId },
+    /// `Deliver` of cargo that has been delivered already.
+    Delivered { slot: ContractSlotId },
+    /// `Deliver` somewhere other than where the contract wants it.
+    WrongPlace { slot: ContractSlotId, at: LocationId, wanted: LocationId },
 }
 
 impl StepProblem {
@@ -296,6 +381,9 @@ impl StepProblem {
             StepProblem::CannotLand { role, to, verdict } =>
                 format!("{} cannot land on {}: {}", name(role), place(to), verdict.summary()),
             StepProblem::NoShield { role, to } => format!("{} has no heat shield for {}", name(role), place(to)),
+            StepProblem::Delivered { slot } => format!("{} has been delivered already", script.slot_name(*slot)),
+            StepProblem::WrongPlace { slot, at, wanted } =>
+                format!("{} is at {}, and is wanted at {}", script.slot_name(*slot), place(at), place(wanted)),
         }
     }
 }
@@ -351,14 +439,20 @@ struct RoleState {
     design: RocketDesign,
     rocket: Rocket,
     at: Whereabouts,
+    /// Contract cargo it carries itself.
+    cargo: Vec<(ContractSlotId, SlotCargo)>,
 }
 
-/// Fly `script` on paper: `vehicles[i]` plays `script.roles[i]`, and
-/// roles that start on the ground launch from `pad`. Masses, delta-v,
+/// Fly `script` on paper: `vehicles[i]` plays `script.roles[i]`,
+/// `cargo[i]` fills `script.contracts[i]` (`None` for a slot flown
+/// empty), and roles that start on the ground launch from `pad`. Masses, delta-v,
 /// power and the way down are carried from each step into the next
 /// with the code the flights themselves run; nothing is rolled, so a
 /// script that closes here closes in flight unless a flaw bites.
-pub fn dry_run(script: &MissionScript, vehicles: &[Option<RoleVehicle>], pad: LocationId, bal: &BalanceConfig) -> DryRun {
+pub fn dry_run(
+    script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>],
+    pad: LocationId, bal: &BalanceConfig,
+) -> DryRun {
     let fail = |problem: StepProblem, whereabouts: Vec<Whereabouts>| DryRun {
         steps: vec![StepReport { problem: Some(problem), ..StepReport::default() }],
         whereabouts,
@@ -379,12 +473,16 @@ pub fn dry_run(script: &MissionScript, vehicles: &[Option<RoleVehicle>], pad: Lo
                 None => return fail(StepProblem::NoVehicle { role: RoleId(i) }, Vec::new()),
             },
         };
-        roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at });
+        let cargo = script.contracts.iter().zip(cargo).enumerate()
+            .filter(|(_, (slot, _))| slot.aboard == RoleId(i))
+            .filter_map(|(s, (_, cargo))| cargo.map(|c| (ContractSlotId(s), c)))
+            .collect();
+        roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at, cargo });
     }
 
     let mut steps = Vec::with_capacity(script.steps.len());
     for step in &script.steps {
-        let report = run_step(step, &mut roles, pad, bal);
+        let report = run_step(script, step, &mut roles, cargo, pad, bal);
         let failed = report.problem.is_some();
         steps.push(report);
         if failed {
@@ -394,9 +492,11 @@ pub fn dry_run(script: &MissionScript, vehicles: &[Option<RoleVehicle>], pad: Lo
     DryRun { steps, whereabouts: roles.iter().map(|r| r.at).collect() }
 }
 
-/// Everything aboard `carrier`, at any depth, in kg.
+/// Everything aboard `carrier`, at any depth, contract cargo included,
+/// in kg.
 fn load_kg(roles: &[RoleState], carrier: RoleId) -> f64 {
-    roles.iter().enumerate()
+    let own: f64 = roles[carrier.0].cargo.iter().map(|(_, c)| c.kg).sum();
+    own + roles.iter().enumerate()
         .filter(|(_, r)| r.at == Whereabouts::Aboard(carrier))
         .map(|(i, r)| r.rocket.attached_mass_kg(&r.design) + load_kg(roles, RoleId(i)))
         .fold(0.0, |sum, kg| sum + kg)
@@ -431,7 +531,10 @@ fn wait(roles: &mut [RoleState], days: u32, except: Option<RoleId>) -> Option<St
     None
 }
 
-fn run_step(step: &Step, roles: &mut [RoleState], pad: LocationId, bal: &BalanceConfig) -> StepReport {
+fn run_step(
+    script: &MissionScript, step: &Step, roles: &mut [RoleState], cargo: &[Option<SlotCargo>],
+    pad: LocationId, bal: &BalanceConfig,
+) -> StepReport {
     let problem = |problem| StepReport { problem: Some(problem), ..StepReport::default() };
     match *step {
         Step::Fly { who, to } => fly(roles, who, to, pad, bal),
@@ -466,6 +569,25 @@ fn run_step(step: &Step, roles: &mut [RoleState], pad: LocationId, bal: &Balance
             }
             Err(p) => problem(p),
         },
+        Step::Deliver { slot } => {
+            if cargo.get(slot.0).copied().flatten().is_none() {
+                return StepReport::default();
+            }
+            let who = script.contracts[slot.0].aboard;
+            let at = match free_at(roles, who) {
+                Ok(at) => at,
+                Err(p) => return problem(p),
+            };
+            let aboard = &mut roles[who.0].cargo;
+            let Some(i) = aboard.iter().position(|(s, _)| *s == slot) else {
+                return problem(StepProblem::Delivered { slot });
+            };
+            if let Some(wanted) = aboard[i].1.destination.filter(|d| *d != at) {
+                return problem(StepProblem::WrongPlace { slot, at, wanted });
+            }
+            aboard.remove(i);
+            StepReport::default()
+        }
     }
 }
 
@@ -641,6 +763,7 @@ pub(crate) mod tests {
                 Step::Abandon { who: lander },
                 Step::Fly { who: ship, to: loc("earth_surface") },
             ],
+            contracts: Vec::new(),
         };
         let vehicles = vec![
             Some(RoleVehicle::fresh(&launcher(stack))),
@@ -665,7 +788,7 @@ pub(crate) mod tests {
     fn the_apollo_shape_closes_step_by_step() {
         let (script, vehicles) = apollo();
         assert!(script.validate().is_empty(), "{:?}", script.validate());
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         assert!(run.closes(), "{}", show(&script, &run));
         assert_eq!(run.steps.len(), script.steps.len());
         assert_eq!(run.whereabouts, vec![
@@ -705,7 +828,7 @@ pub(crate) mod tests {
         let mut heavy = lem();
         heavy.stage_groups[0][0].propellant_mass_kg = 6_500.0;
         vehicles[2] = Some(RoleVehicle::fresh(&heavy));
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         let (at, problem) = run.first_problem().expect("the ascent does not close");
         assert_eq!(at, 7, "{}", show(&script, &run));
         assert!(matches!(problem, StepProblem::Unreachable { role: RoleId(2), .. }), "{problem:?}");
@@ -741,6 +864,7 @@ pub(crate) mod tests {
                 Step::Release { carrier: tug, who: ship },
                 Step::Fly { who: ship, to: loc("lunar_surface") },
             ],
+            contracts: Vec::new(),
         };
         let mut vehicles = vec![
             Some(RoleVehicle::fresh(&launcher(tug_design.total_mass_kg()))),
@@ -748,7 +872,7 @@ pub(crate) mod tests {
             Some(RoleVehicle::fresh(&launcher(ship_design.total_mass_kg()))),
             Some(RoleVehicle::fresh(&ship_design)),
         ];
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         assert!(run.closes(), "{}", show(&script, &run));
         assert!((run.steps[0].load_kg.unwrap() - tug_design.total_mass_kg()).abs() < 1e-6);
         assert!((run.steps[3].load_kg.unwrap() - ship_design.total_mass_kg()).abs() < 1e-6);
@@ -758,7 +882,7 @@ pub(crate) mod tests {
         // Docking before the ship is up: they are apart.
         let mut early = script.clone();
         early.steps.swap(3, 6);
-        let run = dry_run(&early, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&early, &vehicles, &[], loc("earth_surface"), &bal());
         assert_eq!(run.first_problem(), Some((3, &StepProblem::Aboard { role: ship, carrier: lift_b })));
 
         // The tug already parked in LEO: its lifter's steps go, and so
@@ -766,12 +890,12 @@ pub(crate) mod tests {
         script.roles[1].start = RoleStart::Parked;
         script.steps.drain(0..3);
         vehicles[1].as_mut().unwrap().parked_at = Some(loc("leo"));
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         assert!(run.closes(), "{}", show(&script, &run));
         assert_eq!(run.whereabouts[0], Whereabouts::OnPad, "lifter A never flew");
         // A parked role with no spacecraft chosen cannot be checked.
         vehicles[1].as_mut().unwrap().parked_at = None;
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         assert_eq!(run.first_problem(), Some((0, &StepProblem::NoVehicle { role: tug })));
     }
 
@@ -784,16 +908,16 @@ pub(crate) mod tests {
         let mut dim = csm();
         dim.stage_groups[0][0].power_sources = vec![PowerSource::new_battery(20.0)];
         vehicles[1] = Some(RoleVehicle::fresh(&dim));
-        assert!(dry_run(&script, &vehicles, loc("earth_surface"), &bal()).closes(), "three days is within the battery");
+        assert!(dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal()).closes(), "three days is within the battery");
         script.steps[6] = Step::Wait { days: 400 };
-        let run = dry_run(&script, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         let (at, problem) = run.first_problem().expect("the ship goes dark");
         assert_eq!(at, 6, "{}", show(&script, &run));
         let StepProblem::Dark { role: RoleId(1), day } = problem else { panic!("{problem:?}") };
         assert!((1..400).contains(day), "{day}");
         // With its panels it sits there as long as it likes.
         vehicles[1] = Some(RoleVehicle::fresh(&csm()));
-        assert!(dry_run(&script, &vehicles, loc("earth_surface"), &bal()).closes());
+        assert!(dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal()).closes());
     }
 
     /// A vehicle aboard another is cargo: it cannot fly, be docked or
@@ -806,7 +930,7 @@ pub(crate) mod tests {
         let pad = loc("earth_surface");
         let mut first = |steps: Vec<Step>| {
             script.steps = steps;
-            dry_run(&script, &vehicles, pad, &bal()).first_problem().map(|(i, p)| (i, p.clone()))
+            dry_run(&script, &vehicles, &[], pad, &bal()).first_problem().map(|(i, p)| (i, p.clone()))
         };
         let up = Step::Fly { who: saturn, to: loc("leo") };
         assert_eq!(first(vec![Step::Fly { who: ship, to: loc("leo") }]),
@@ -829,7 +953,7 @@ pub(crate) mod tests {
         let mut ring = script.clone();
         ring.roles[0].start = RoleStart::CarriedBy(RoleId(2));
         assert!(ring.validate().iter().any(|p| p.contains("carried in a ring")), "{:?}", ring.validate());
-        let run = dry_run(&ring, &vehicles, loc("earth_surface"), &bal());
+        let run = dry_run(&ring, &vehicles, &[], loc("earth_surface"), &bal());
         assert!(matches!(run.first_problem(), Some((0, StepProblem::Malformed(_)))));
 
         let mut stray = script.clone();

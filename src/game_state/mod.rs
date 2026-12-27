@@ -159,6 +159,9 @@ pub enum ManifestError {
     SpacecraftMissing,
     /// A picked spacecraft's rocket project no longer exists.
     PayloadProjectMissing,
+    /// A picked contract's cargo is already on its way, or promised to
+    /// a mission.
+    ContractSpokenFor { contract: String },
 }
 
 /// Top-level game state.

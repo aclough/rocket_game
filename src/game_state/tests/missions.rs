@@ -5,7 +5,9 @@
 use super::*;
 use crate::location::LocationId;
 use crate::mission::tests::{csm, launcher, lem};
-use crate::mission::{Bound, MissionScript, Role, RoleId, RoleStart, RunState, Step};
+use crate::mission::{
+    dry_run, Bound, ContractSlot, ContractSlotId, MissionScript, Role, RoleId, RoleStart, RunState, SlotCargo, Step, StepProblem,
+};
 
 const SATURN: RocketProjectId = RocketProjectId(1);
 const CSM: RocketProjectId = RocketProjectId(2);
@@ -68,6 +70,7 @@ fn apollo() -> (GameState, MissionScript) {
             Step::Abandon { who: lander },
             Step::Fly { who: ship, to: loc("earth_surface") },
         ],
+        contracts: Vec::new(),
     };
     (gs, script)
 }
@@ -93,7 +96,7 @@ fn where_is<'a>(gs: &'a GameState, name: &str) -> Option<&'a str> {
 #[test]
 fn the_apollo_script_flies_to_the_end() {
     let (mut gs, script) = apollo();
-    let id = gs.start_mission(&script, &[]).expect("it closes");
+    let id = gs.start_mission(&script, &[], &[]).expect("it closes");
     // Every unit is taken at the start; the launch is already away
     // with the other two aboard, at any depth.
     assert_eq!((shelf(&gs, SATURN), shelf(&gs, CSM), shelf(&gs, LEM)), (0, 0, 0));
@@ -123,7 +126,7 @@ fn the_apollo_script_flies_to_the_end() {
     // The dry run's days, and at most one more for each flight the
     // script issues after the first (a step is issued the day after
     // the one before it lands).
-    let dry = crate::mission::dry_run(&script, &gs.mission_vehicles(&script, &[]), loc("earth_surface"), &gs.balance).total_days();
+    let dry = crate::mission::dry_run(&script, &gs.mission_vehicles(&script, &[]), &[], loc("earth_surface"), &gs.balance).total_days();
     assert!((dry..=dry + 4).contains(&days), "{days} days against the dry run's {dry}");
 
     let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
@@ -142,20 +145,20 @@ fn the_apollo_script_flies_to_the_end() {
 fn a_mission_needs_its_hardware_and_a_script_that_closes() {
     let (mut gs, script) = apollo();
     let lander = gs.player_company.manufacturing.inventory.rockets.pop().unwrap();
-    assert_eq!(gs.start_mission(&script, &[]).unwrap_err(), "no LEM in inventory for LEM");
+    assert_eq!(gs.start_mission(&script, &[], &[]).unwrap_err(), "no LEM in inventory for LEM");
     assert_eq!((shelf(&gs, SATURN), shelf(&gs, CSM)), (1, 1), "nothing taken");
     gs.player_company.manufacturing.inventory.rockets.push(lander);
 
     // A lander that cannot get back up: refused at the ascent.
     gs.player_company.rocket_projects[2].design.stage_groups[0][0].propellant_mass_kg = 6_500.0;
-    let err = gs.start_mission(&script, &[]).unwrap_err();
+    let err = gs.start_mission(&script, &[], &[]).unwrap_err();
     assert!(err.starts_with("step 8: LEM cannot reach Lunar Orbit"), "{err}");
     assert_eq!((shelf(&gs, SATURN), shelf(&gs, CSM), shelf(&gs, LEM)), (1, 1, 1));
     assert!(gs.mission_runs.is_empty() && gs.active_flights.is_empty());
 
     let mut ring = script.clone();
     ring.roles[0].start = RoleStart::CarriedBy(RoleId(2));
-    assert!(gs.start_mission(&ring, &[]).unwrap_err().contains("carried in a ring"));
+    assert!(gs.start_mission(&ring, &[], &[]).unwrap_err().contains("carried in a ring"));
 }
 
 /// A role lost in the middle: the run stops there, the game pauses,
@@ -163,7 +166,7 @@ fn a_mission_needs_its_hardware_and_a_script_that_closes() {
 #[test]
 fn a_lost_role_stops_the_mission_and_hands_the_rest_back() {
     let (mut gs, script) = apollo();
-    gs.start_mission(&script, &[]).unwrap();
+    gs.start_mission(&script, &[], &[]).unwrap();
     // Run until the lander is down and the ship is waiting for it.
     for _ in 0..30 {
         if gs.mission_runs[0].cursor == 6 {
@@ -226,8 +229,9 @@ fn two_launches_and_a_parked_tug() {
             Step::Release { carrier: tug, who: ship },
             Step::Fly { who: ship, to: loc("lunar_surface") },
         ],
+        contracts: Vec::new(),
     };
-    gs.start_mission(&script, &[]).unwrap();
+    gs.start_mission(&script, &[], &[]).unwrap();
     assert_eq!(shelf(&gs, RocketProjectId(5)), 0, "the second launch's unit is held from the start");
     assert!(matches!(gs.mission_runs[0].roles[2].bound, Bound::Held(_)));
     run_out(&mut gs, 60);
@@ -260,17 +264,18 @@ fn two_launches_and_a_parked_tug() {
             Step::Abandon { who: lifter },
             Step::Dock { who: ship, onto: tug },
         ],
+        contracts: Vec::new(),
     };
     shelve_more(&mut gs, RocketProjectId(5), "Lifter C");
     shelve_more(&mut gs, LEM, "LEM 2");
-    assert_eq!(gs.start_mission(&script, &[]).unwrap_err(), "no spacecraft chosen for Tug");
+    assert_eq!(gs.start_mission(&script, &[], &[]).unwrap_err(), "no spacecraft chosen for Tug");
     assert_eq!(shelf(&gs, LEM), 1, "nothing taken");
     gs.mission_runs.clear();
-    gs.start_mission(&script, &[(tug, parked_id)]).unwrap();
+    gs.start_mission(&script, &[(tug, parked_id)], &[]).unwrap();
     // The tug is spoken for while that run is going.
     shelve_more(&mut gs, RocketProjectId(5), "Lifter D");
     shelve_more(&mut gs, LEM, "LEM 3");
-    assert_eq!(gs.start_mission(&script, &[(tug, parked_id)]).unwrap_err(), "CSM is already on a mission");
+    assert_eq!(gs.start_mission(&script, &[(tug, parked_id)], &[]).unwrap_err(), "CSM is already on a mission");
     assert_eq!(gs.mission_runs.len(), 1);
     run_out(&mut gs, 60);
     assert_eq!(gs.mission_runs[0].state, RunState::Done, "{:?}", gs.mission_runs[0].state);
@@ -305,7 +310,7 @@ fn a_pad_abort_is_waited_out() {
     };
     gs.player_company.manufacturing.inventory.rockets[0].rocket_flaws = vec![abort];
     let start = gs.date;
-    gs.start_mission(&script, &[]).unwrap();
+    gs.start_mission(&script, &[], &[]).unwrap();
     assert!(gs.active_flights.is_empty(), "scrubbed");
     let run = &gs.mission_runs[0];
     assert!(run.is_running() && run.cursor == 0 && !run.issued);
@@ -322,4 +327,366 @@ fn a_pad_abort_is_waited_out() {
     }
     run_out(&mut gs, 60);
     assert_eq!(gs.mission_runs[0].state, RunState::Done);
+}
+
+// ── Contracts in scripts (28_1_MISSIONS_TAB.md §5) ───────────────────
+
+const BOOSTER: RocketProjectId = RocketProjectId(6);
+const PAY: f64 = 40_000_000.0;
+const COMSAT_KG: f64 = 500.0;
+
+fn comsat(id: u64, destination: &str) -> contract::Contract {
+    contract::Contract {
+        id: contract::ContractId(id), name: format!("Comsat {id}"), destination: destination.into(),
+        payload_kg: COMSAT_KG, payment: PAY, deadline: GameDate::new(2099, 1, 1),
+        status: contract::ContractStatus::Accepted, market_id: Default::default(), campaign_id: None,
+        bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
+    }
+}
+
+const SLOT: ContractSlotId = ContractSlotId(0);
+const COMSAT: contract::ContractId = contract::ContractId(1);
+
+/// The tug and comsat of §5.1, a company with the hardware for it and
+/// the contract on its books: a booster to LEO, a tug on to GEO with
+/// the satellite, and back for the next one.
+fn tug_and_comsat() -> (GameState, MissionScript) {
+    let mut gs = GameState::new("Test".into(), 1);
+    let tug_design = csm();
+    shelve(&mut gs, BOOSTER, launcher(tug_design.total_mass_kg() + COMSAT_KG), 1);
+    shelve(&mut gs, CSM, tug_design, 1);
+    gs.player_company.active_contracts.push(comsat(1, "geo"));
+    let (booster, tug) = (RoleId(0), RoleId(1));
+    let script = MissionScript {
+        name: "Comsat by tug".into(),
+        roles: vec![role("Booster", BOOSTER, RoleStart::OnPad), role("Tug", CSM, RoleStart::CarriedBy(booster))],
+        steps: vec![
+            Step::Fly { who: booster, to: loc("leo") },
+            Step::Release { carrier: booster, who: tug },
+            Step::Abandon { who: booster },
+            Step::Fly { who: tug, to: loc("geo") },
+            Step::Deliver { slot: SLOT },
+            Step::Fly { who: tug, to: loc("gto") },
+        ],
+        contracts: vec![ContractSlot { name: "Payload".into(), aboard: tug, planning_kg: 1_000.0 }],
+    };
+    (gs, script)
+}
+
+/// What the customers have paid so far, in order.
+fn paid(gs: &GameState) -> Vec<f64> {
+    gs.event_log.iter().filter_map(|(_, e)| match e {
+        GameEvent::PaymentReceived { amount, .. } => Some(*amount),
+        _ => None,
+    }).collect()
+}
+
+/// Days pass until the run is at `cursor` and its flight, if that is
+/// what the step is, is away.
+fn until_step(gs: &mut GameState, cursor: usize) {
+    for _ in 0..60 {
+        if gs.mission_runs[0].cursor >= cursor {
+            break;
+        }
+        gs.advance_day();
+    }
+    assert_eq!(gs.mission_runs[0].cursor, cursor, "{:?}", gs.mission_runs[0].state);
+}
+
+/// End to end: the satellite goes up in the tug, is not paid for at
+/// the stop in LEO, is at GEO, and the tug goes on without it.
+#[test]
+fn a_tug_delivers_a_comsat_and_is_paid_once() {
+    let (mut gs, script) = tug_and_comsat();
+    let id = gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    assert_eq!(gs.mission_runs[0].id, id);
+    // The cargo is in the tug's hold, inside the booster.
+    let Payload::Spacecraft { nested_payloads, .. } = &gs.active_flights[0].payloads[0] else { panic!() };
+    assert!(matches!(&nested_payloads[..], [Payload::ContractDelivery { contract_id: COMSAT, payload_kg }] if *payload_kg == COMSAT_KG));
+
+    until_step(&mut gs, 3);
+    assert!(paid(&gs).is_empty(), "LEO is not where it is going");
+    assert_eq!(gs.player_company.active_contracts.len(), 1);
+    let saved = serde_json::to_string(&gs).unwrap();
+    let mut gs: GameState = serde_json::from_str(&saved).unwrap();
+
+    until_step(&mut gs, 5);
+    assert_eq!(paid(&gs), vec![PAY]);
+    assert!(gs.player_company.active_contracts.is_empty());
+    assert!(gs.active_flights[0].payloads.is_empty(), "the tug flies on empty");
+    let days = run_out(&mut gs, 60);
+    assert_eq!(gs.mission_runs[0].state, RunState::Done, "after {days}: {:?}", gs.mission_runs[0].state);
+    assert_eq!(paid(&gs), vec![PAY], "once");
+    assert_eq!(where_is(&gs, "CSM"), Some("gto"));
+}
+
+/// The dry run carries the cargo until it is delivered: at the slot's
+/// planning mass while writing, at the contract's when it is picked,
+/// and not at all for a slot flown empty.
+#[test]
+fn the_dry_run_weighs_the_cargo() {
+    let (gs, script) = tug_and_comsat();
+    let vehicles = gs.mission_vehicles(&script, &[]);
+    let fly = |cargo: &[Option<SlotCargo>]| {
+        let run = dry_run(&script, &vehicles, cargo, loc("earth_surface"), &gs.balance);
+        assert!(run.closes(), "{:?}", run.first_problem());
+        (run.steps[3].load_kg.unwrap(), run.steps[5].load_kg.unwrap(), run.steps[3].dv_left.unwrap())
+    };
+    let (planned, after, planned_left) = fly(&script.planned_cargo());
+    assert_eq!((planned, after), (1_000.0, 0.0));
+    let (real, _, real_left) = fly(&[Some(SlotCargo { kg: COMSAT_KG, destination: Some(loc("geo")) })]);
+    assert_eq!(real, COMSAT_KG);
+    let (empty, _, empty_left) = fly(&[None]);
+    assert_eq!(empty, 0.0);
+    assert!(planned_left < real_left && real_left < empty_left);
+
+    // Wanted somewhere else, or delivered twice.
+    let run = dry_run(&script, &vehicles, &[Some(SlotCargo { kg: 1.0, destination: Some(loc("leo")) })], loc("earth_surface"), &gs.balance);
+    let (step, problem) = run.first_problem().unwrap();
+    assert_eq!((step, problem), (4, &StepProblem::WrongPlace { slot: SLOT, at: loc("geo"), wanted: loc("leo") }));
+    let mut twice = script.clone();
+    twice.steps.insert(5, Step::Deliver { slot: SLOT });
+    let run = dry_run(&twice, &vehicles, &twice.planned_cargo(), loc("earth_surface"), &gs.balance);
+    assert_eq!(run.first_problem(), Some((5, &StepProblem::Delivered { slot: SLOT })));
+}
+
+/// The flight that brings the cargo to its destination decides the pay
+/// (Q9): a booster that fell short costs nothing once the tug has made
+/// GEO; a tug that falls short costs half.
+#[test]
+fn the_last_flight_decides_the_pay() {
+    for (short_step, share) in [(0, 1.0), (3, 0.5)] {
+        let (mut gs, script) = tug_and_comsat();
+        assert_eq!(gs.balance.flight.partial_payment_fraction, 0.5);
+        gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+        until_step(&mut gs, short_step);
+        assert_eq!(gs.active_flights.len(), 1);
+        gs.active_flights[0].launch_partial = Some("3% short".into());
+        if short_step == 0 {
+            until_step(&mut gs, 3);
+            assert_eq!(gs.mission_runs[0].contracts[0].partial.as_deref(), Some("3% short"), "remembered while parked");
+        }
+        until_step(&mut gs, 5);
+        assert_eq!(paid(&gs), vec![PAY * share], "short on step {}", short_step + 1);
+    }
+}
+
+/// A one-rocket script pays what the same manual launch pays, partial
+/// or not, so neither way of flying is the better deal.
+#[test]
+fn a_one_rocket_script_pays_like_a_manual_launch() {
+    for partial in [None, Some("3% short".to_string())] {
+        let hardware = || {
+            let mut gs = GameState::new("Test".into(), 1);
+            shelve(&mut gs, BOOSTER, launcher(5_000.0), 1);
+            gs.player_company.active_contracts.push(comsat(1, "leo"));
+            gs
+        };
+        let mut manual = hardware();
+        let item = manual.player_company.manufacturing.inventory.rockets[0].item_id;
+        let (mission, payloads) = manual.build_launch_payloads(&[0], &[]).unwrap();
+        manual.launch_mission(item, &mission, payloads, true).unwrap();
+        let mut scripted = hardware();
+        let script = MissionScript {
+            name: "Plain launch".into(), roles: vec![role("Booster", BOOSTER, RoleStart::OnPad)],
+            steps: vec![Step::Fly { who: RoleId(0), to: loc("leo") }, Step::Deliver { slot: SLOT }],
+            contracts: vec![ContractSlot { name: "Payload".into(), aboard: RoleId(0), planning_kg: 0.0 }],
+        };
+        scripted.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+        for gs in [&mut manual, &mut scripted] {
+            gs.active_flights[0].launch_partial = partial.clone();
+            for _ in 0..3 {
+                gs.advance_day();
+            }
+        }
+        assert_eq!(paid(&manual), vec![if partial.is_some() { PAY / 2.0 } else { PAY }]);
+        assert_eq!(paid(&scripted), paid(&manual));
+        assert_eq!(scripted.player_company.reputation.total(), manual.player_company.reputation.total());
+    }
+}
+
+/// While a mission has a contract it is nobody else's to fly, and
+/// needs no rocket kept back for it.
+#[test]
+fn a_contract_on_a_mission_is_spoken_for() {
+    let (mut gs, script) = tug_and_comsat();
+    assert_eq!(gs.player_accepted_unflown(), 1);
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    for cursor in [0, 3] {
+        until_step(&mut gs, cursor);
+        assert_eq!(gs.player_accepted_unflown(), 0);
+        assert_eq!(gs.build_launch_payloads(&[0], &[]).unwrap_err(), ManifestError::ContractSpokenFor { contract: "Comsat 1".into() });
+    }
+    shelve_more(&mut gs, BOOSTER, "Booster 2");
+    shelve_more(&mut gs, CSM, "Tug 2");
+    assert_eq!(gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap_err(), "Comsat 1 is already on its way or on a mission");
+    // The script flies as well with nothing in the slot.
+    gs.start_mission(&script, &[], &[]).unwrap();
+    for _ in 0..40 {
+        gs.advance_day();
+    }
+    assert!(gs.mission_runs.iter().all(|r| r.state == RunState::Done), "{:?}", gs.mission_runs.iter().map(|r| &r.state).collect::<Vec<_>>());
+    assert_eq!(paid(&gs), vec![PAY]);
+}
+
+/// A mission is not launched on a contract it cannot keep.
+#[test]
+fn contracts_a_mission_cannot_keep_are_refused() {
+    let (mut gs, script) = tug_and_comsat();
+    let mut refused = |script: &MissionScript, change: &dyn Fn(&mut contract::Contract)| {
+        let mut c = comsat(1, "geo");
+        change(&mut c);
+        gs.player_company.active_contracts = vec![c];
+        let err = gs.start_mission(script, &[], &[(SLOT, COMSAT)]).unwrap_err();
+        assert!(gs.mission_runs.is_empty() && shelf(&gs, BOOSTER) == 1 && shelf(&gs, CSM) == 1, "nothing taken");
+        err
+    };
+    assert_eq!(refused(&script, &|c| c.destination = "leo".into()),
+        format!("step 5: Payload is at {}, and is wanted at {}", loc("geo").location().display_name, loc("leo").location().display_name));
+    assert_eq!(refused(&script, &|c| c.id = contract::ContractId(9)), "the contract for Payload is not on the books");
+    assert!(refused(&script, &|c| c.itinerary = Some(contract::Itinerary { via: loc("lunar_orbit"), dwell_days: 1 }))
+        .contains("there-and-back"));
+    let mut kept = script.clone();
+    kept.steps.remove(4);
+    assert_eq!(refused(&kept, &|_| {}), "no step delivers Payload");
+
+    // A deadline it makes to the day is taken; a day less is not.
+    let (mut on_time, _) = tug_and_comsat();
+    on_time.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    let start = on_time.date;
+    until_step(&mut on_time, 5);
+    let days = start.days_until(&on_time.date);
+    let err = refused(&script, &|c| c.deadline = start.add_days(days - 1));
+    assert!(err.starts_with("step 5: Comsat 1 is due"), "{err}");
+    let (mut gs, _) = tug_and_comsat();
+    gs.player_company.active_contracts[0].deadline = start.add_days(days);
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    until_step(&mut gs, 5);
+    assert_eq!(paid(&gs), vec![PAY]);
+}
+
+#[test]
+fn a_malformed_slot_is_named() {
+    let (_, script) = tug_and_comsat();
+    assert!(script.validate().is_empty());
+    let mut parked = script.clone();
+    parked.roles[1].start = RoleStart::Parked;
+    assert_eq!(parked.validate(), vec!["Payload is aboard Tug, which does not start on the ground".to_string()]);
+    let mut bad = script.clone();
+    bad.contracts.push(ContractSlot { name: "Payload".into(), aboard: RoleId(8), planning_kg: f64::NAN });
+    bad.steps.push(Step::Deliver { slot: ContractSlotId(5) });
+    assert_eq!(bad.validate(), vec![
+        "two contract slots are named Payload".to_string(),
+        "Payload has no sensible planning mass".to_string(),
+        "Payload is aboard a role that does not exist".to_string(),
+        "step 7 names a contract slot that does not exist".to_string(),
+    ]);
+    // A script from before there were slots still loads.
+    let mut old = serde_json::to_value(&script).unwrap();
+    old.as_object_mut().unwrap().remove("contracts");
+    assert!(serde_json::from_value::<MissionScript>(old).unwrap().contracts.is_empty());
+}
+
+fn certain_flaw(phase: crate::flaw::FlawPhase, consequence: crate::flaw::FlawConsequence) -> crate::flaw::Flaw {
+    crate::flaw::Flaw {
+        id: crate::flaw::FlawId(1), description: "sticky latch".into(), consequence,
+        activation_chance: 1.0, discovery_roll: 0.0, discovered: false,
+        trigger: crate::flaw::FlawTrigger::PerFlight, phase, stage_group: Some(0),
+        exposure: crate::flaw::FlawExposure::Analysis, arms: Default::default(),
+    }
+}
+
+/// The tug's deploy flaw bites where the satellite is let go, once:
+/// the contract is forfeit, and the tug, unhurt, finishes its script.
+#[test]
+fn a_deploy_flaw_bites_at_the_delivery() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let (mut gs, script) = tug_and_comsat();
+    gs.player_company.manufacturing.inventory.rockets.iter_mut().find(|r| r.rocket_project_id == CSM).unwrap()
+        .rocket_flaws = vec![certain_flaw(FlawPhase::PayloadDeploy, FlawConsequence::PayloadLoss)];
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    let lost = |gs: &GameState| gs.event_log.iter().filter(|(_, e)| matches!(e, GameEvent::PayloadLost { .. })).count();
+    until_step(&mut gs, 3);
+    assert_eq!(lost(&gs), 0);
+    let before = gs.player_company.reputation.total();
+    until_step(&mut gs, 5);
+    assert_eq!(lost(&gs), 1);
+    assert!(paid(&gs).is_empty() && gs.player_company.active_contracts.is_empty());
+    assert!(gs.player_company.reputation.total() < before);
+    assert!(gs.mission_runs[0].is_running());
+}
+
+/// Lost inside the tug inside the booster is lost all the same: a
+/// launch failure forfeits the contract, as it does by hand.
+#[test]
+fn a_launch_failure_forfeits_cargo_at_any_depth() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let (mut gs, script) = tug_and_comsat();
+    gs.player_company.manufacturing.inventory.rockets.iter_mut().find(|r| r.rocket_project_id == BOOSTER).unwrap()
+        .rocket_flaws = vec![certain_flaw(FlawPhase::Ignition, FlawConsequence::StageLoss)];
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    assert!(matches!(&gs.mission_runs[0].state, RunState::Stopped { step: 0, .. }), "{:?}", gs.mission_runs[0].state);
+    assert!(gs.player_company.active_contracts.is_empty() && paid(&gs).is_empty());
+    assert!(gs.player_company.reputation.lost_payload_factor < 0.0, "known for losing a customer's payload");
+}
+
+/// A tug that goes dark in its parking orbit takes the satellite with
+/// it: a lost payload, as on a flight that is lost, with the contract
+/// still open to be flown again.
+#[test]
+fn cargo_on_a_parked_tug_that_dies_is_a_lost_payload() {
+    let (mut gs, mut script) = tug_and_comsat();
+    script.steps.insert(3, Step::Wait { days: 20 });
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    until_step(&mut gs, 3);
+    let tug = gs.spacecraft.iter_mut().find(|s| s.name == "CSM").unwrap();
+    tug.rocket.extra_draw_w = 1.0e9;
+    for _ in 0..3 {
+        gs.advance_day();
+    }
+    assert_eq!(gs.mission_runs[0].state, RunState::Stopped { step: 3, reason: "Tug was lost".into() });
+    assert!(gs.player_company.reputation.lost_payload_factor < 0.0);
+    assert!(paid(&gs).is_empty());
+    assert_eq!(gs.player_accepted_unflown(), 1, "the contract is there to fly again");
+}
+
+/// A stopped mission hands the cargo back with the vehicle: flown on
+/// by hand it is kept aboard at a stop on the way and paid for where
+/// it is wanted. Already there when the mission stops, it is settled.
+#[test]
+fn cargo_of_a_stopped_mission_is_the_players_to_deliver() {
+    let (mut gs, script) = tug_and_comsat();
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    until_step(&mut gs, 3);
+    // The tug is on its way; the player's script is over.
+    gs.mission_runs[0].state = RunState::Stopped { step: 3, reason: "test".into() };
+    let flight = &mut gs.active_flights[0];
+    let gto = flight.route.iter().position(|l| l.to == loc("gto")).expect("by way of GTO");
+    flight.route.truncate(gto + 1);
+    let settle = |gs: &mut GameState| for _ in 0..30 {
+        if gs.active_flights.is_empty() {
+            break;
+        }
+        gs.advance_day();
+    };
+    settle(&mut gs);
+    assert_eq!(where_is(&gs, "CSM"), Some("gto"));
+    assert!(paid(&gs).is_empty(), "GTO is not where it is wanted");
+    let tug = gs.spacecraft.iter().position(|s| s.name == "CSM").unwrap();
+    assert_eq!(crate::flight::contracts_aboard(&gs.spacecraft[tug].payloads), vec![COMSAT]);
+    gs.fly_spacecraft(tug, "geo");
+    settle(&mut gs);
+    assert_eq!(paid(&gs), vec![PAY]);
+
+    let (mut gs, mut script) = tug_and_comsat();
+    script.steps.remove(2); // the booster stays in the mission, to be lost
+    script.steps.insert(3, Step::Wait { days: 30 });
+    gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
+    until_step(&mut gs, 3);
+    assert_eq!(where_is(&gs, "CSM"), Some("geo"));
+    assert!(paid(&gs).is_empty(), "not delivered yet");
+    gs.spacecraft.retain(|s| s.name != "Saturn");
+    gs.advance_day();
+    assert!(matches!(&gs.mission_runs[0].state, RunState::Stopped { .. }));
+    assert_eq!(paid(&gs), vec![PAY], "it was where it was wanted");
 }

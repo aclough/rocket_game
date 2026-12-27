@@ -392,17 +392,10 @@ impl GameState {
     /// Player contracts accepted but not yet on a flight — the
     /// reservation count every readiness gate subtracts from stock.
     pub fn player_accepted_unflown(&self) -> usize {
-        let in_flight: Vec<contract::ContractId> = self.active_flights.iter()
-            .flat_map(|f| f.payloads.iter())
-            .filter_map(|p| match p {
-                crate::flight::Payload::ContractDelivery { contract_id, .. } =>
-                    Some(*contract_id),
-                _ => None,
-            })
-            .collect();
+        let spoken_for = self.contracts_spoken_for();
         self.player_company.active_contracts.iter()
             .filter(|c| matches!(c.status, contract::ContractStatus::Accepted)
-                && !in_flight.contains(&c.id))
+                && !spoken_for.contains(&c.id))
             .count()
     }
 

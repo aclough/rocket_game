@@ -213,7 +213,7 @@ of slots for now; they fly from the Launches tab as today.
   move into one function that arrival and `Deliver` both call.
 - **Loss at any depth.** The failure paths look only at the top level
   of the manifest. A contract inside a carried vehicle, or on a parked
-  one that is lost, must be forfeited too.
+  one that is lost, must count as lost too (what that costs is in §10).
 - **Promised once.** A contract on a running mission is not offered by
   the manual launch, and counts as flying in `player_accepted_unflown`,
   including while its vehicle is parked.
@@ -347,3 +347,30 @@ Help, hints and render smoke go in with each. One commit each.
    cargo to its destination decides the pay, full if it got there
    properly and the usual fraction if it was a partial. A one-rocket
    script then pays the same as the manual launch (§5.2).
+
+## 10. Record
+
+**Step 1 (contracts in scripts).** `ContractSlot` on `MissionScript`,
+`Step::Deliver`, `SlotRun { contract, partial }` on `MissionRun`;
+`dry_run` takes the cargo in each slot and `start_mission` the contract
+picked for each. `settle_contract` is the one place a delivery is paid
+for. Decided on the way:
+
+- **Where cargo starts.** A slot must be on a role that starts on the
+  ground, directly or aboard another. A parked tug collects cargo by
+  having the vehicle that brought it up dock.
+- **Refused at launch:** a contract no step delivers, one the script
+  cannot deliver by its deadline, one already on its way, and a
+  there-and-back one.
+- **When a mission ends early** with the cargo already where it is
+  wanted, it is settled then. It would otherwise have to fly away and
+  come back to count as arriving.
+- **The deploy flaw** rolls at `Deliver` and adds to the flight's open
+  review. A review of its own would replace the flight's.
+- **A manual launch refuses a contract that is already on its way**,
+  whether on a mission or an ordinary flight. It used to let the same
+  contract be flown twice, and the second flight earned nothing.
+- **Losing cargo after launch** keeps today's rule, now at any depth and
+  for parked vehicles: the reputation of a lost payload, with the
+  contract left open until its deadline. Only a launch failure forfeits
+  it on the spot.

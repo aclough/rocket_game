@@ -5,10 +5,12 @@
 //! the run stops and everything that survives is the player's.
 
 use super::*;
-use crate::flight::Payload;
+use crate::contract::ContractId;
+use crate::flight::{contracts_aboard, Payload};
 use crate::launch::LaunchOutcome;
 use crate::mission::{
-    Bound, MissionRun, MissionRunId, MissionScript, RoleId, RoleRun, RoleStart, RoleVehicle, RunState, Step,
+    Bound, ContractSlotId, MissionRun, MissionRunId, MissionScript, RoleId, RoleRun, RoleStart, RoleVehicle, RunState,
+    SlotCargo, SlotRun, Step,
 };
 use crate::rocket::RocketId;
 
@@ -55,6 +57,29 @@ impl GameState {
         if carried { Located::Aboard } else { Located::Missing }
     }
 
+    /// The slot of a running mission that `contract` fills.
+    pub(super) fn mission_slot(&self, contract: ContractId) -> Option<&SlotRun> {
+        self.mission_runs.iter().filter(|r| r.is_running())
+            .flat_map(|r| &r.contracts).find(|s| s.contract == Some(contract))
+    }
+
+    pub(super) fn mission_slot_mut(&mut self, contract: ContractId) -> Option<&mut SlotRun> {
+        self.mission_runs.iter_mut().filter(|r| r.is_running())
+            .flat_map(|r| &mut r.contracts).find(|s| s.contract == Some(contract))
+    }
+
+    /// Contracts whose cargo is already on its way — aboard a flight or
+    /// a spacecraft, at any depth — or promised to a running mission.
+    /// They need no rocket from the shelf and cannot be flown again.
+    pub fn contracts_spoken_for(&self) -> std::collections::HashSet<ContractId> {
+        self.active_flights.iter().map(|f| &f.payloads)
+            .chain(self.spacecraft.iter().map(|s| &s.payloads))
+            .flat_map(|p| contracts_aboard(p))
+            .chain(self.mission_runs.iter().filter(|r| r.is_running())
+                .flat_map(|r| &r.contracts).filter_map(|s| s.contract))
+            .collect()
+    }
+
     fn rocket_design(&self, project: RocketProjectId) -> Option<&RocketDesign> {
         self.player_company.rocket_projects.iter().find(|rp| rp.project_id == project).map(|rp| &rp.design)
     }
@@ -77,8 +102,11 @@ impl GameState {
     /// Launch `script`: check it closes with the hardware at hand, take
     /// a unit of each role's design out of inventory (and the chosen
     /// spacecraft for each parked role), and issue its first step.
+    /// `contracts` fills the contract slots; one not named flies empty.
     /// Nothing is taken unless everything is there.
-    pub fn start_mission(&mut self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)]) -> Result<MissionRunId, String> {
+    pub fn start_mission(
+        &mut self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)], contracts: &[(ContractSlotId, ContractId)],
+    ) -> Result<MissionRunId, String> {
         if let Some(problem) = script.validate().into_iter().next() {
             return Err(problem);
         }
@@ -116,11 +144,50 @@ impl GameState {
                 }
             }
         }
+        // Whose cargo goes.
+        let spoken_for = self.contracts_spoken_for();
+        let mut slots: Vec<SlotRun> = Vec::new();
+        let mut cargo: Vec<Option<SlotCargo>> = Vec::new();
+        let mut deadlines = Vec::new();
+        for (i, slot) in script.contracts.iter().enumerate() {
+            let id = contracts.iter().find(|(s, _)| *s == ContractSlotId(i)).map(|(_, c)| *c);
+            let contract = match id {
+                None => None,
+                Some(id) => Some(self.player_company.active_contracts.iter().find(|c| c.id == id)
+                    .ok_or_else(|| format!("the contract for {} is not on the books", slot.name))?),
+            };
+            if let Some(c) = contract {
+                if spoken_for.contains(&c.id) || slots.iter().any(|s| s.contract == id) {
+                    return Err(format!("{} is already on its way or on a mission", c.name));
+                }
+                if c.itinerary.is_some() {
+                    return Err(format!("{} is a there-and-back contract, which a mission cannot fly yet", c.name));
+                }
+                let step = script.steps.iter().position(|s| *s == Step::Deliver { slot: ContractSlotId(i) })
+                    .ok_or_else(|| format!("no step delivers {}", slot.name))?;
+                deadlines.push((step, c.name.clone(), c.deadline));
+            }
+            cargo.push(contract.map(|c| SlotCargo {
+                kg: c.payload_kg, destination: Some(crate::location::LocationId::of(&c.destination)),
+            }));
+            slots.push(SlotRun { contract: id, partial: None });
+        }
         // Does it close, with these?
         let pad = crate::location::LocationId::of("earth_surface");
-        let dry = crate::mission::dry_run(script, &self.mission_vehicles(script, parked), pad, &self.balance);
+        let dry = crate::mission::dry_run(script, &self.mission_vehicles(script, parked), &cargo, pad, &self.balance);
         if let Some((step, problem)) = dry.first_problem() {
             return Err(format!("step {}: {}", step + 1, problem.describe(script)));
+        }
+        // In time? A flight that arrives the day it leaves is still
+        // seen to arrive the day after.
+        for (step, name, deadline) in deadlines {
+            let days: u32 = script.steps[..step].iter().zip(&dry.steps)
+                .map(|(s, r)| if matches!(s, Step::Fly { .. }) { r.days.max(1) } else { r.days })
+                .sum();
+            let there = self.date.add_days(days);
+            if there > deadline {
+                return Err(format!("step {}: {name} is due {deadline}, and gets there {there}", step + 1));
+            }
         }
 
         let roles = script.roles.iter().zip(picks).map(|(role, pick)| RoleRun {
@@ -137,7 +204,7 @@ impl GameState {
         }).collect();
         let id = self.next_mission_run_id.mint();
         self.mission_runs.push(MissionRun {
-            id, script: script.clone(), cursor: 0, roles, issued: false, wait_until: None,
+            id, script: script.clone(), cursor: 0, roles, contracts: slots, issued: false, wait_until: None,
             state: RunState::Running, started: self.date,
         });
         self.log(GameEvent::MissionStarted { mission: script.name.clone() });
@@ -174,6 +241,7 @@ impl GameState {
             let Some(step) = run.script.steps.get(run.cursor).copied() else {
                 run.state = RunState::Done;
                 self.release_held(run);
+                self.settle_in_place(run, events);
                 return self.emit(events, GameEvent::MissionCompleted { mission: run.script.name.clone() });
             };
             match self.do_step(run, step, events) {
@@ -193,9 +261,25 @@ impl GameState {
     /// in the fleet. The game pauses on it.
     fn stop_mission(&mut self, run: &mut MissionRun, reason: String, events: &mut Vec<GameEvent>) {
         self.release_held(run);
+        self.settle_in_place(run, events);
         run.state = RunState::Stopped { step: run.cursor, reason: reason.clone() };
         self.emit(events, GameEvent::MissionStopped { mission: run.script.name.clone(), step: run.cursor + 1, reason });
         self.speed = GameSpeed::Paused;
+    }
+
+    /// Cargo that is where its customer wants it when the run ends,
+    /// though no `Deliver` was reached, is handed over: from here on it
+    /// is settled on arrival, and it has arrived.
+    fn settle_in_place(&mut self, run: &MissionRun, events: &mut Vec<GameEvent>) {
+        for slot in &run.contracts {
+            let Some(id) = slot.contract else { continue };
+            let Some(wanted) = self.player_company.active_contracts.iter().find(|c| c.id == id)
+                .map(|c| crate::location::LocationId::of(&c.destination)) else { continue };
+            let there = self.spacecraft.iter().position(|s| s.location == wanted && contracts_aboard(&s.payloads).contains(&id));
+            if let Some(i) = there {
+                self.deliver_from_spacecraft(i, id, slot.partial.is_some(), events);
+            }
+        }
     }
 
     /// Units the run still holds on the ground go back on the shelf.
@@ -264,7 +348,29 @@ impl GameState {
                 }
                 Ok(Progress::Next)
             }
+            Step::Deliver { slot } => self.do_deliver(run, slot, events),
         }
+    }
+
+    fn do_deliver(&mut self, run: &MissionRun, slot: ContractSlotId, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
+        let SlotRun { contract: Some(id), partial } = &run.contracts[slot.0] else {
+            return Ok(Progress::Next); // flown empty
+        };
+        let name = run.script.slot_name(slot);
+        let carrier = self.parked_role(run, run.script.contracts[slot.0].aboard)?;
+        if !contracts_aboard(&self.spacecraft[carrier].payloads).contains(id) {
+            return Err(format!("{name} was lost"));
+        }
+        // A contract that expired on the way has no customer left to
+        // want it anywhere: the cargo is put off and nothing is paid.
+        let wanted = self.player_company.active_contracts.iter().find(|c| c.id == *id)
+            .map(|c| crate::location::LocationId::of(&c.destination));
+        let at = self.spacecraft[carrier].location;
+        if wanted.is_some_and(|w| w != at) {
+            return Err(format!("{name} is not wanted at {}", at.location().display_name));
+        }
+        self.deliver_from_spacecraft(carrier, *id, partial.is_some(), events);
+        Ok(Progress::Next)
     }
 
     fn do_fly(&mut self, run: &mut MissionRun, who: RoleId, to: crate::location::LocationId, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
@@ -296,13 +402,19 @@ impl GameState {
         }
     }
 
-    /// Pack every role still on the ground that is aboard `carrier`,
-    /// and what is aboard those, as spacecraft payloads that stay
-    /// aboard until the script lets them go. The ids minted for them
-    /// are reported in `packed`; nothing is bound until the launch has
-    /// gone.
+    /// Pack the contract cargo of `carrier`, and every role still on the
+    /// ground that is aboard it with what is aboard those, as
+    /// spacecraft payloads that stay aboard until the script lets them
+    /// go. The ids minted for them are reported in `packed`; nothing is
+    /// bound until the launch has gone.
     fn pack_carried(&mut self, run: &MissionRun, carrier: RoleId, packed: &mut Vec<(RoleId, RocketId)>) -> Result<Vec<Payload>, String> {
         let mut payloads = Vec::new();
+        for (slot, filled) in run.script.contracts.iter().zip(&run.contracts) {
+            let Some(id) = filled.contract.filter(|_| slot.aboard == carrier) else { continue };
+            let contract = self.player_company.active_contracts.iter().find(|c| c.id == id)
+                .ok_or_else(|| format!("the contract for {} has expired", slot.name))?;
+            payloads.push(Payload::ContractDelivery { contract_id: id, payload_kg: contract.payload_kg });
+        }
         for i in 0..run.roles.len() {
             let Bound::Held(unit) = &run.roles[i].bound else { continue };
             if run.roles[i].aboard != Some(carrier) {

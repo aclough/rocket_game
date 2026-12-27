@@ -11,6 +11,19 @@ use crate::project::ProjectKind;
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
 
 use super::*;
+use crate::contract::ContractId;
+use crate::flight::{contracts_aboard, unload_contract};
+
+/// How a contract's cargo reached its destination, which is what the
+/// customer pays on.
+enum Handover {
+    /// Where it was wanted: the whole price.
+    Whole,
+    /// By a flight that came up short: `partial_payment_fraction`.
+    Partial,
+    /// Wrecked on the way out of the vehicle: the contract is forfeit.
+    Lost,
+}
 
 impl GameState {
     /// Assemble a launch manifest from contract picks and spacecraft
@@ -46,6 +59,11 @@ impl GameState {
         }
         let mission = mission.unwrap_or_else(|| Mission::to("leo"));
         let destination = mission.destination.clone();
+
+        let spoken_for = self.contracts_spoken_for();
+        if let Some(c) = contract_indices.iter().map(|&i| &self.player_company.active_contracts[i]).find(|c| spoken_for.contains(&c.id)) {
+            return Err(ManifestError::ContractSpokenFor { contract: c.name.clone() });
+        }
 
         // Validate spacecraft picks before consuming any inventory.
         for &item_id in spacecraft_item_ids {
@@ -235,12 +253,7 @@ impl GameState {
         // All on-manifest contracts are forfeited.
         if matches!(sim.outcome, LaunchOutcome::Failure { .. }) {
             let mut contract_id_for_record: Option<crate::contract::ContractId> = None;
-            let manifest_contract_ids: Vec<crate::contract::ContractId> = payloads.iter()
-                .filter_map(|p| match p {
-                    Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
-                    _ => None,
-                })
-                .collect();
+            let manifest_contract_ids = contracts_aboard(&payloads);
             if let Some(first) = manifest_contract_ids.first() {
                 contract_id_for_record = Some(*first);
             }
@@ -414,18 +427,18 @@ impl GameState {
             let mut flight = self.active_flights.remove(i);
             let location = crate::contract::destination_display_name(flight.current_location.name())
                 .to_string();
-            let manifest: Vec<crate::contract::ContractId> = flight.payloads.iter()
-                .filter_map(|p| match p {
-                    Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
-                    _ => None,
-                })
-                .collect();
+            let manifest = contracts_aboard(&flight.payloads);
+            // Cargo a mission is still taking somewhere is not deployed
+            // here: its deploy flaws roll at the script's `Deliver`.
+            let staying = flight.payloads.iter().any(|p| matches!(
+                p, Payload::ContractDelivery { contract_id, .. } if self.mission_slot(*contract_id).is_some()
+            ));
             // The customer's cargo may already have been wrecked at a
             // touchdown on the way (`come_down`).
             let mut payload_lost: Option<String> = flight.payload_lost.take();
             // Arriving: the top stage releases the payload, and the
             // flaws of that moment roll (22_FLAWS.md §3.3).
-            if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() {
+            if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() && !staying {
                 let roll = roll_arrival_event(
                     &mut flight, launch::FlightEvent::PayloadDeploy, &mut self.seed.contingent_rng,
                     &mut events, &mut arrival_discoveries,
@@ -592,23 +605,19 @@ impl GameState {
         };
         let is_partial = partial_reason.is_some();
 
+        let manifest = contracts_aboard(&flight.payloads);
         if let Some(words) = &payload_lost {
-            let manifest: Vec<crate::contract::ContractId> = flight.payloads.iter()
+            // What rides inside a carried vehicle is not hurt.
+            let exposed: Vec<ContractId> = flight.payloads.iter()
                 .filter_map(|p| match p {
                     Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
                     _ => None,
                 })
                 .collect();
-            let severity = self.manifest_failure_severity(&manifest);
-            self.player_company.reputation.on_launch_failure(&self.balance.reputation, severity, !manifest.is_empty());
+            let severity = self.manifest_failure_severity(&exposed);
+            self.player_company.reputation.on_launch_failure(&self.balance.reputation, severity, !exposed.is_empty());
             events.push(GameEvent::PayloadLost { rocket_name: flight.rocket_name.clone(), reason: words.clone() });
         } else if is_partial {
-            let manifest: Vec<crate::contract::ContractId> = flight.payloads.iter()
-                .filter_map(|p| match p {
-                    Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
-                    _ => None,
-                })
-                .collect();
             let severity = self.manifest_failure_severity(&manifest);
             self.player_company.reputation.on_launch_partial_failure(
                 &self.balance.reputation, severity,
@@ -617,45 +626,38 @@ impl GameState {
             self.player_company.reputation.on_launch_success(&self.balance.reputation);
         }
 
-        // Process each payload. Spacecraft payloads marked for this
-        // destination are detached and pushed into the fleet; others
-        // (contracts/test masses) are completed/discarded as before.
+        // The customers' cargo first. A mission's stays aboard until its
+        // script delivers it, and remembers how this flight went; any
+        // other is settled at its own destination and otherwise stays
+        // aboard too (28_1_MISSIONS_TAB.md §5.2).
+        let mut payloads = flight.payloads;
         let mut contract_id_for_record = None;
+        for contract_id in manifest {
+            let exposed = payloads.iter().any(|p| matches!(p, Payload::ContractDelivery { contract_id: c, .. } if *c == contract_id));
+            let handover = if payload_lost.is_some() && exposed {
+                Handover::Lost
+            } else if let Some(slot) = self.mission_slot_mut(contract_id) {
+                slot.partial = flight.launch_partial.clone();
+                continue;
+            } else if self.player_company.active_contracts.iter().any(|c| c.id == contract_id && c.destination != destination) {
+                continue;
+            } else if is_partial && payload_lost.is_none() {
+                Handover::Partial
+            } else {
+                Handover::Whole
+            };
+            unload_contract(&mut payloads, contract_id);
+            contract_id_for_record = Some(contract_id);
+            self.settle_contract(contract_id, handover, &mut events);
+        }
+
+        // Then each payload. Spacecraft payloads marked for this
+        // destination are detached and pushed into the fleet; test
+        // masses are discarded; the rest stays aboard.
         let mut deployed_spacecraft: Vec<Payload> = Vec::new();
         let mut remaining_payloads: Vec<Payload> = Vec::new();
-        for payload in flight.payloads {
+        for payload in payloads {
             match payload {
-                Payload::ContractDelivery { contract_id, .. } => {
-                    contract_id_for_record = Some(contract_id);
-
-                    if let Some(ci) = self.player_company.active_contracts.iter()
-                        .position(|c| c.id == contract_id)
-                    {
-                        if payload_lost.is_some() {
-                            // The customer's satellite is gone: the contract
-                            // is forfeit, nothing is paid.
-                            self.player_company.active_contracts.remove(ci);
-                            continue;
-                        }
-                        let contract = &self.player_company.active_contracts[ci];
-                        let payment = if is_partial {
-                            contract.payment * self.balance.flight.partial_payment_fraction
-                        } else {
-                            contract.payment
-                        };
-                        let contract_name = contract.name.clone();
-                        self.player_company.credit(payment);
-                        self.player_company.reputation.on_contract_launch(&self.balance.reputation);
-
-                        let pay_evt = GameEvent::PaymentReceived {
-                            amount: payment,
-                            contract_name,
-                        };
-                        events.push(pay_evt);
-
-                        self.player_company.active_contracts.remove(ci);
-                    }
-                }
                 Payload::TestMass { .. } => {
                     // No payment for test launches.
                 }
@@ -665,9 +667,8 @@ impl GameState {
                     }
                 }
                 other => {
-                    // Spacecraft payload bound for some other waypoint —
-                    // not implemented yet (Phase 2). For now keep it on the
-                    // arriving rocket as if the carrier were continuing.
+                    // Bound for somewhere else, or staying until it is
+                    // let go: the carrier keeps it.
                     remaining_payloads.push(other);
                 }
             }
@@ -751,6 +752,67 @@ impl GameState {
         }
 
         events
+    }
+
+    /// Settle with the customer: pay what the handover earned and close
+    /// the contract. The one place a delivery is paid for. A contract
+    /// that has expired on the way is no longer there to settle.
+    fn settle_contract(&mut self, contract: ContractId, handover: Handover, events: &mut Vec<GameEvent>) {
+        let Some(ci) = self.player_company.active_contracts.iter().position(|c| c.id == contract) else { return };
+        let contract = self.player_company.active_contracts.remove(ci);
+        let amount = match handover {
+            Handover::Whole => contract.payment,
+            Handover::Partial => contract.payment * self.balance.flight.partial_payment_fraction,
+            Handover::Lost => return,
+        };
+        self.player_company.credit(amount);
+        self.player_company.reputation.on_contract_launch(&self.balance.reputation);
+        events.push(GameEvent::PaymentReceived { amount, contract_name: contract.name });
+    }
+
+    /// Hand over the cargo of `contract` from a parked spacecraft, in
+    /// whose own hold it is (28_1_MISSIONS_TAB.md §5). The deploy flaws
+    /// roll now, as they do on a flight that arrives with its cargo to
+    /// deliver; `partial` says the flight that brought it came up short.
+    pub(super) fn deliver_from_spacecraft(
+        &mut self, spacecraft_index: usize, contract: ContractId, partial: bool, events: &mut Vec<GameEvent>,
+    ) {
+        let event = launch::FlightEvent::PayloadDeploy;
+        let mut news = Vec::new();
+        let sc = &mut self.spacecraft[spacecraft_index];
+        unload_contract(&mut sc.payloads, contract);
+        let rockets = launch::rocket_flaw_table(sc.rocket_project_id, &sc.rocket_flaws);
+        let engines = launch::engine_flaw_table_from(&sc.stage_engine_flaws);
+        let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
+        sc.rocket.extra_draw_w += roll.extra_draw_w;
+        push_activation_events(&mut news, &sc.name, &roll);
+        // The flight that brought it here has its review open already;
+        // the deploy is one more thing that flight showed.
+        let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
+        if let Some(review) = self.player_company.rocket_projects.iter_mut()
+            .find(|rp| rp.project_id == project).and_then(|rp| rp.flight_review.as_mut())
+        {
+            review.exercised.push(exercised);
+        }
+        let mut discoveries = FlawDiscoveries::default();
+        discoveries.record(&roll);
+        self.apply_flaw_discoveries(discoveries, &mut news);
+
+        let lost = roll.activations.iter().find(|a| matches!(a.consequence, crate::flaw::FlawConsequence::PayloadLoss));
+        let handover = if let Some(a) = lost {
+            let severity = self.manifest_failure_severity(&[contract]);
+            self.player_company.reputation.on_launch_failure(&self.balance.reputation, severity, true);
+            news.push(GameEvent::PayloadLost {
+                rocket_name: self.spacecraft[spacecraft_index].name.clone(), reason: a.flaw_description.clone(),
+            });
+            Handover::Lost
+        } else if partial {
+            Handover::Partial
+        } else {
+            Handover::Whole
+        };
+        self.settle_contract(contract, handover, &mut news);
+        self.emit_all(events, news);
     }
 
     /// Send a spacecraft on a new flight to a destination. Any payloads
@@ -968,6 +1030,13 @@ impl GameState {
         }
         for &i in browned_out.iter().rev() {
             let sc = self.spacecraft.remove(i);
+            // A customer's cargo lost with it is a lost payload, as it
+            // is when a flight carrying it is lost.
+            let manifest = contracts_aboard(&sc.payloads);
+            if !manifest.is_empty() {
+                let severity = self.manifest_failure_severity(&manifest);
+                self.player_company.reputation.on_launch_failure(&self.balance.reputation, severity, true);
+            }
             let evt = GameEvent::PowerLost {
                 rocket_name: sc.name,
                 location: crate::contract::destination_display_name(sc.location.name())
@@ -1034,10 +1103,7 @@ fn come_down(
     let Some(has_atmosphere) = crate::location::DELTA_V_MAP.surface_properties(here).map(|p| p.has_atmosphere) else {
         return false;
     };
-    let manifest_first = flight.payloads.iter().find_map(|p| match p {
-        Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
-        _ => None,
-    });
+    let manifest_first = contracts_aboard(&flight.payloads).first().copied();
     let first = flight.flaws_activated.len();
     let mut outcome = LandingOutcome::Landed;
     let touchdown_mass = flight.rocket.attached_mass_kg(&flight.design) + flight.total_payload_kg();

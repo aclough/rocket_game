@@ -69,6 +69,32 @@ impl Payload {
     }
 }
 
+/// Every contract whose cargo is in `payloads`, at any depth.
+pub fn contracts_aboard(payloads: &[Payload]) -> Vec<ContractId> {
+    let mut ids = Vec::new();
+    for p in payloads {
+        match p {
+            Payload::ContractDelivery { contract_id, .. } => ids.push(*contract_id),
+            Payload::Spacecraft { nested_payloads, .. } => ids.extend(contracts_aboard(nested_payloads)),
+            Payload::TestMass { .. } => {}
+        }
+    }
+    ids
+}
+
+/// Take `contract`'s cargo out of `payloads`, at any depth. Whether it
+/// was there.
+pub fn unload_contract(payloads: &mut Vec<Payload>, contract: ContractId) -> bool {
+    if let Some(i) = payloads.iter().position(|p| matches!(p, Payload::ContractDelivery { contract_id, .. } if *contract_id == contract)) {
+        payloads.remove(i);
+        return true;
+    }
+    payloads.iter_mut().any(|p| match p {
+        Payload::Spacecraft { nested_payloads, .. } => unload_contract(nested_payloads, contract),
+        _ => false,
+    })
+}
+
 /// Status of a flight in progress.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FlightStatus {

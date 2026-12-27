@@ -44,6 +44,10 @@ impl App {
                 self.status_message = Some("Spacecraft payload no longer in inventory.".into());
                 return;
             }
+            Err(ManifestError::ContractSpokenFor { contract }) => {
+                self.status_message = Some(format!("{contract} is already on its way or on a mission. Untoggle it."));
+                return;
+            }
             Err(ManifestError::PayloadProjectMissing) => {
                 self.status_message = Some("Payload rocket project not found.".into());
                 return;
