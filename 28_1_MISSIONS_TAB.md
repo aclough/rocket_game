@@ -394,3 +394,23 @@ launch them. Decided on the way:
   contract is aboard.
 - **A long listing scrolls** with PgUp and PgDn.
 - `[N]` and `[Enter]` (edit) come with the editor.
+
+**Step 3 (the editor).** `ui/script_editor.rs`, with `[N]` and `[Enter]`
+on the Missions tab. What a step is offered comes from `stand_after`,
+the dry run stopped at that line, so the lists and the margins are the
+same calculation. Different from §3, or decided on the way:
+
+- **Places out of reach are listed too**, last and marked, not left
+  out. A step that does not close can be put in, and the steps after it
+  take the vehicle to be where it was sent; §4 needs that, to write the
+  mission first and make the design fit it.
+- **A parked role is first planned with** a free spacecraft of its
+  design if there is one, as the Missions tab does, and otherwise a
+  fresh one in LEO. `[P]` changes it. It is not saved with the script.
+- **`[S]` changes how a role starts, and `[Enter]` its design** (or a
+  slot's planning mass), so a role need not be removed to be changed.
+- **`[N]` names the mission.** Two scripts, or two roles in one, cannot
+  share a name.
+- **`Esc` always saves.** There is no way yet to leave without saving;
+  `[C]opy` first to try something.
+- `[N]`ew design, `[E]` and `[G]` in the roles pane come with step 4.

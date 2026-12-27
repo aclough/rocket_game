@@ -220,6 +220,18 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             selected: 0, payload_kg: 50.0,
         }) }),
         ("confirm retire", InputMode::ConfirmRetire { target: rocket_ref, effects }),
+        ("script editor", InputMode::ScriptEditor {
+            state: Box::new(crate::ui::ScriptEditorState::edit(&app.game, 0)),
+        }),
+        ("new script", InputMode::ScriptEditor {
+            state: Box::new(crate::ui::ScriptEditorState::new("Mission 1".into())),
+        }),
+        ("script editor help", InputMode::ScriptEditor { state: Box::new(crate::ui::ScriptEditorState {
+            sub: crate::ui::EditorSub::Help, ..crate::ui::ScriptEditorState::edit(&app.game, 0)
+        }) }),
+        ("script editor verbs", InputMode::ScriptEditor { state: Box::new(crate::ui::ScriptEditorState {
+            sub: crate::ui::EditorSub::Verb, ..crate::ui::ScriptEditorState::edit(&app.game, 0)
+        }) }),
         ("mission launch", InputMode::MissionLaunch {
             state: Box::new(crate::ui::MissionLaunchState::new(&app.game, &company.mission_scripts[0])),
         }),

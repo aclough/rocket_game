@@ -80,6 +80,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
             }
             return;
         }
+        InputMode::ScriptEditor { state } => {
+            draw_script_editor(frame, app, state, size);
+            if !matches!(state.sub, crate::ui::EditorSub::Main) {
+                draw_script_editor_sub(frame, state, size);
+            }
+            return;
+        }
         InputMode::EngineEditor { state: Some(state), .. }
         | InputMode::EngineEditorField { state: Some(state), .. } => {
             draw_rocket_designer_full(frame, app, state, size);

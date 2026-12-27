@@ -21,6 +21,7 @@ impl App {
                 // Any key dismisses.
                 self.exit_modal();
             }
+            InputMode::ScriptEditor { .. } => self.handle_script_editor_key(key),
             InputMode::MissionLaunch { .. } => self.handle_mission_launch_key(key),
             InputMode::MissionRunDetail { .. } => self.exit_modal(),
             InputMode::ConfirmDeleteScript { index } => {

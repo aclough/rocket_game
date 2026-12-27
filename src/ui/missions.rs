@@ -80,12 +80,19 @@ impl MissionLaunchState {
 impl App {
     pub(super) fn handle_missions_key(&mut self, key: KeyCode) {
         let selected = self.selected_item;
+        if matches!(key, KeyCode::Char('n') | KeyCode::Char('N')) {
+            return self.new_mission_script();
+        }
         let Some(script) = self.game.player_company.mission_scripts.get(selected) else { return };
         match key {
             // The listing of a long script, on a short screen. The pane
             // stops it at the end.
             KeyCode::PageDown => self.content_scroll = (self.content_scroll + 5).min(script.steps.len() + script.roles.len()),
             KeyCode::PageUp => self.content_scroll = self.content_scroll.saturating_sub(5),
+            KeyCode::Enter => {
+                let state = Box::new(ScriptEditorState::edit(&self.game, selected));
+                self.enter_modal(InputMode::ScriptEditor { state });
+            }
             KeyCode::Char('l') | KeyCode::Char('L') => {
                 let state = Box::new(MissionLaunchState::new(&self.game, script));
                 self.enter_modal(InputMode::MissionLaunch { state });

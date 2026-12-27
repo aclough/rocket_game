@@ -169,6 +169,8 @@ const LAUNCHES: &[KeyBinding] = &[
 ];
 
 const MISSIONS: &[KeyBinding] = &[
+    always("N", None, "Write a new mission script"),
+    on_item("Enter", None, "Edit the script"),
     on_item("L", None, "Launch the script: pick its spacecraft and contracts"),
     on_item("C", None, "Copy the script, to change for a similar mission"),
     on_item("X", None, "Delete the script (asks first)"),
@@ -199,6 +201,30 @@ pub const ROCKET_DESIGNER: &[KeyBinding] = &[
     always("M", None, "Choose the mission destination"),
     always("D", Some("[D] Done"), "Done — commit the design"),
     always("Esc", Some("[Esc] Cancel"), "Cancel and discard"),
+];
+
+/// Keys inside the full-screen mission script editor. The footer
+/// carries those of the pane the cursor is in.
+pub const SCRIPT_ROLES: &[KeyBinding] = &[
+    always("A", Some("[A] Role"), "Roles: add one, from any design"),
+    always("C", Some("[C] Cargo"), "Roles: add a slot for a contract's cargo"),
+    on_item("Enter", Some("[Enter] Change"), "Roles: change the design, or the slot's planning mass"),
+    on_item("S", Some("[S] Start"), "Roles: change how it starts"),
+    on_item("P", Some("[P] Plan with"), "Roles: the spacecraft its margins assume, if in space"),
+    on_item("R", Some("[R] Rename"), "Roles: rename"),
+    on_item("X", Some("[X] Remove"), "Roles: remove, if nothing uses it"),
+];
+
+pub const SCRIPT_STEPS: &[KeyBinding] = &[
+    always("A", Some("[A] Add step"), "Steps: add one after the selected line"),
+    on_item("[ ]", Some("[[ ]] Move"), "Steps: move the step up or down"),
+    on_item("X", Some("[X] Delete"), "Steps: delete the step"),
+];
+
+pub const SCRIPT_EDITOR: &[KeyBinding] = &[
+    always("← →", Some("[←→] Pane"), "Move between the roles and the steps"),
+    always("N", Some("[N] Name"), "Name the mission"),
+    always("Esc", Some("[Esc] Save"), "Save the script and leave"),
 ];
 
 /// Tab-specific keys. Overview, Finance, and Events are read-only
@@ -294,7 +320,8 @@ mod tests {
     fn descriptions_are_well_formed() {
         let all = Tab::ALL.iter().flat_map(|t| for_tab(*t))
             .chain(GLOBAL)
-            .chain(ROCKET_DESIGNER);
+            .chain(ROCKET_DESIGNER)
+            .chain(SCRIPT_ROLES).chain(SCRIPT_STEPS).chain(SCRIPT_EDITOR);
         for b in all {
             assert!(!b.keys.is_empty(), "a binding has no key label");
             assert!(!b.action.is_empty(), "{} has no description", b.keys);
@@ -336,6 +363,10 @@ mod tests {
         ));
         cases.push(("Global help bar", hint_line(GLOBAL, true), MAX_FOOTER_HINT));
 
+        for (name, pane) in [("Script roles", SCRIPT_ROLES), ("Script steps", SCRIPT_STEPS)] {
+            cases.push((name, format!("{}  {}", hint_line(pane, true), hint_line(SCRIPT_EDITOR, true)), MAX_FOOTER_HINT));
+        }
+
         for (name, line, max) in cases {
             let width = line.chars().count();
             assert!(
@@ -353,7 +384,8 @@ mod tests {
     fn every_hint_names_its_key() {
         let all = Tab::ALL.iter().flat_map(|t| for_tab(*t))
             .chain(GLOBAL)
-            .chain(ROCKET_DESIGNER);
+            .chain(ROCKET_DESIGNER)
+            .chain(SCRIPT_ROLES).chain(SCRIPT_STEPS).chain(SCRIPT_EDITOR);
         for b in all {
             let Some(hint) = b.hint else { continue };
             assert!(

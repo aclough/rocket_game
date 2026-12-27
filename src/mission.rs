@@ -83,6 +83,17 @@ pub enum Step {
     Deliver { slot: ContractSlotId },
 }
 
+impl Step {
+    /// Whether the step is about `role`.
+    fn names(&self, role: RoleId) -> bool {
+        match *self {
+            Step::Fly { who, .. } | Step::Abandon { who } => who == role,
+            Step::Release { carrier: a, who: b } | Step::Dock { who: a, onto: b } => a == role || b == role,
+            Step::Wait { .. } | Step::Deliver { .. } => false,
+        }
+    }
+}
+
 /// A mission written down: a template over designs, not units, so the
 /// same script flies again with fresh hardware.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +213,72 @@ impl MissionScript {
             }
         }
         None
+    }
+
+    /// Whether `role` could start this way without being carried in a
+    /// ring.
+    pub fn can_start(&self, role: RoleId, start: RoleStart) -> bool {
+        let mut tried = self.clone();
+        tried.roles[role.0].start = start;
+        tried.root_carrier(role).is_some()
+    }
+
+    /// Whether `role` starts on the ground, itself or in what carries
+    /// it: where a customer can put cargo on it.
+    pub fn starts_on_ground(&self, role: RoleId) -> bool {
+        self.root_carrier(role).is_some_and(|r| self.roles[r.0].start == RoleStart::OnPad)
+    }
+
+    /// Take a role out, if nothing in the script uses it; the roles
+    /// after it move up, and what names them follows.
+    pub fn remove_role(&mut self, id: RoleId) -> Result<(), String> {
+        let name = self.role_name(id).to_string();
+        if let Some(i) = self.steps.iter().position(|s| s.names(id)) {
+            return Err(format!("{name} is named by step {}", i + 1));
+        }
+        if let Some(r) = self.roles.iter().find(|r| r.start == RoleStart::CarriedBy(id)) {
+            return Err(format!("{name} is carrying {}", r.name));
+        }
+        if let Some(s) = self.contracts.iter().find(|s| s.aboard == id) {
+            return Err(format!("{name} is carrying {}", s.name));
+        }
+        self.roles.remove(id.0);
+        let follow = |r: &mut RoleId| if r.0 > id.0 { r.0 -= 1 };
+        for role in &mut self.roles {
+            if let RoleStart::CarriedBy(on) = &mut role.start {
+                follow(on);
+            }
+        }
+        for slot in &mut self.contracts {
+            follow(&mut slot.aboard);
+        }
+        for step in &mut self.steps {
+            match step {
+                Step::Fly { who, .. } | Step::Abandon { who } => follow(who),
+                Step::Release { carrier: a, who: b } | Step::Dock { who: a, onto: b } => {
+                    follow(a);
+                    follow(b);
+                }
+                Step::Wait { .. } | Step::Deliver { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a contract slot out, if no step delivers it.
+    pub fn remove_slot(&mut self, id: ContractSlotId) -> Result<(), String> {
+        if let Some(i) = self.steps.iter().position(|s| *s == Step::Deliver { slot: id }) {
+            return Err(format!("{} is delivered by step {}", self.slot_name(id), i + 1));
+        }
+        self.contracts.remove(id.0);
+        for step in &mut self.steps {
+            if let Step::Deliver { slot } = step {
+                if slot.0 > id.0 {
+                    slot.0 -= 1;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The step as a line of the listing.
@@ -448,6 +525,7 @@ impl DryRun {
 }
 
 /// A role in the middle of a dry run.
+#[derive(Clone)]
 struct RoleState {
     design: RocketDesign,
     rocket: Rocket,
@@ -466,32 +544,13 @@ pub fn dry_run(
     script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>],
     pad: LocationId, bal: &BalanceConfig,
 ) -> DryRun {
-    let fail = |problem: StepProblem, whereabouts: Vec<Whereabouts>| DryRun {
-        steps: vec![StepReport { problem: Some(problem), ..StepReport::default() }],
-        whereabouts,
+    let mut roles = match set_up(script, vehicles, cargo) {
+        Ok(roles) => roles,
+        Err(problem) => return DryRun {
+            steps: vec![StepReport { problem: Some(problem), ..StepReport::default() }],
+            whereabouts: Vec::new(),
+        },
     };
-    if let Some(why) = script.validate().into_iter().next() {
-        return fail(StepProblem::Malformed(why), Vec::new());
-    }
-    let mut roles: Vec<RoleState> = Vec::with_capacity(script.roles.len());
-    for (i, role) in script.roles.iter().enumerate() {
-        let Some(vehicle) = vehicles.get(i).and_then(|v| v.as_ref()) else {
-            return fail(StepProblem::NoVehicle { role: RoleId(i) }, Vec::new());
-        };
-        let at = match role.start {
-            RoleStart::OnPad => Whereabouts::OnPad,
-            RoleStart::CarriedBy(carrier) => Whereabouts::Aboard(carrier),
-            RoleStart::Parked => match vehicle.parked_at {
-                Some(at) => Whereabouts::At(at),
-                None => return fail(StepProblem::NoVehicle { role: RoleId(i) }, Vec::new()),
-            },
-        };
-        let cargo = script.contracts.iter().zip(cargo).enumerate()
-            .filter(|(_, (slot, _))| slot.aboard == RoleId(i))
-            .filter_map(|(s, (_, cargo))| cargo.map(|c| (ContractSlotId(s), c)))
-            .collect();
-        roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at, cargo });
-    }
 
     let mut steps = Vec::with_capacity(script.steps.len());
     for step in &script.steps {
@@ -503,6 +562,89 @@ pub fn dry_run(
         }
     }
     DryRun { steps, whereabouts: roles.iter().map(|r| r.at).collect() }
+}
+
+/// Every role where the script has it before the first step.
+fn set_up(script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>]) -> Result<Vec<RoleState>, StepProblem> {
+    if let Some(why) = script.validate().into_iter().next() {
+        return Err(StepProblem::Malformed(why));
+    }
+    let mut roles: Vec<RoleState> = Vec::with_capacity(script.roles.len());
+    for (i, role) in script.roles.iter().enumerate() {
+        let Some(vehicle) = vehicles.get(i).and_then(|v| v.as_ref()) else {
+            return Err(StepProblem::NoVehicle { role: RoleId(i) });
+        };
+        let at = match role.start {
+            RoleStart::OnPad => Whereabouts::OnPad,
+            RoleStart::CarriedBy(carrier) => Whereabouts::Aboard(carrier),
+            RoleStart::Parked => match vehicle.parked_at {
+                Some(at) => Whereabouts::At(at),
+                None => return Err(StepProblem::NoVehicle { role: RoleId(i) }),
+            },
+        };
+        let cargo = script.contracts.iter().zip(cargo).enumerate()
+            .filter(|(_, (slot, _))| slot.aboard == RoleId(i))
+            .filter_map(|(s, (_, cargo))| cargo.map(|c| (ContractSlotId(s), c)))
+            .collect();
+        roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at, cargo });
+    }
+    Ok(roles)
+}
+
+/// How things stand part of the way through a script: what the editor
+/// offers for the next step is read off this.
+pub struct Stand {
+    roles: Vec<RoleState>,
+}
+
+/// `script` flown on paper through its first `steps` steps. One that
+/// does not close is taken to have done what it says (the vehicle is
+/// where it was sent), so that a script can be written on past it.
+/// `None` when the script cannot be set up at all.
+pub fn stand_after(
+    script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>],
+    pad: LocationId, bal: &BalanceConfig, steps: usize,
+) -> Option<Stand> {
+    let mut roles = set_up(script, vehicles, cargo).ok()?;
+    for step in script.steps.iter().take(steps) {
+        let failed = run_step(script, step, &mut roles, cargo, pad, bal).problem.is_some();
+        if let (true, Step::Fly { who, to }) = (failed, step) {
+            if matches!(roles[who.0].at, Whereabouts::OnPad | Whereabouts::At(_)) {
+                roles[who.0].at = Whereabouts::At(*to);
+            }
+        }
+    }
+    Some(Stand { roles })
+}
+
+impl Stand {
+    pub fn roles(&self) -> impl Iterator<Item = RoleId> {
+        (0..self.roles.len()).map(RoleId)
+    }
+
+    pub fn whereabouts(&self, role: RoleId) -> Whereabouts {
+        self.roles[role.0].at
+    }
+
+    /// Where the slot's cargo could be delivered now: where the free
+    /// vehicle it is on is. `None` when it is on no such vehicle.
+    pub fn deliverable_at(&self, slot: ContractSlotId) -> Option<LocationId> {
+        self.roles.iter().find(|r| r.cargo.iter().any(|(s, _)| *s == slot)).and_then(|r| match r.at {
+            Whereabouts::At(at) => Some(at),
+            _ => None,
+        })
+    }
+
+    /// The flight `who` would make from here to every other place.
+    pub fn destinations(&self, who: RoleId, pad: LocationId, bal: &BalanceConfig) -> Vec<(LocationId, StepReport)> {
+        let here = match self.whereabouts(who) {
+            Whereabouts::At(at) => at,
+            _ => pad,
+        };
+        DELTA_V_MAP.locations().iter().map(|l| LocationId::of(l.id)).filter(|to| *to != here)
+            .map(|to| (to, fly(&mut self.roles.clone(), who, to, pad, bal)))
+            .collect()
+    }
 }
 
 /// Everything aboard `carrier`, at any depth, contract cargo included,

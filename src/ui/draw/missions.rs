@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mission::{Bound, DryRun, MissionRun, MissionScript, RoleId, RoleStart, RunState};
-use crate::ui::missions::MissionLaunchState;
+use crate::ui::{EditorPane, EditorSub, MissionLaunchState, Planning, ScriptEditorState};
 
 fn dim() -> Style {
     Style::default().fg(Color::DarkGray)
@@ -117,10 +117,10 @@ fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Lin
 
 pub(super) fn draw_missions_tab(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
     let scripts = &app.game.player_company.mission_scripts;
-    let title = " Missions [L]aunch [C]opy [X] Delete ";
+    let title = " Missions [N]ew [Enter] Edit [L]aunch [C]opy [X] Delete ";
     if scripts.is_empty() {
-        let block = Block::default().borders(Borders::ALL).border_style(border_style).title(" Missions ");
-        frame.render_widget(Paragraph::new(vec![Line::from("  No mission scripts yet.")]).block(block), area);
+        let block = Block::default().borders(Borders::ALL).border_style(border_style).title(" Missions [N]ew ");
+        frame.render_widget(Paragraph::new(vec![Line::from("  No mission scripts yet. Press [N] to write one.")]).block(block), area);
         return;
     }
     // Side by side where the listing keeps its width, else stacked.
@@ -282,4 +282,173 @@ pub(super) fn draw_mission_launch_modal(frame: &mut Frame, app: &App, state: &Mi
     let change = if state.rows() > 0 { "[↑↓] Row  [←→] Change  " } else { "" };
     lines.push(hint_line(format!("  {change}[Enter] Launch  [Esc] Cancel")));
     render_modal(frame, area, format!(" Launch {} ", script.name), lines);
+}
+
+// ── The script editor ────────────────────────────────────────────────
+
+/// What the dry run says about one step, in words under the listing.
+fn step_detail(script: &MissionScript, dry: Option<&DryRun>, step: usize) -> String {
+    let Some(r) = dry.and_then(|d| d.steps.get(step)) else { return String::new() };
+    if let Some(p) = &r.problem {
+        return p.describe(script);
+    }
+    let mut parts = Vec::new();
+    if let (Some(need), Some(left)) = (r.dv_needed, r.dv_left) {
+        parts.push(format!("needs {need:.0} m/s, leaves {left:.0}"));
+    }
+    if let Some(kg) = r.load_kg.filter(|kg| *kg > 0.0) {
+        parts.push(format!("carrying {}", format_mass(kg)));
+    }
+    parts.extend(r.entry.as_ref().map(|v| v.summary()));
+    parts.extend(r.landing.as_ref().map(|v| v.summary()));
+    parts.join(" · ")
+}
+
+pub(super) fn draw_script_editor(frame: &mut Frame, app: &App, state: &ScriptEditorState, area: Rect) {
+    let game = &app.game;
+    let script = &state.script;
+    let dry = state.dry_run(game);
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Min(8), Constraint::Length(3)]).split(area);
+    let panes = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Length(if area.width >= 110 { 46 } else { 23 }), Constraint::Min(40)]).split(rows[0]);
+    let border = |pane| if state.pane == pane { Style::default().fg(Color::Yellow) } else { Style::default() };
+
+    // Roles, then slots. Each is its name, with what it is under it.
+    let mut left: Vec<Line> = Vec::new();
+    let entry = |left: &mut Vec<Line>, i: usize, name: &str, what: String| {
+        let on = i == state.left && state.pane == EditorPane::Roles;
+        left.push(Line::from(Span::styled(format!("{}{name}", if on { "▶ " } else { "  " }), selected_style(on))));
+        left.push(hint_line(format!("    {what}")));
+    };
+    for (i, role) in script.roles.iter().enumerate() {
+        let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == role.project)
+            .map_or("no design", |rp| rp.design.name.as_str());
+        let start = match (role.start, state.planning[i]) {
+            (RoleStart::Parked, Planning::FreshAt(at)) => format!("fresh at {}", at.location().display_name),
+            (RoleStart::Parked, Planning::Spacecraft(id)) => game.spacecraft.iter().find(|s| s.id == id)
+                .map_or("gone".into(), |s| format!("{} at {}", s.name, s.location.location().display_name)),
+            _ => start_words(script, role.start),
+        };
+        entry(&mut left, i, &role.name, format!("{design}, {start}"));
+    }
+    for (i, slot) in script.contracts.iter().enumerate() {
+        let on = script.role(slot.aboard).map_or("?", |r| r.name.as_str());
+        entry(&mut left, script.roles.len() + i, &slot.name, format!("cargo on {on}, {}", format_mass(slot.planning_kg)));
+    }
+    if left.is_empty() {
+        left.push(Line::from("  No roles yet: [A]"));
+    }
+    let shown = panes[0].height.saturating_sub(2) as usize;
+    let scroll = (state.left * 2 + 2).saturating_sub(shown) as u16;
+    frame.render_widget(
+        Paragraph::new(left).scroll((scroll, 0))
+            .block(Block::default().borders(Borders::ALL).border_style(border(EditorPane::Roles)).title(" Roles and cargo ")),
+        panes[0],
+    );
+
+    let verdict = match &dry {
+        None => String::new(),
+        Some(_) if script.steps.is_empty() => String::new(),
+        Some(d) if d.closes() => format!("{} days · closes ", d.total_days()),
+        Some(_) => "does not close ".into(),
+    };
+    let mut lines = Vec::new();
+    // What is wrong with the script itself comes before any margin.
+    let problems = script.validate();
+    if !script.roles.is_empty() {
+        lines.extend(problems.iter().map(|p| Line::from(Span::styled(format!("  ✗ {p}"), Style::default().fg(Color::Red)))));
+    }
+    lines.push(hint_line(format!("{:STEP_WIDTH$} {:>7} {:>5}", "", "Δv left", "days")));
+    let head = lines.len();
+    if script.steps.is_empty() {
+        lines.push(Line::from("  No steps yet: [A]"));
+    }
+    let margins = dry.as_ref().filter(|_| problems.is_empty());
+    lines.extend(step_lines(script, margins, |i| {
+        let on = i == state.step && state.pane == EditorPane::Steps;
+        (if on { "▶ " } else { "  " }, selected_style(on))
+    }));
+    // The selected step and the reason under it, if it has one, stay on
+    // screen above the detail line.
+    let split = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(3)]).split(panes[1]);
+    let failed = margins.and_then(|d| d.first_problem()).map(|(i, _)| i);
+    let at = head + state.step + usize::from(failed.is_some_and(|i| i <= state.step));
+    let scroll = (at + 1).saturating_sub(split[0].height.saturating_sub(2) as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(lines).scroll((scroll, 0))
+            .block(Block::default().borders(Borders::ALL).border_style(border(EditorPane::Steps)).title(format!(" {}   {verdict}", script.name))),
+        split[0],
+    );
+    frame.render_widget(
+        Paragraph::new(format!(" {}", step_detail(script, margins, state.step))).block(Block::default().borders(Borders::ALL)),
+        split[1],
+    );
+
+    let (text, style) = match &app.status_message {
+        Some(msg) => (format!(" {msg} "), Style::default().fg(Color::Yellow)),
+        None => {
+            let (keys, selected) = match state.pane {
+                EditorPane::Roles => (crate::ui::keys::SCRIPT_ROLES, state.left_rows() > 0),
+                EditorPane::Steps => (crate::ui::keys::SCRIPT_STEPS, !script.steps.is_empty()),
+            };
+            // The way out first: it is what must survive a narrow screen.
+            let all = [crate::ui::keys::SCRIPT_EDITOR, keys].concat();
+            (hint_line_for(&all, selected, rows[1]), dim())
+        }
+    };
+    frame.render_widget(Paragraph::new(text).style(style).block(Block::default().borders(Borders::ALL)), rows[1]);
+}
+
+/// Whatever the editor has open over itself.
+pub(super) fn draw_script_editor_sub(frame: &mut Frame, state: &ScriptEditorState, screen: Rect) {
+    let area = centered_rect(76, 70, screen);
+    match &state.sub {
+        EditorSub::Main => {}
+        EditorSub::Help => draw_help_modal(frame, &crate::ui::HelpScope::ScriptEditor, screen),
+        EditorSub::Verb => {
+            frame.render_widget(Clear, area);
+            let lines = [
+                ("F", "Fly", "launch, fly on, or land"),
+                ("R", "Release", "let go of a vehicle that is aboard"),
+                ("D", "Dock", "take a vehicle aboard"),
+                ("V", "Deliver", "hand over a contract's cargo"),
+                ("W", "Wait", "days in place"),
+                ("B", "Abandon", "leave a vehicle behind"),
+            ].iter().map(|(k, verb, what)| Line::from(format!("  [{k}] {verb:<9}{what}")));
+            let mut all = vec![Line::from("")];
+            all.extend(lines);
+            all.extend([Line::from(""), hint_line("  any other key: cancel")]);
+            render_modal(frame, area, " Add Step ", all);
+        }
+        EditorSub::Pick { title, rows, selected } => {
+            frame.render_widget(Clear, area);
+            let shown = area.height.saturating_sub(4) as usize;
+            let first = (selected + 1).saturating_sub(shown);
+            let width = rows.iter().map(|r| r.label.chars().count()).max().unwrap_or(0).min(44);
+            let mut lines: Vec<Line> = rows.iter().enumerate().skip(first).take(shown).map(|(i, r)| {
+                let on = i == *selected;
+                let style = if r.ok { selected_style(on) } else if on { dim().add_modifier(Modifier::BOLD) } else { dim() };
+                let note = if r.ok { dim() } else { Style::default().fg(Color::Red) };
+                Line::from(vec![
+                    Span::styled(format!(" {}{:<width$}  ", if on { "▶ " } else { "  " }, r.label), style),
+                    Span::styled(r.note.clone(), note),
+                ])
+            }).collect();
+            lines.push(Line::from(""));
+            lines.push(hint_line("  [↑↓] Select  [Enter] Choose  [Esc] Cancel"));
+            render_modal(frame, area, format!(" {title} "), lines);
+        }
+        EditorSub::Text { field, buffer } => {
+            let area = centered_rect(60, 30, screen);
+            frame.render_widget(Clear, area);
+            render_modal(frame, area, format!(" {} ", field.label()), vec![
+                Line::from(""),
+                Line::from(format!("  > {buffer}█")),
+                Line::from(""),
+                hint_line("  [Enter] Accept  [Esc] Cancel"),
+            ]);
+        }
+    }
 }

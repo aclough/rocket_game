@@ -14,6 +14,7 @@ pub(super) fn draw_help_modal(
 ) {
     use crate::ui::keys;
 
+    let mut script_keys: Vec<keys::KeyBinding>;
     let (context_name, bindings): (String, &[keys::KeyBinding]) = match scope {
         crate::ui::HelpScope::Tab(tab) => {
             (format!("{} tab", tab.name()), keys::for_tab(*tab))
@@ -21,6 +22,11 @@ pub(super) fn draw_help_modal(
         crate::ui::HelpScope::RocketDesigner => (
             "Rocket designer".to_string(), keys::ROCKET_DESIGNER,
         ),
+        crate::ui::HelpScope::ScriptEditor => {
+            script_keys = [keys::SCRIPT_EDITOR, keys::SCRIPT_ROLES, keys::SCRIPT_STEPS].concat();
+            script_keys.extend(keys::GLOBAL.iter().filter(|b| b.keys == "F12"));
+            ("Mission script".to_string(), &script_keys)
+        }
     };
 
     // Widest key label across both sections, so the two columns line
@@ -56,7 +62,10 @@ pub(super) fn draw_help_modal(
 
     lines.push(Line::from(""));
     section(&mut lines, &context_name, bindings);
-    section(&mut lines, "Everywhere", keys::GLOBAL);
+    // The script editor takes every key but F12 itself.
+    if *scope != crate::ui::HelpScope::ScriptEditor {
+        section(&mut lines, "Everywhere", keys::GLOBAL);
+    }
     // No "press any key" line here — the status bar already says it.
 
     // Size to the content rather than a fixed percentage — a short
@@ -249,6 +258,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
         InputMode::Intro => draw_intro_modal(frame, app, area),
         InputMode::Guide { achieved, next } => draw_guide_modal(frame, app, *achieved, *next, area),
         InputMode::GuideStop { .. } => draw_guide_stop_modal(frame, area),
+        InputMode::ScriptEditor { state } => draw_script_editor_sub(frame, state, area),
         InputMode::MissionLaunch { state } => draw_mission_launch_modal(frame, app, state, area),
         InputMode::MissionRunDetail { id } => {
             if let Some(run) = app.game.mission_runs.iter().find(|r| r.id == *id) {

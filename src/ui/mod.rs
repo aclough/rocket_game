@@ -9,6 +9,7 @@ mod guide;
 mod missions;
 mod modals;
 mod planner;
+mod script_editor;
 mod tabs;
 #[cfg(test)]
 mod render_smoke;
@@ -18,6 +19,7 @@ use cursor::{clamp_cursor, cursor_down, cursor_up};
 pub use guide::next_after;
 pub use designer::{DesignerMode, DesignerSubMode, EnginePick, PickSlot, RocketDesignerState};
 pub use missions::MissionLaunchState;
+pub use script_editor::{EditorPane, EditorSub, Planning, ScriptEditorState};
 pub use planner::{DvPlannerState, PlanAction, PlannerSetupField, PlannerSetupState, PlannerSource};
 
 use std::io;
@@ -45,6 +47,7 @@ use crate::stage::{Stage, StageId};
 pub enum HelpScope {
     Tab(Tab),
     RocketDesigner,
+    ScriptEditor,
 }
 
 /// A dollar amount as the `$M` text a bid field holds: two decimals
@@ -328,6 +331,10 @@ pub enum InputMode {
     /// Delta-v planner.
     DvPlanner {
         state: Box<DvPlannerState>,
+    },
+    /// Writing a mission script, full screen.
+    ScriptEditor {
+        state: Box<ScriptEditorState>,
     },
     /// Choosing who flies and whose cargo goes before a mission script
     /// is launched.
