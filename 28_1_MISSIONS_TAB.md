@@ -126,18 +126,24 @@ One commit each.
 
 1. **Layout** (§2): scripts and runs as two lists in one tab, or runs
    on the Launches tab beside the flights they are made of?
-   USER:
+   USER:  I sort of think that Scripts should be its own mission/planning tab
+   and the Launches tab should include missions in fight.
 
 2. **Editor full screen** (§3), like the designer?
-   USER:
+   USER:  Yes
 
 3. **Unbuilt designs in a script** (§3): allowed while writing, as the
    planner allows today? Launch needs the units either way.
-   USER:
+   USER:  I think the analogy here is undesigned engines in a rocket designer.
+   We want to be evaluating the delta-v of every step while designing missions
+   which means having a notion of the mass, propulsion, etc, of every design for
+   the UI while we're making them.  It would be good to do a design in the
+   context of a mission, though, so that we can tweak it and see how our changes
+   affect the overall mission iteratively.
 
 4. **The planner** (§5): keep it until step 5 (my preference), or
    bring a ballast forward so it can go now?
-   USER:
+   USER:  We can hold off until step 5
 
 5. **Contracts.** Until step 5 a script cannot carry a customer's
    payload, so missions earn nothing yet. Is that acceptable for two
@@ -145,4 +151,4 @@ One commit each.
    starts with it aboard, a step hands it over at a destination) come
    forward into this one? It is small, and it would let a script fly
    today's contracts with a tug.
-   USER:
+   USER:  That would be useful, lets bring it forward.
