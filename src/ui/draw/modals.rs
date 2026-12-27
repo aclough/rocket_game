@@ -249,6 +249,22 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
         InputMode::Intro => draw_intro_modal(frame, app, area),
         InputMode::Guide { achieved, next } => draw_guide_modal(frame, app, *achieved, *next, area),
         InputMode::GuideStop { .. } => draw_guide_stop_modal(frame, area),
+        InputMode::MissionLaunch { state } => draw_mission_launch_modal(frame, app, state, area),
+        InputMode::MissionRunDetail { id } => {
+            if let Some(run) = app.game.mission_runs.iter().find(|r| r.id == *id) {
+                draw_mission_run_modal(frame, app, run, area);
+            }
+        }
+        InputMode::ConfirmDeleteScript { index } => {
+            let name = app.game.player_company.mission_scripts.get(*index).map_or("", |s| s.name.as_str());
+            render_modal(frame, modal_area, " Delete Script ", vec![
+                Line::from(""),
+                Line::from(format!("  Delete {name}?")),
+                Line::from("  Missions already flying it are not affected."),
+                Line::from(""),
+                hint_line("  [Y] Delete  any other key: keep it"),
+            ]);
+        }
         InputMode::ConfirmRetire { effects, .. } => {
             draw_confirm_retire_modal(frame, effects, area);
         }

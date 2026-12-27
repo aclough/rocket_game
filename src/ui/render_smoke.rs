@@ -11,7 +11,7 @@ use crate::flight::Payload;
 use crate::location::LocationId;
 use crate::policy::{BasicPolicy, CompanyPolicy};
 use crate::rocket::RocketId;
-use crate::ui::modals::help_tests::render;
+use crate::ui::modals::help_tests::{one_rocket_script, render};
 use crate::ui::{
     App, DesignerSubMode, DvPlannerState, EditorField, InputMode, LocationPickerTarget, PickSlot,
     PlannerSetupField, PlannerSetupState, PlannerSource, RocketDesignerState, Tab,
@@ -75,6 +75,13 @@ fn rich_app() -> App {
     }
     let launched = game.launch_rocket(inventory_id(1), "lunar_orbit", vec![Payload::TestMass { mass_kg: 100.0 }], true);
     assert!(launched.is_some(), "fixture premise: the inventory rocket launches");
+    // A mission script, and a mission flying it.
+    let script = one_rocket_script(rp.project_id);
+    let spare = game.player_company.manufacturing.inventory.rockets.iter()
+        .find(|r| r.rocket_project_id == rp.project_id).expect("one left to launch").clone();
+    game.start_mission(&script, &[], &[]).expect("fixture premise: the bot's rocket makes LEO");
+    game.player_company.manufacturing.inventory.rockets.push(spare);
+    game.player_company.mission_scripts.push(script);
     // A campaign soliciting bids.
     let market = &game.markets[0];
     let today = game.date;
@@ -213,6 +220,11 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             selected: 0, payload_kg: 50.0,
         }) }),
         ("confirm retire", InputMode::ConfirmRetire { target: rocket_ref, effects }),
+        ("mission launch", InputMode::MissionLaunch {
+            state: Box::new(crate::ui::MissionLaunchState::new(&app.game, &company.mission_scripts[0])),
+        }),
+        ("mission run", InputMode::MissionRunDetail { id: app.game.mission_runs[0].id }),
+        ("confirm delete script", InputMode::ConfirmDeleteScript { index: 0 }),
     ]
 }
 

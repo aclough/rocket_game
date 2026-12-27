@@ -6,6 +6,7 @@ mod contracts;
 mod designer;
 mod editors;
 mod format;
+mod missions;
 mod modals;
 mod tabs;
 mod widgets;
@@ -14,6 +15,7 @@ use contracts::*;
 use designer::*;
 use editors::*;
 use format::*;
+use missions::*;
 use modals::*;
 use tabs::*;
 use widgets::*;
@@ -192,6 +194,7 @@ pub(super) fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Manufacturing => draw_manufacturing_tab(frame, app, area, border_style),
         Tab::Contracts => draw_contracts_tab(frame, app, area, border_style),
         Tab::Launches => draw_launches_tab(frame, app, area, border_style),
+        Tab::Missions => draw_missions_tab(frame, app, area, border_style),
         Tab::Finance => draw_finance_tab(frame, app, area, border_style),
         Tab::Events => draw_events_tab(frame, app, area, border_style),
     }

@@ -693,6 +693,8 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
 
     lines.push(Line::from(""));
 
+    lines.extend(mission_run_lines(app));
+
     // In-flight rockets
     lines.push(Line::from(Span::styled(
         "  ── In Flight ──",
@@ -733,6 +735,7 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
             lines.push(Line::from(vec![
                 Span::styled("  ● ", Style::default().fg(Color::Cyan)),
                 Span::raw(format!("{}  ", flight.rocket_name)),
+                mission_tag(game, flight.rocket.id),
                 Span::styled(progress_str, Style::default().fg(Color::White)),
             ]));
 
@@ -822,6 +825,7 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
             let mut spans = vec![
                 Span::styled("  ◆ ", Style::default().fg(Color::Green)),
                 Span::raw(format!("{} @ {}  ", sc.name, loc_name)),
+                mission_tag(game, sc.rocket.id),
                 Span::styled(format!("Δv: {}", format_dv(dv)), Style::default().fg(Color::DarkGray)),
             ];
             // Show current stage group if not on the final one

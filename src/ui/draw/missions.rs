@@ -1,0 +1,285 @@
+//! The Missions tab, the missions on the Launches tab, and their
+//! dialogs (28_1_MISSIONS_TAB.md §2, §6).
+
+use super::*;
+use crate::mission::{Bound, DryRun, MissionRun, MissionScript, RoleId, RoleStart, RunState};
+use crate::ui::missions::MissionLaunchState;
+
+fn dim() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+
+/// The width a step is given before its figures.
+const STEP_WIDTH: usize = 40;
+
+/// The script's steps, one line each, styled by `style(step index)`;
+/// with a dry run, the delta-v each flight leaves and its days, and the
+/// reason under the step that does not close.
+fn step_lines(script: &MissionScript, dry: Option<&DryRun>, style: impl Fn(usize) -> (&'static str, Style)) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (i, step) in script.steps.iter().enumerate() {
+        let (mark, base) = style(i);
+        let mut text = format!(" {mark}{:>2}  {}", i + 1, script.describe_step(step));
+        let report = dry.and_then(|d| d.steps.get(i));
+        if let Some(r) = report {
+            let pad = STEP_WIDTH.saturating_sub(text.chars().count());
+            text.push_str(&" ".repeat(pad));
+            match r.dv_left {
+                Some(dv) => text.push_str(&format!(" {dv:>7.0}")),
+                None => text.push_str("        "),
+            }
+            if r.days > 0 {
+                text.push_str(&format!(" {:>5}", r.days));
+            }
+        }
+        let problem = report.and_then(|r| r.problem.as_ref());
+        lines.push(Line::from(Span::styled(text, if problem.is_some() { Style::default().fg(Color::Red) } else { base })));
+        if let Some(p) = problem {
+            lines.push(Line::from(Span::styled(format!("      ✗ {}", p.describe(script)), Style::default().fg(Color::Red))));
+        }
+    }
+    lines
+}
+
+fn start_words(script: &MissionScript, start: RoleStart) -> String {
+    match start {
+        RoleStart::OnPad => "on pad".into(),
+        RoleStart::CarriedBy(on) => format!("on {}", script.role(on).map_or("?", |r| r.name.as_str())),
+        RoleStart::Parked => "already in space".into(),
+    }
+}
+
+/// Units on the shelf against units the script takes, per design, on as
+/// many lines of `width` columns as that needs.
+fn hardware_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Line<'static>> {
+    let needs = script.units_needed();
+    let parts: Vec<String> = needs.iter().map(|&(project, needed)| {
+        let rp = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == project);
+        let have = game.player_company.manufacturing.inventory.rockets.iter().filter(|r| r.rocket_project_id == project).count();
+        let status = match rp.map(|rp| &rp.status) {
+            Some(s @ (DesignStatus::Proposed { .. } | DesignStatus::InDesign { .. })) => format!(" ({})", s.label()),
+            _ => String::new(),
+        };
+        format!("{} {have}/{needed}{status}", rp.map_or("?", |rp| rp.design.name.as_str()))
+    }).collect();
+    let mut lines = vec!["  Hardware:".to_string()];
+    for part in if parts.is_empty() { vec!["nothing from the shelf".to_string()] } else { parts } {
+        let line = lines.last_mut().expect("starts with one");
+        if line.chars().count() + part.chars().count() + 3 > width.saturating_sub(2) as usize {
+            lines.push(format!("            {part}"));
+        } else {
+            line.push_str(if line.ends_with(':') { " " } else { " · " });
+            line.push_str(&part);
+        }
+    }
+    lines.into_iter().map(Line::from).collect()
+}
+
+/// A saved script: roles, slots, hardware, steps with margins.
+fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Line<'static>> {
+    let (dry, missing) = match game.planning_dry_run(script) {
+        Ok(dry) => (Some(dry), None),
+        Err(role) => (None, Some(role)),
+    };
+    let verdict = match (&dry, missing) {
+        (Some(d), _) if d.closes() => Span::styled(format!("{} days · closes", d.total_days()), Style::default().fg(Color::Green)),
+        (Some(_), _) => Span::styled("does not close", Style::default().fg(Color::Red)),
+        (None, _) => Span::styled("no margins", dim()),
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(format!("  {}   ", script.name), Style::default().add_modifier(Modifier::BOLD)),
+            verdict,
+        ]),
+        Line::from(""),
+    ];
+    for role in &script.roles {
+        let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == role.project)
+            .map_or("no design", |rp| rp.design.name.as_str());
+        lines.push(Line::from(format!("  {} ({design}, {})", role.name, start_words(script, role.start))));
+    }
+    for slot in &script.contracts {
+        let on = script.role(slot.aboard).map_or("?", |r| r.name.as_str());
+        lines.push(Line::from(format!("  {} (contract cargo on {on}, planned at {})", slot.name, format_mass(slot.planning_kg))));
+    }
+    lines.extend(hardware_lines(game, script, width));
+    lines.push(Line::from(""));
+    if let Some(role) = missing {
+        let name = script.role(role).map_or("?", |r| r.name.as_str());
+        lines.push(Line::from(Span::styled(format!("  There is no spacecraft free to play {name}."), Style::default().fg(Color::Yellow))));
+    }
+    if dry.is_some() {
+        lines.push(hint_line(format!("{:STEP_WIDTH$} {:>7} {:>5}", "", "Δv left", "days")));
+    }
+    lines.extend(step_lines(script, dry.as_ref(), |_| ("  ", Style::default())));
+    lines
+}
+
+pub(super) fn draw_missions_tab(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
+    let scripts = &app.game.player_company.mission_scripts;
+    let title = " Missions [L]aunch [C]opy [X] Delete ";
+    if scripts.is_empty() {
+        let block = Block::default().borders(Borders::ALL).border_style(border_style).title(" Missions ");
+        frame.render_widget(Paragraph::new(vec![Line::from("  No mission scripts yet.")]).block(block), area);
+        return;
+    }
+    // Side by side where the listing keeps its width, else stacked.
+    let split = if area.width >= 90 {
+        Layout::default().direction(Direction::Horizontal).constraints([Constraint::Length(26), Constraint::Min(60)])
+    } else {
+        Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length((scripts.len() as u16 + 2).min(6)), Constraint::Min(8)])
+    }.split(area);
+
+    let rows: Vec<Line> = scripts.iter().enumerate().map(|(i, s)| {
+        let selected = i == app.selected_item;
+        Line::from(Span::styled(format!("{}{}", if selected { "▶ " } else { "  " }, s.name), selected_style(selected)))
+    }).collect();
+    let scroll = (app.selected_item + 1).saturating_sub(split[0].height.saturating_sub(2) as usize) as u16;
+    // The keys go on whichever pane is wide enough for them.
+    let (list_title, detail_title) = if area.width >= 90 { (" Missions ", title) } else { (title, "") };
+    frame.render_widget(
+        Paragraph::new(rows).scroll((scroll, 0)).block(Block::default().borders(Borders::ALL).border_style(border_style).title(list_title)),
+        split[0],
+    );
+    let lines = scripts.get(app.selected_item).map(|s| script_lines(&app.game, s, split[1].width)).unwrap_or_default();
+    let over = lines.len().saturating_sub(split[1].height.saturating_sub(2) as usize);
+    let detail_scroll = app.content_scroll.min(over) as u16;
+    let more = if (detail_scroll as usize) < over { " [PgDn] more " } else { "" };
+    frame.render_widget(
+        Paragraph::new(lines).scroll((detail_scroll, 0)).block(Block::default().borders(Borders::ALL).border_style(border_style).title(detail_title).title_bottom(more)),
+        split[1],
+    );
+}
+
+/// How a mission stands, in a few words.
+fn run_status(run: &MissionRun) -> Span<'static> {
+    let steps = run.script.steps.len();
+    match &run.state {
+        RunState::Running => {
+            // One space where the listing lines its verbs up.
+            let step = run.script.steps.get(run.cursor).map_or(String::new(), |s| run.script.describe_step(s));
+            let step = step.split_whitespace().collect::<Vec<_>>().join(" ");
+            Span::raw(format!("step {}/{steps}  {step}", run.cursor + 1))
+        }
+        RunState::Done => Span::styled("complete", Style::default().fg(Color::Green)),
+        RunState::Stopped { step, reason } =>
+            Span::styled(format!("stopped at step {}: {reason}", step + 1), Style::default().fg(Color::Red)),
+    }
+}
+
+/// The missions section of the Launches tab; nothing when there are
+/// none.
+pub(super) fn mission_run_lines(app: &App) -> Vec<Line<'static>> {
+    let runs = &app.game.mission_runs;
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let selected = app.selected_mission_run();
+    let mut lines = vec![hint_line("  ── Missions ──  [Enter] Details  [X] Clear")];
+    for (i, run) in runs.iter().enumerate() {
+        let on = selected == Some(i);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{}{}  ", if on { "▶ " } else { "  " }, run.script.name), selected_style(on)),
+            run_status(run),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines
+}
+
+/// The mission a vehicle is flying, to put after its name.
+pub(super) fn mission_tag(game: &GameState, vehicle: crate::rocket::RocketId) -> Span<'static> {
+    match game.vehicle_on_mission(vehicle) {
+        Some(run) => Span::styled(format!("[{}]  ", run.script.name), Style::default().fg(Color::Cyan)),
+        None => Span::raw(""),
+    }
+}
+
+pub(super) fn draw_mission_run_modal(frame: &mut Frame, app: &App, run: &MissionRun, area: Rect) {
+    let game = &app.game;
+    let area = centered_rect(84, 84, area);
+    frame.render_widget(Clear, area);
+    let mut lines = vec![
+        Line::from(vec![Span::raw(format!("  Launched {}   ", run.started)), run_status(run)]),
+        Line::from(""),
+    ];
+    for (i, (role, state)) in run.script.roles.iter().zip(&run.roles).enumerate() {
+        let place = match &state.bound {
+            Bound::Released if run.is_running() => "out of the mission".to_string(),
+            Bound::Released => "handed back".to_string(),
+            _ => game.mission_role_place(run, RoleId(i)),
+        };
+        lines.push(Line::from(format!("  {}: {place}", role.name)));
+    }
+    for (slot, filled) in run.script.contracts.iter().zip(&run.contracts) {
+        let cargo = match filled.contract {
+            None => "flown empty".to_string(),
+            Some(id) => game.player_company.active_contracts.iter().find(|c| c.id == id)
+                .map_or("closed".to_string(), |c| format!("{}, due {}", c.name, c.deadline)),
+        };
+        lines.push(Line::from(format!("  {}: {cargo}", slot.name)));
+    }
+    lines.push(Line::from(""));
+    let at = lines.len() + run.cursor;
+    let stopped = matches!(run.state, RunState::Stopped { .. });
+    lines.extend(step_lines(&run.script, None, |i| match i.cmp(&run.cursor) {
+        std::cmp::Ordering::Less => ("  ", dim()),
+        std::cmp::Ordering::Equal if stopped => ("✗ ", Style::default().fg(Color::Red)),
+        std::cmp::Ordering::Equal => ("▶ ", selected_style(true)),
+        std::cmp::Ordering::Greater => ("  ", Style::default().fg(Color::White)),
+    }));
+    lines.push(Line::from(""));
+    lines.push(hint_line("  any key to close"));
+    // Keep the step in hand on a short screen, with a little after it.
+    let height = area.height.saturating_sub(2) as usize;
+    let scroll = (at + 3).saturating_sub(height) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(modal_block(format!(" {} ", run.script.name))), area);
+}
+
+pub(super) fn draw_mission_launch_modal(frame: &mut Frame, app: &App, state: &MissionLaunchState, area: Rect) {
+    let game = &app.game;
+    let script = &state.script;
+    let area = centered_rect(80, 70, area);
+    frame.render_widget(Clear, area);
+    let mut lines = vec![Line::from("")];
+    lines.extend(hardware_lines(game, script, area.width));
+    lines.push(Line::from(""));
+    let mut row = 0;
+    let mut pick = |lines: &mut Vec<Line<'static>>, name: &str, choice: String| {
+        let on = row == state.cursor;
+        lines.push(Line::from(Span::styled(
+            format!("{}{name}: ◀ {choice} ▶", if on { " ▶ " } else { "   " }), selected_style(on),
+        )));
+        row += 1;
+    };
+    for p in &state.parked {
+        let choice = p.choice().and_then(|id| game.spacecraft.iter().find(|s| s.id == id))
+            .map_or("no spacecraft free".to_string(), |s| format!(
+                "{} at {}, {}", s.name, contract::destination_display_name(s.location.name()), format_dv(s.remaining_delta_v()),
+            ));
+        pick(&mut lines, &script.roles[p.what.0].name, choice);
+    }
+    for p in &state.contracts {
+        let choice = p.choice().and_then(|id| game.player_company.active_contracts.iter().find(|c| c.id == id))
+            .map_or("empty".to_string(), |c| format!(
+                "{}, {}, {}, due {}", c.name, format_mass(c.payload_kg), format_money(c.payment), c.deadline,
+            ));
+        pick(&mut lines, &script.contracts[p.what.0].name, choice);
+    }
+    if state.rows() > 0 {
+        lines.push(Line::from(""));
+    }
+    match game.check_mission(script, &state.parked_choices(), &state.contract_choices()) {
+        Ok(check) => lines.push(Line::from(Span::styled(
+            format!("  Ready to launch: {} days", check.dry.total_days()), Style::default().fg(Color::Green),
+        ))),
+        Err(why) => for l in wrap_words(&format!("Cannot launch: {why}"), area.width.saturating_sub(6) as usize) {
+            lines.push(Line::from(Span::styled(format!("  {l}"), Style::default().fg(Color::Red))));
+        },
+    }
+    lines.push(Line::from(""));
+    let change = if state.rows() > 0 { "[↑↓] Row  [←→] Change  " } else { "" };
+    lines.push(hint_line(format!("  {change}[Enter] Launch  [Esc] Cancel")));
+    render_modal(frame, area, format!(" Launch {} ", script.name), lines);
+}

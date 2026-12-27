@@ -457,6 +457,11 @@ impl App {
     }
 
     pub(super) fn handle_launches_key(&mut self, key: KeyCode) {
+        if let Some(run) = self.selected_mission_run() {
+            if self.handle_mission_run_key(run, key) {
+                return;
+            }
+        }
         match key {
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 let balance = self.game.balance.clone();
@@ -470,6 +475,9 @@ impl App {
                     1 => "1 retrofit ordered".into(),
                     n => format!("{n} retrofits ordered"),
                 });
+            }
+            KeyCode::Char('x') | KeyCode::Char('X') => {
+                self.status_message = Some("Select a mission to clear".into());
             }
             KeyCode::Char('f') | KeyCode::Char('F') => {
                 // Fly a spacecraft to a new destination
@@ -1341,8 +1349,8 @@ mod ready_rocket_order_tests {
 
     #[test]
     fn display_order_is_a_permutation_of_the_inventory() {
-        // The Launches tab clamps the cursor against the raw inventory
-        // length, so the reordered view has to be the same size and hold
+        // The Launches tab counts its rows off the raw inventory length
+        // (the missions come after), so the reordered view has to be the same size and hold
         // the same items.
         let mut company = test_company();
         stock(&mut company, 1, "Zephyr", 0);

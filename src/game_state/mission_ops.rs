@@ -44,6 +44,14 @@ enum Progress {
     Wait,
 }
 
+/// What a mission that can be launched would fly with.
+pub struct MissionCheck {
+    pub dry: crate::mission::DryRun,
+    /// Per role: the unit off the shelf, or the spacecraft's vehicle.
+    picks: Vec<Result<crate::manufacturing::InventoryItemId, RocketId>>,
+    slots: Vec<SlotRun>,
+}
+
 impl GameState {
     fn locate_vehicle(&self, id: RocketId) -> Located {
         if let Some(i) = self.active_flights.iter().position(|f| f.rocket.id == id) {
@@ -99,14 +107,75 @@ impl GameState {
         }).collect()
     }
 
-    /// Launch `script`: check it closes with the hardware at hand, take
-    /// a unit of each role's design out of inventory (and the chosen
-    /// spacecraft for each parked role), and issue its first step.
-    /// `contracts` fills the contract slots; one not named flies empty.
-    /// Nothing is taken unless everything is there.
-    pub fn start_mission(
-        &mut self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)], contracts: &[(ContractSlotId, ContractId)],
-    ) -> Result<MissionRunId, String> {
+    /// The running mission a vehicle belongs to.
+    pub fn vehicle_on_mission(&self, id: RocketId) -> Option<&MissionRun> {
+        self.mission_runs.iter().filter(|r| r.is_running())
+            .find(|r| r.roles.iter().any(|role| matches!(role.bound, Bound::Vehicle(v) if v == id)))
+    }
+
+    /// Spacecraft that could play a parked role of design `project`:
+    /// parked, carrying nothing, and on no mission.
+    pub fn spacecraft_free_for(&self, project: RocketProjectId) -> Vec<SpacecraftId> {
+        self.spacecraft.iter()
+            .filter(|s| s.rocket_project_id == project && s.payloads.is_empty() && self.vehicle_on_mission(s.rocket.id).is_none())
+            .map(|s| s.id).collect()
+    }
+
+    /// Contracts a mission's slot could take: on the books, one way,
+    /// and not spoken for.
+    pub fn contracts_free_for_missions(&self) -> Vec<ContractId> {
+        let spoken_for = self.contracts_spoken_for();
+        self.player_company.active_contracts.iter()
+            .filter(|c| c.itinerary.is_none() && !spoken_for.contains(&c.id))
+            .map(|c| c.id).collect()
+    }
+
+    /// The dry run of a script nobody has launched: fresh units, slots
+    /// at their planning mass, and for each parked role the first
+    /// spacecraft free to play it. `Err` names a role with none.
+    pub fn planning_dry_run(&self, script: &MissionScript) -> Result<crate::mission::DryRun, RoleId> {
+        let mut parked: Vec<(RoleId, SpacecraftId)> = Vec::new();
+        for (i, role) in script.roles.iter().enumerate().filter(|(_, r)| r.start == RoleStart::Parked) {
+            let free = self.spacecraft_free_for(role.project).into_iter()
+                .find(|id| parked.iter().all(|(_, taken)| taken != id)).ok_or(RoleId(i))?;
+            parked.push((RoleId(i), free));
+        }
+        let pad = crate::location::LocationId::of("earth_surface");
+        Ok(crate::mission::dry_run(script, &self.mission_vehicles(script, &parked), &script.planned_cargo(), pad, &self.balance))
+    }
+
+    /// Where the vehicle playing `role` is, in words.
+    pub fn mission_role_place(&self, run: &MissionRun, role: RoleId) -> String {
+        let id = match &run.roles[role.0].bound {
+            Bound::Held(unit) => return match unit.grounded_until.filter(|d| *d > self.date) {
+                Some(until) => format!("on the ground, standing down until {until}"),
+                None => "on the ground".into(),
+            },
+            Bound::Released => return "out of the mission".into(),
+            Bound::Vehicle(id) => *id,
+        };
+        match self.locate_vehicle(id) {
+            Located::Flight(i) => {
+                let f = &self.active_flights[i];
+                format!("in flight to {}, {} days", contract::destination_display_name(f.destination()), f.eta_days())
+            }
+            Located::Spacecraft(i) => format!("at {}", self.spacecraft[i].location.location().display_name),
+            Located::Aboard => match run.roles[role.0].aboard.and_then(|on| run.script.role(on)) {
+                Some(on) => format!("aboard {}", on.name),
+                None => "aboard another vehicle".into(),
+            },
+            Located::Missing => "lost".into(),
+        }
+    }
+
+    /// Whether `script` can be launched with the hardware at hand, the
+    /// chosen spacecraft for each parked role and `contracts` in its
+    /// slots (one not named flies empty), and what it would fly with;
+    /// or why not. Changes nothing, so a dialog can ask as often as it
+    /// likes.
+    pub fn check_mission(
+        &self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)], contracts: &[(ContractSlotId, ContractId)],
+    ) -> Result<MissionCheck, String> {
         if let Some(problem) = script.validate().into_iter().next() {
             return Err(problem);
         }
@@ -126,9 +195,7 @@ impl GameState {
                         return Err(format!("{} is carrying something already", sc.name));
                     }
                     let id = sc.rocket.id;
-                    let busy = self.mission_runs.iter().filter(|r| r.is_running())
-                        .flat_map(|r| &r.roles).any(|r| matches!(r.bound, Bound::Vehicle(v) if v == id));
-                    if busy || picks.contains(&Err(id)) {
+                    if self.vehicle_on_mission(id).is_some() || picks.contains(&Err(id)) {
                         return Err(format!("{} is already on a mission", sc.name));
                     }
                     picks.push(Err(id));
@@ -190,6 +257,17 @@ impl GameState {
             }
         }
 
+        Ok(MissionCheck { dry, picks, slots })
+    }
+
+    /// Launch `script`, if `check_mission` finds nothing against it:
+    /// take a unit of each role's design out of inventory (and the
+    /// chosen spacecraft for each parked role), and issue its first
+    /// step. Nothing is taken when it is refused.
+    pub fn start_mission(
+        &mut self, script: &MissionScript, parked: &[(RoleId, SpacecraftId)], contracts: &[(ContractSlotId, ContractId)],
+    ) -> Result<MissionRunId, String> {
+        let MissionCheck { picks, slots, .. } = self.check_mission(script, parked, contracts)?;
         let roles = script.roles.iter().zip(picks).map(|(role, pick)| RoleRun {
             bound: match pick {
                 Ok(item_id) => Bound::Held(Box::new(

@@ -147,7 +147,7 @@ const MANUFACTURING: &[KeyBinding] = &[
         "Rush this rocket — takes every team until it's built"),
 ];
 
-// Contracts and Launches carry their keys in the pane title rather
+// Contracts, Launches and Missions carry their keys in the pane title rather
 // than a hint line (see `draw.rs`), so they contribute no hints.
 const CONTRACTS: &[KeyBinding] = &[
     on_item("B / A / Enter", None, "Bid on (or accept) the selected contract"),
@@ -164,6 +164,15 @@ const LAUNCHES: &[KeyBinding] = &[
     on_item("U", None, "Undock a payload from its carrier"),
     always("R", None, "Retrofit every stale rocket and engine on the shelf"),
     always("P", None, "Delta-v planner"),
+    on_item("Enter", None, "On a mission: its steps, and where everything is"),
+    on_item("X", None, "Clear a mission that is complete or stopped"),
+];
+
+const MISSIONS: &[KeyBinding] = &[
+    on_item("L", None, "Launch the script: pick its spacecraft and contracts"),
+    on_item("C", None, "Copy the script, to change for a similar mission"),
+    on_item("X", None, "Delete the script (asks first)"),
+    on_item("PgUp PgDn", None, "Scroll a long script's steps"),
 ];
 
 /// Keys inside the full-screen rocket designer.
@@ -203,6 +212,7 @@ pub fn for_tab(tab: Tab) -> &'static [KeyBinding] {
         Tab::Manufacturing => MANUFACTURING,
         Tab::Contracts => CONTRACTS,
         Tab::Launches => LAUNCHES,
+        Tab::Missions => MISSIONS,
     }
 }
 

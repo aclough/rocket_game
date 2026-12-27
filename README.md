@@ -16,9 +16,9 @@ contracts before the money runs out.
 │ Mfg          ││                                                                                  │
 │ Contracts    ││  Money:    $220.4M                                                               │
 │ Launches     ││                                                                                  │
-│ Finance      ││  Eng. teams:      3                                                              │
-│ Events       ││  Mfg. teams:      3                                                              │
-│              ││  Engine projects: 2                                                              │
+│ Missions     ││  Eng. teams:      3                                                              │
+│ Finance      ││  Mfg. teams:      3                                                              │
+│ Events       ││  Engine projects: 2                                                              │
 │              ││  Rocket projects: 1                                                              │
 │              ││  Mfg. orders:     4                                                              │
 │              ││  Rockets built:   1                                                              │

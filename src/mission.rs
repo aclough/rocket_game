@@ -107,6 +107,19 @@ impl MissionScript {
         self.contracts.get(id.0).map_or("?", |s| s.name.as_str())
     }
 
+    /// Units the script takes off the shelf, per design, in the order
+    /// its roles name them.
+    pub fn units_needed(&self) -> Vec<(RocketProjectId, usize)> {
+        let mut needs: Vec<(RocketProjectId, usize)> = Vec::new();
+        for role in self.roles.iter().filter(|r| r.start != RoleStart::Parked) {
+            match needs.iter_mut().find(|(p, _)| *p == role.project) {
+                Some((_, n)) => *n += 1,
+                None => needs.push((role.project, 1)),
+            }
+        }
+        needs
+    }
+
     /// The cargo the dry run assumes while the script is being written:
     /// each slot at its planning mass, bound for wherever the script
     /// delivers it.

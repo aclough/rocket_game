@@ -114,6 +114,10 @@ pub struct Company {
     /// Contracts accepted by the player.
     #[serde(default)]
     pub active_contracts: Vec<Contract>,
+    /// Mission scripts written down to fly, and fly again
+    /// (28_1_MISSIONS_TAB.md §1). A run takes its own copy.
+    #[serde(default)]
+    pub mission_scripts: Vec<crate::mission::MissionScript>,
     /// Reputation tracker.
     #[serde(default)]
     pub reputation: Reputation,
@@ -183,6 +187,19 @@ impl Default for BidRule {
 }
 
 impl Company {
+    /// Copy the script at `index` in after itself, under the first
+    /// numbered name that is free, which it returns.
+    pub fn copy_mission_script(&mut self, index: usize) -> String {
+        let mut copy = self.mission_scripts[index].clone();
+        let base = copy.name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = if base.len() < copy.name.len() && base.ends_with(' ') { base.trim_end() } else { copy.name.as_str() };
+        let name = (2..).map(|n| format!("{base} {n}"))
+            .find(|name| self.mission_scripts.iter().all(|s| s.name != *name)).expect("numbers do not run out");
+        copy.name = name.clone();
+        self.mission_scripts.insert(index + 1, copy);
+        name
+    }
+
     pub fn new(name: String, starting_money: f64, seed: &GameSeed, balance_cfg: &BalanceConfig) -> Self {
         let catalog = third_party::generate_starter_engines(seed, balance_cfg);
         let mut company = Company {
@@ -207,6 +224,7 @@ impl Company {
             manufacturing: Manufacturing::new(),
             notified_manufacturing_idle: false,
             active_contracts: Vec::new(),
+            mission_scripts: Vec::new(),
             reputation: Reputation::new(),
             launch_history: Vec::new(),
             landing_history: Vec::new(),

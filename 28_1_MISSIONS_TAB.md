@@ -374,3 +374,23 @@ for. Decided on the way:
   for parked vehicles: the reputation of a lost payload, with the
   contract left open until its deadline. Only a launch failure forfeits
   it on the spot.
+
+**Step 2 (the two tabs).** `Company.mission_scripts`; the Missions tab
+(`ui/missions.rs`, `ui/draw/missions.rs`) with `[L]`, `[C]` and `[X]`;
+missions on Launches, on the same cursor after the ready rockets.
+`check_mission` is `start_mission` without the launch, so the launch
+dialog shows live whether the picks can fly, by the rule that will
+launch them. Decided on the way:
+
+- **One dialog for all the picks**, opened even when there are none, so
+  a stray `[L]` does not launch anything. A refusal is shown on it
+  rather than on the status line.
+- **Slots start empty**; `[←→]` steps through the contracts.
+- **A parked role is planned with** the first free spacecraft of its
+  design, and shows no margins when there is none. The editor adds "a
+  fresh unit at X" (§3).
+- **Deleting a script asks first**, as retiring a design does.
+- **A mission's details** also say where each vehicle is and which
+  contract is aboard.
+- **A long listing scrolls** with PgUp and PgDn.
+- `[N]` and `[Enter]` (edit) come with the editor.

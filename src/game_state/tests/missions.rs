@@ -42,7 +42,7 @@ fn role(name: &str, project: RocketProjectId, start: RoleStart) -> Role {
 }
 
 /// The lunar landing of §7.1, and a company with the hardware for it.
-fn apollo() -> (GameState, MissionScript) {
+pub(crate) fn apollo() -> (GameState, MissionScript) {
     let mut gs = GameState::new("Test".into(), 1);
     let (ship, lander) = (csm(), lem());
     shelve(&mut gs, SATURN, launcher(ship.total_mass_kg() + lander.total_mass_kg()), 1);
@@ -192,6 +192,41 @@ fn a_lost_role_stops_the_mission_and_hands_the_rest_back() {
     assert_eq!(gs.mission_runs[0].cursor, 6);
 }
 
+/// A ship sent up to a tug that is already out there.
+fn tug_again_script() -> MissionScript {
+    let (tug, lifter, ship) = (RoleId(0), RoleId(1), RoleId(2));
+    MissionScript {
+        name: "Tug again".into(),
+        roles: vec![
+            role("Tug", CSM, RoleStart::Parked),
+            role("Lifter", RocketProjectId(5), RoleStart::OnPad),
+            role("Ship", LEM, RoleStart::CarriedBy(lifter)),
+        ],
+        steps: vec![
+            Step::Fly { who: lifter, to: loc("leo") },
+            Step::Release { carrier: lifter, who: ship },
+            Step::Abandon { who: lifter },
+            Step::Dock { who: ship, onto: tug },
+        ],
+        contracts: Vec::new(),
+    }
+}
+
+/// `tug_again_script` with its hardware and a tug parked in LEO.
+pub(crate) fn tug_again() -> (GameState, MissionScript, SpacecraftId) {
+    let mut gs = GameState::new("Test".into(), 1);
+    let tug = csm();
+    shelve(&mut gs, RocketProjectId(5), launcher(lem().total_mass_kg()), 1);
+    shelve(&mut gs, LEM, lem(), 1);
+    shelve(&mut gs, CSM, tug.clone(), 0);
+    let id = SpacecraftId(700);
+    gs.spacecraft.push(Spacecraft {
+        id, name: "CSM".into(), rocket: tug.instantiate(crate::rocket::RocketId(700), 0.0), design: tug,
+        location: loc("leo"), rocket_project_id: CSM, payloads: Vec::new(), rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
+    });
+    (gs, tug_again_script(), id)
+}
+
 /// Two launches in one script, and the tug played by a spacecraft
 /// already parked: its lifter's unit is never taken.
 #[test]
@@ -250,22 +285,8 @@ fn two_launches_and_a_parked_tug() {
     let parked = gs.spacecraft.iter().find(|s| s.name == "CSM").expect("the tug made it back");
     assert_eq!(parked.location, loc("leo"));
     let parked_id = parked.id;
-    let (tug, lifter, ship) = (RoleId(0), RoleId(1), RoleId(2));
-    let script = MissionScript {
-        name: "Tug again".into(),
-        roles: vec![
-            role("Tug", CSM, RoleStart::Parked),
-            role("Lifter", RocketProjectId(5), RoleStart::OnPad),
-            role("Ship", LEM, RoleStart::CarriedBy(lifter)),
-        ],
-        steps: vec![
-            Step::Fly { who: lifter, to: loc("leo") },
-            Step::Release { carrier: lifter, who: ship },
-            Step::Abandon { who: lifter },
-            Step::Dock { who: ship, onto: tug },
-        ],
-        contracts: Vec::new(),
-    };
+    let tug = RoleId(0);
+    let script = tug_again_script();
     shelve_more(&mut gs, RocketProjectId(5), "Lifter C");
     shelve_more(&mut gs, LEM, "LEM 2");
     assert_eq!(gs.start_mission(&script, &[], &[]).unwrap_err(), "no spacecraft chosen for Tug");
@@ -335,7 +356,7 @@ const BOOSTER: RocketProjectId = RocketProjectId(6);
 const PAY: f64 = 40_000_000.0;
 const COMSAT_KG: f64 = 500.0;
 
-fn comsat(id: u64, destination: &str) -> contract::Contract {
+pub(crate) fn comsat(id: u64, destination: &str) -> contract::Contract {
     contract::Contract {
         id: contract::ContractId(id), name: format!("Comsat {id}"), destination: destination.into(),
         payload_kg: COMSAT_KG, payment: PAY, deadline: GameDate::new(2099, 1, 1),
@@ -350,7 +371,7 @@ const COMSAT: contract::ContractId = contract::ContractId(1);
 /// The tug and comsat of §5.1, a company with the hardware for it and
 /// the contract on its books: a booster to LEO, a tug on to GEO with
 /// the satellite, and back for the next one.
-fn tug_and_comsat() -> (GameState, MissionScript) {
+pub(crate) fn tug_and_comsat() -> (GameState, MissionScript) {
     let mut gs = GameState::new("Test".into(), 1);
     let tug_design = csm();
     shelve(&mut gs, BOOSTER, launcher(tug_design.total_mass_kg() + COMSAT_KG), 1);

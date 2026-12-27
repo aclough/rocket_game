@@ -21,6 +21,12 @@ impl App {
                 // Any key dismisses.
                 self.exit_modal();
             }
+            InputMode::MissionLaunch { .. } => self.handle_mission_launch_key(key),
+            InputMode::MissionRunDetail { .. } => self.exit_modal(),
+            InputMode::ConfirmDeleteScript { index } => {
+                let index = *index;
+                self.handle_confirm_delete_script_key(index, key);
+            }
             InputMode::ConfirmRetire { target, .. } => {
                 // Only `Y` retires. Deliberately no Enter default —
                 // Enter confirms in half the other modals, and muscle
@@ -393,6 +399,9 @@ impl App {
                     KeyCode::Down => cursor_down(selected, num_spacecraft),
                     KeyCode::Enter => {
                         let selected = *selected;
+                        if self.held_by_mission(selected) {
+                            return;
+                        }
                         let sc = &self.game.spacecraft[selected];
                         let remaining_dv = sc.remaining_delta_v();
                         // Use the live sum of carried payload masses rather than
@@ -467,6 +476,9 @@ impl App {
                     KeyCode::Down => cursor_down(selected, num),
                     KeyCode::Enter => {
                         let selected = *selected;
+                        if self.held_by_mission(selected) {
+                            return;
+                        }
                         // Build candidate list: other spacecraft at the
                         // same location as the chosen "small" one.
                         let small_loc = &self.game.spacecraft[selected].location;
@@ -497,6 +509,9 @@ impl App {
                     KeyCode::Enter => {
                         let selected = *selected;
                         let large_idx = candidates[selected];
+                        if self.held_by_mission(large_idx) {
+                            return;
+                        }
                         if self.game.dock_spacecraft(small_idx, large_idx) {
                             self.status_message = Some("Docked".into());
                         } else {
@@ -516,6 +531,9 @@ impl App {
                     KeyCode::Enter => {
                         let selected = *selected;
                         let carrier_idx = candidates[selected];
+                        if self.held_by_mission(carrier_idx) {
+                            return;
+                        }
                         let payload_indices: Vec<usize> = self.game.spacecraft[carrier_idx]
                             .payloads.iter().enumerate()
                             .filter(|(_, p)| matches!(p, crate::flight::Payload::Spacecraft { .. }))
@@ -722,6 +740,17 @@ pub(super) mod help_tests {
             .join("\n")
     }
 
+    /// One rocket, up to LEO.
+    pub(in crate::ui) fn one_rocket_script(project: crate::rocket_project::RocketProjectId) -> crate::mission::MissionScript {
+        use crate::mission::{MissionScript, Role, RoleId, RoleStart, Step};
+        MissionScript {
+            name: "To orbit".into(),
+            roles: vec![Role { name: "Rocket".into(), project, start: RoleStart::OnPad }],
+            steps: vec![Step::Fly { who: RoleId(0), to: crate::location::LocationId::of("leo") }],
+            contracts: Vec::new(),
+        }
+    }
+
     /// A game with one of everything the panes act on, so that
     /// selection-dependent keys have something to select. Without this
     /// the completeness test below would pass vacuously on an empty
@@ -820,6 +849,9 @@ pub(super) mod help_tests {
             stage_engine_flaws: Vec::new(),
         });
 
+// A script for the Missions tab.
+        let rocket = game.player_company.rocket_projects[0].project_id;
+        game.player_company.mission_scripts.push(one_rocket_script(rocket));
         App::new(game)
     }
 
@@ -889,7 +921,7 @@ pub(super) mod help_tests {
         let c = &a.game.player_company;
         format!(
             "{:?}|{:?}|eng{} rkt{} rct{} team{} mfg{} ord{} inv{} \
-             asg{}/{}/{} auto{} money{:.0} contracts{}/{}",
+             asg{}/{}/{} auto{} money{:.0} contracts{}/{} scripts{} scroll{}",
             a.input_mode, a.status_message,
             c.engine_projects.len(), c.rocket_projects.len(),
             c.reactor_projects.len(), c.teams.len(),
@@ -900,6 +932,7 @@ pub(super) mod help_tests {
             c.reactor_projects.iter().map(|p| p.teams_assigned).sum::<u32>(),
             c.auto_build_targets.len(), c.money,
             a.game.available_contracts.len(), c.active_contracts.len(),
+            c.mission_scripts.len(), a.content_scroll,
         )
     }
 
@@ -926,6 +959,7 @@ pub(super) mod help_tests {
                         KeyCode::Char(l.chars().next().unwrap())
                     }
                     "Enter" => KeyCode::Enter,
+                    "PgUp PgDn" => KeyCode::PageDown,
                     other => panic!("unhandled key label {other:?} on {}", tab.name()),
                 };
 

@@ -6,6 +6,7 @@ pub mod text_field;
 mod designer;
 mod editors;
 mod guide;
+mod missions;
 mod modals;
 mod planner;
 mod tabs;
@@ -16,6 +17,7 @@ use cursor::{clamp_cursor, cursor_down, cursor_up};
 
 pub use guide::next_after;
 pub use designer::{DesignerMode, DesignerSubMode, EnginePick, PickSlot, RocketDesignerState};
+pub use missions::MissionLaunchState;
 pub use planner::{DvPlannerState, PlanAction, PlannerSetupField, PlannerSetupState, PlannerSource};
 
 use std::io;
@@ -81,6 +83,7 @@ pub enum Tab {
     Manufacturing,
     Contracts,
     Launches,
+    Missions,
     Finance,
     Events,
 }
@@ -89,7 +92,7 @@ impl Tab {
     pub const ALL: &[Tab] = &[
         Tab::Overview, Tab::Engines, Tab::Reactors,
         Tab::Rockets, Tab::Manufacturing, Tab::Contracts,
-        Tab::Launches, Tab::Finance, Tab::Events,
+        Tab::Launches, Tab::Missions, Tab::Finance, Tab::Events,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -101,6 +104,7 @@ impl Tab {
             Tab::Manufacturing => "Mfg",
             Tab::Contracts => "Contracts",
             Tab::Launches => "Launches",
+            Tab::Missions => "Missions",
             Tab::Finance => "Finance",
             Tab::Events => "Events",
         }
@@ -109,7 +113,7 @@ impl Tab {
     /// Whether this tab uses a list-style selection (vs scrollable content).
     pub fn is_list_tab(&self) -> bool {
         matches!(self, Tab::Engines | Tab::Reactors | Tab::Rockets
-            | Tab::Manufacturing | Tab::Contracts | Tab::Launches)
+            | Tab::Manufacturing | Tab::Contracts | Tab::Launches | Tab::Missions)
     }
 }
 
@@ -324,6 +328,19 @@ pub enum InputMode {
     /// Delta-v planner.
     DvPlanner {
         state: Box<DvPlannerState>,
+    },
+    /// Choosing who flies and whose cargo goes before a mission script
+    /// is launched.
+    MissionLaunch {
+        state: Box<missions::MissionLaunchState>,
+    },
+    /// A launched mission: its steps, and where everything is.
+    MissionRunDetail {
+        id: crate::mission::MissionRunId,
+    },
+    /// "Are you sure?" before deleting the script at this row.
+    ConfirmDeleteScript {
+        index: usize,
     },
     /// "Are you sure?" before retiring a design. Holds the target's *id*
     /// rather than its pane row, so a day tick landing while the prompt
@@ -641,6 +658,7 @@ impl App {
             Tab::Manufacturing => self.handle_manufacturing_key(key),
             Tab::Contracts => self.handle_contracts_key(key),
             Tab::Launches => self.handle_launches_key(key),
+            Tab::Missions => self.handle_missions_key(key),
             _ => {}
         }
     }
@@ -661,7 +679,8 @@ impl App {
             // order — same length, different order.
             Tab::Manufacturing => company.manufacturing.orders.len(),
             Tab::Contracts => self.game.available_contracts.len() + company.active_contracts.len(),
-            Tab::Launches => company.manufacturing.inventory.rockets.len(),
+            Tab::Launches => company.manufacturing.inventory.rockets.len() + self.game.mission_runs.len(),
+            Tab::Missions => company.mission_scripts.len(),
             _ => 0,
         }
     }
@@ -672,6 +691,7 @@ impl App {
             FocusedPane::Content => {
                 if self.current_tab().is_list_tab() {
                     cursor_up(&mut self.selected_item);
+                    self.content_scroll = 0;
                 } else {
                     self.content_scroll = self.content_scroll.saturating_sub(1);
                 }
@@ -687,6 +707,7 @@ impl App {
                 if tab.is_list_tab() {
                     let len = self.list_len_for(tab);
                     cursor_down(&mut self.selected_item, len);
+                    self.content_scroll = 0;
                 } else {
                     self.content_scroll += 1;
                 }
