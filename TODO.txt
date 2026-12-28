@@ -8,3 +8,8 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 - tests/sim_bands.rs: smallsat_bands_200_seeds (ignored, not in CI) fails,
   median 8 launches in 8 years against a band of 10. It was failing
   before 28.1 step 1. Find what moved it, then fix or re-measure.
+
+- Double check realism on solar panel mass for spacecraft.
+
+- I think I'm seeing landing burn errors from further EDL stages show up when an
+  earlier stage of landing fails, making reusable rockets too hard?
