@@ -91,11 +91,11 @@ fn sanitize(state: &mut GameState) {
     // Sweep stale `Proposed` projects. These belong to a rocket-designer
     // session that was open when the game was saved (or that crashed
     // before finishing). They're hidden from the panes anyway and there
-    // is no way to revive a sketch session, so drop them. This is not a
-    // migration: a save written today can contain them.
-    state.player_company.engine_projects.retain(|ep|
-        !matches!(ep.status, crate::engine_project::EngineDesignStatus::Proposed { .. })
-    );
+    // is no way to revive a sketch session, so drop them, all but the
+    // drafts a saved mission script is planned with. (No draft rocket
+    // uses a draft reactor: only a tested one can be installed.) This is
+    // not a migration: a save written today can contain them.
+    state.player_company.sweep_drafts();
     state.player_company.reactor_projects.retain(|rp|
         !matches!(rp.status, crate::reactor_project::ReactorDesignStatus::Proposed { .. })
     );

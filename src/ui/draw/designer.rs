@@ -3,15 +3,20 @@
 use super::*;
 
 pub(super) fn draw_rocket_designer_full(frame: &mut Frame, app: &App, state: &RocketDesignerState, area: Rect) {
+    let strip = state.draft.as_ref().map(|d| mission_strip(app, state, d, area.width));
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(10),     // designer content
+            Constraint::Length(strip.as_ref().map_or(0, |(_, lines)| lines.len() as u16 + 2)),
             Constraint::Length(3),    // help bar
         ])
         .split(area);
 
     draw_rocket_designer_content(frame, app, state, outer[0]);
+    if let Some((title, lines)) = strip {
+        frame.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)), outer[1]);
+    }
 
     // Help bar for designer
     let help_text = if let Some(ref msg) = app.status_message {
@@ -19,7 +24,7 @@ pub(super) fn draw_rocket_designer_full(frame: &mut Frame, app: &App, state: &Ro
     } else {
         // Was hand-written here, duplicating ROCKET_DESIGNER and free
         // to drift from it. Same keys, now from the table.
-        hint_line_for(crate::ui::keys::ROCKET_DESIGNER, true, outer[1])
+        hint_line_for(crate::ui::keys::ROCKET_DESIGNER, true, outer[2])
     };
     let style = if app.status_message.is_some() {
         Style::default().fg(Color::Green)
@@ -28,7 +33,7 @@ pub(super) fn draw_rocket_designer_full(frame: &mut Frame, app: &App, state: &Ro
     };
     let block = Block::default().borders(Borders::ALL);
     let paragraph = Paragraph::new(help_text).block(block).style(style);
-    frame.render_widget(paragraph, outer[1]);
+    frame.render_widget(paragraph, outer[2]);
 }
 
 pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: &RocketDesignerState, area: Rect) {
@@ -493,7 +498,7 @@ pub(super) fn draw_rocket_pick_engine_modal(
     selected: usize,
     area: Rect,
 ) {
-    let engines = app.available_engines();
+    let engines = app.available_engines(state);
 
     let mut lines = vec![
         Line::from(format!("  Rocket: {}    Stages: {}", state.rocket_name, state.stage_groups.len())),

@@ -124,6 +124,9 @@ pub struct RocketDesignerState {
     /// designer is cancelled, and to promote them to `InDesign` when
     /// the rocket is committed.
     pub created_engine_projects: Vec<crate::engine_project::EngineProjectId>,
+    /// The mission it was opened from, when it was: the design is a
+    /// draft of that mission's, and `[D]` and `Esc` go back to it.
+    pub draft: Option<Box<super::draft::DraftSession>>,
 }
 
 impl RocketDesignerState {
@@ -140,6 +143,7 @@ impl RocketDesignerState {
             launch_from: "earth_surface",
             destination: "leo",
             created_engine_projects: Vec::new(),
+            draft: None,
         }
     }
 
@@ -166,7 +170,7 @@ impl RocketDesignerState {
         state
     }
 
-    fn on_project(
+    pub(super) fn on_project(
         project: &crate::rocket_project::RocketProject,
         company: &crate::game_state::Company,
         mode: DesignerMode,
@@ -193,7 +197,16 @@ impl RocketDesignerState {
             launch_from: "earth_surface",
             destination: "leo",
             created_engine_projects: Vec::new(),
+            draft: None,
         }
+    }
+
+    /// Engines this session created that no stage uses (one was
+    /// designed, then its stage given another).
+    pub(super) fn unused_created_engines(&self) -> Vec<crate::engine_project::EngineProjectId> {
+        self.created_engine_projects.iter().copied()
+            .filter(|id| !self.engine_sources.iter().flatten().any(|s| *s == EngineSource::PlayerDesign(*id)))
+            .collect()
     }
 
     /// True when the designer is in Modify mode.
@@ -850,6 +863,8 @@ impl App {
                 if state.stage_groups.is_empty() {
                     self.status_message = Some("Must add at least one stage".into());
                     self.input_mode = InputMode::designer(state);
+                } else if let Some(session) = state.draft.take() {
+                    self.save_draft(*state, *session);
                 } else if let DesignerMode::Modify { project_id } = state.mode {
                     // Modify mode: rewrite the existing project's
                     // stages and roll for a new flaw.
@@ -884,6 +899,10 @@ impl App {
             KeyCode::Esc => {
                 // Cancelled — delete any Proposed engines we created.
                 let created = state.created_engine_projects.clone();
+                if let Some(session) = state.draft.take() {
+                    self.cancel_draft(created, *session);
+                    return;
+                }
                 self.exit_modal();
                 for id in created {
                     self.game.player_company.delete_proposed(ProjectRef::Engine(id));
@@ -905,7 +924,7 @@ impl App {
         // Build combined engine list. The picker shows engines plus a
         // trailing "+ Design new engine…" row that opens the standard
         // engine wizard and returns here when finished.
-        let engines = self.available_engines();
+        let engines = self.available_engines(&state);
         let num_engines = engines.len();
         let new_engine_idx = num_engines;
         let total_rows = num_engines + 1; // +1 for "Design new engine" entry
@@ -962,9 +981,10 @@ impl App {
                     // engine remains Proposed until the rocket is
                     // committed; if the designer is cancelled, the
                     // Proposed engine is cleaned up.
-                    let default_name = format!("{}-engine-{}",
-                        state.rocket_name,
-                        state.created_engine_projects.len() + 1);
+                    let taken = &self.game.player_company.engine_projects;
+                    let default_name = (state.created_engine_projects.len() + 1..)
+                        .map(|n| format!("{}-engine-{n}", state.rocket_name))
+                        .find(|name| taken.iter().all(|ep| ep.design.name != *name)).expect("numbers do not run out");
                     let cycle = EngineCycle::GasGenerator;
                     let preset = PropellantPreset::Kerolox;
                     let scale = crate::engine_project::DEFAULT_SCALE;
@@ -1132,10 +1152,15 @@ impl App {
     /// Retired engines are left out: the point of retiring one is to
     /// stop reaching for it. Rocket designs that already use it keep
     /// working, since their stages hold a cloned `EngineDesign`.
-    pub fn available_engines(&self) -> Vec<(EngineSource, EngineDesign)> {
+    ///
+    /// Draft engines are offered to the designer that made them and to
+    /// a mission's drafts, which start them when they are started. Any
+    /// other rocket would wait on one nobody is working on.
+    pub fn available_engines(&self, state: &RocketDesignerState) -> Vec<(EngineSource, EngineDesign)> {
         let mut engines: Vec<(EngineSource, EngineDesign)> = Vec::new();
         for ep in &self.game.player_company.engine_projects {
-            if ep.retired {
+            let anothers = ep.is_proposed() && state.draft.is_none() && !state.created_engine_projects.contains(&ep.project_id);
+            if ep.retired || anothers {
                 continue;
             }
             engines.push((EngineSource::PlayerDesign(ep.project_id), ep.design.clone()));
@@ -1151,15 +1176,9 @@ impl App {
     /// (the player started designing an engine, then replaced its stage
     /// with a different engine) is cleaned up.
     fn promote_created_engines(&mut self, state: &RocketDesignerState) {
-        let referenced: std::collections::HashSet<crate::engine_project::EngineProjectId> =
-            state.engine_sources.iter().flatten()
-                .filter_map(|s| match s {
-                    EngineSource::PlayerDesign(id) => Some(*id),
-                    _ => None,
-                })
-                .collect();
+        let unused = state.unused_created_engines();
         for id in &state.created_engine_projects {
-            if referenced.contains(id) {
+            if !unused.contains(id) {
                 if let Some(engine_name) = self.game.player_company
                     .promote_proposed(ProjectRef::Engine(*id))
                 {
@@ -1241,6 +1260,7 @@ mod sync_tests {
             launch_from: "lc-39",
             destination: "leo",
             created_engine_projects: Vec::new(),
+            draft: None,
         };
 
         // Player opens the editor, switches cycle to ElectricPropulsion.

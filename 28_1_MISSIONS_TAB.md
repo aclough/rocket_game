@@ -414,3 +414,30 @@ same calculation. Different from §3, or decided on the way:
 - **`Esc` always saves.** There is no way yet to leave without saving;
   `[C]opy` first to try something.
 - `[N]`ew design, `[E]` and `[G]` in the roles pane come with step 4.
+
+**Step 4 (designing inside a mission).** `ui/draft.rs` is the designer
+opened from a role; `Company::{save_rocket_draft, start_draft,
+sweep_drafts}` are a draft's life. Decided on the way:
+
+- **Planning goes on past a flight that falls short** (`planning_run`),
+  on the Missions tab, in the editor and in the designer's strip. It
+  used to stop there, so a Saturn a little too small hid what the lander
+  had left. The vehicle that fell short shows `?` on its later flights.
+  Launching still needs every step to close.
+- **The strip** drops the flights a design has no part in when it would
+  take more than four lines.
+- **The designer starts from the role's first flight**: its payload, and
+  where from and to, so a landing burn is drawn for the right body.
+- **`Esc` also restores draft engines** changed since the designer was
+  opened. One already in design is changed for good, as it is from the
+  Rockets tab.
+- **A shared draft engine** changes in every draft that uses it, and is
+  offered only to a mission's drafts, not to a rocket designed on the
+  Rockets tab, which would wait on it forever.
+- **Drafts win no bids.** The rule that lets a design bid only ruled out
+  ones in design.
+- **Unused drafts are swept** when the editor is left, a script is
+  deleted or a save is loaded, not when the role is removed, so a draft
+  can be picked again until then.
+- Draft reactors are still dropped on load: only a tested reactor can go
+  in a rocket, so no draft uses one.

@@ -18,7 +18,8 @@ use crate::technology::TechDeficiencyKind;
 pub struct RocketProjectId(pub u64);
 
 /// Status of a rocket design project — the shared [`DesignStatus`].
-/// `Proposed` is never constructed for rockets today.
+/// A `Proposed` rocket is a draft a mission script is being planned
+/// with (28_1_MISSIONS_TAB.md §4).
 pub type RocketDesignStatus = DesignStatus;
 
 /// A rocket design project with workflow state.
@@ -187,6 +188,14 @@ impl RocketProject {
         DesignProject::new_in_design(project_id, design, NoSpec {}, complexity, work_required, Vec::new())
     }
 
+    /// A draft: real numbers, and no work until it is promoted.
+    pub fn new_proposed(project_id: RocketProjectId, design: RocketDesign, balance_cfg: &BalanceConfig) -> Self {
+        let mut project = Self::new(project_id, design, balance_cfg);
+        if let DesignStatus::InDesign { work_required, .. } = project.status {
+            project.status = DesignStatus::Proposed { work_required };
+        }
+        project
+    }
 }
 
 /// Extract design statistics for complexity calculation.

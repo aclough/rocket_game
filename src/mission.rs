@@ -564,6 +564,70 @@ pub fn dry_run(
     DryRun { steps, whereabouts: roles.iter().map(|r| r.at).collect() }
 }
 
+/// `dry_run` for a script still being written: it goes on past a flight
+/// that falls short, so that one weak booster does not hide what the
+/// rest of the mission has left. The vehicle is taken to be where it was
+/// sent, and its own later flights carry no figures, for they would be
+/// guesses. A step that makes no sense still ends it: those after would
+/// only repeat the complaint.
+pub fn planning_run(
+    script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>],
+    pad: LocationId, bal: &BalanceConfig,
+) -> DryRun {
+    let mut roles = match set_up(script, vehicles, cargo) {
+        Ok(roles) => roles,
+        Err(problem) => return DryRun {
+            steps: vec![StepReport { problem: Some(problem), ..StepReport::default() }],
+            whereabouts: Vec::new(),
+        },
+    };
+    let mut short = vec![false; roles.len()];
+    let mut steps = Vec::with_capacity(script.steps.len());
+    for step in &script.steps {
+        let (report, sense) = plan_step(script, step, &mut roles, &mut short, cargo, pad, bal);
+        steps.push(report);
+        if !sense {
+            break;
+        }
+    }
+    DryRun { steps, whereabouts: roles.iter().map(|r| r.at).collect() }
+}
+
+/// One step of a planning run, and whether the script makes sense past
+/// it. `short` marks the roles that have fallen short.
+fn plan_step(
+    script: &MissionScript, step: &Step, roles: &mut [RoleState], short: &mut [bool], cargo: &[Option<SlotCargo>],
+    pad: LocationId, bal: &BalanceConfig,
+) -> (StepReport, bool) {
+    let free = |r: &RoleState| matches!(r.at, Whereabouts::OnPad | Whereabouts::At(_));
+    if let Step::Fly { who, to } = *step {
+        if short[who.0] && free(&roles[who.0]) {
+            roles[who.0].at = Whereabouts::At(to);
+            return (StepReport::default(), true);
+        }
+    }
+    let mut report = run_step(script, step, roles, cargo, pad, bal);
+    match (step, &report.problem) {
+        // Weighed down by who knows what.
+        (Step::Dock { who, onto }, None) if short[who.0] => short[onto.0] = true,
+        (_, None) => {}
+        (_, Some(StepProblem::AlreadyThere { .. })) => {}
+        (Step::Fly { who, to }, Some(_)) if free(&roles[who.0]) => {
+            roles[who.0].at = Whereabouts::At(*to);
+            short[who.0] = true;
+        }
+        (Step::Wait { .. }, Some(StepProblem::Dark { role, .. })) => {
+            let role = *role;
+            if short[role.0] {
+                report.problem = None;
+            }
+            short[role.0] = true;
+        }
+        _ => return (report, false),
+    }
+    (report, true)
+}
+
 /// Every role where the script has it before the first step.
 fn set_up(script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>]) -> Result<Vec<RoleState>, StepProblem> {
     if let Some(why) = script.validate().into_iter().next() {
@@ -597,22 +661,18 @@ pub struct Stand {
     roles: Vec<RoleState>,
 }
 
-/// `script` flown on paper through its first `steps` steps. One that
-/// does not close is taken to have done what it says (the vehicle is
-/// where it was sent), so that a script can be written on past it.
+/// `script` flown on paper through its first `steps` steps, as
+/// `planning_run` flies it, so that a script can be written on past one
+/// that does not close.
 /// `None` when the script cannot be set up at all.
 pub fn stand_after(
     script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Option<SlotCargo>],
     pad: LocationId, bal: &BalanceConfig, steps: usize,
 ) -> Option<Stand> {
     let mut roles = set_up(script, vehicles, cargo).ok()?;
+    let mut short = vec![false; roles.len()];
     for step in script.steps.iter().take(steps) {
-        let failed = run_step(script, step, &mut roles, cargo, pad, bal).problem.is_some();
-        if let (true, Step::Fly { who, to }) = (failed, step) {
-            if matches!(roles[who.0].at, Whereabouts::OnPad | Whereabouts::At(_)) {
-                roles[who.0].at = Whereabouts::At(*to);
-            }
-        }
+        plan_step(script, step, &mut roles, &mut short, cargo, pad, bal);
     }
     Some(Stand { roles })
 }
@@ -624,6 +684,11 @@ impl Stand {
 
     pub fn whereabouts(&self, role: RoleId) -> Whereabouts {
         self.roles[role.0].at
+    }
+
+    /// What `role` is carrying, at any depth.
+    pub fn load_kg(&self, role: RoleId) -> f64 {
+        load_kg(&self.roles, role)
     }
 
     /// Where the slot's cargo could be delivered now: where the free
@@ -990,6 +1055,35 @@ pub(crate) mod tests {
         assert_eq!(run.steps.len(), 8);
         assert_eq!(run.whereabouts[2], Whereabouts::At(loc("lunar_surface")));
         assert!(problem.describe(&script).starts_with("LEM cannot reach Lunar Orbit from Lunar Surface"));
+    }
+
+    /// While planning, a flight that falls short does not hide the rest:
+    /// others keep their figures, and the vehicle itself has none until
+    /// it is fixed. A step that makes no sense still ends it.
+    #[test]
+    fn planning_goes_on_past_a_flight_that_falls_short() {
+        let (mut script, mut vehicles) = apollo();
+        let good = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+        let same = planning_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+        assert_eq!(show(&script, &same), show(&script, &good), "one that closes is the same either way");
+
+        let mut heavy = lem();
+        heavy.stage_groups[0][0].propellant_mass_kg = 6_500.0;
+        vehicles[2] = Some(RoleVehicle::fresh(&heavy));
+        // A tug that cannot leave LEO hides neither the lander's ascent
+        // nor that its own way home is unknown.
+        vehicles[1].as_mut().unwrap().rocket.stage_states[0][0].propellant_remaining_kg = 100.0;
+        let run = planning_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+        assert_eq!(run.steps.len(), script.steps.len());
+        let failing: Vec<usize> = (0..run.steps.len()).filter(|i| run.steps[*i].problem.is_some()).collect();
+        assert_eq!(failing, [3, 7], "{}", show(&script, &run));
+        assert!(run.steps[5].dv_left.is_some(), "the descent is flown on what the lander has");
+        assert!(run.steps[11].dv_left.is_none(), "the way home would be a guess");
+        assert!(!run.closes());
+
+        script.steps[4] = Step::Release { carrier: RoleId(0), who: RoleId(2) };
+        let run = planning_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+        assert_eq!(run.steps.len(), 5);
     }
 
     /// Two launches (§7.1's second listing): the tug goes up first and

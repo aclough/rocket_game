@@ -5,6 +5,7 @@ pub mod next_steps;
 pub mod text_field;
 mod designer;
 mod editors;
+mod draft;
 mod guide;
 mod missions;
 mod modals;
@@ -19,7 +20,8 @@ use cursor::{clamp_cursor, cursor_down, cursor_up};
 pub use guide::next_after;
 pub use designer::{DesignerMode, DesignerSubMode, EnginePick, PickSlot, RocketDesignerState};
 pub use missions::MissionLaunchState;
-pub use script_editor::{EditorPane, EditorSub, Planning, ScriptEditorState};
+pub use draft::DraftSession;
+pub use script_editor::{EditorPane, EditorSub, NewDraft, Planning, ScriptEditorState};
 pub use planner::{DvPlannerState, PlanAction, PlannerSetupField, PlannerSetupState, PlannerSource};
 
 use std::io;

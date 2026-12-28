@@ -26,6 +26,7 @@ fn step_lines(script: &MissionScript, dry: Option<&DryRun>, style: impl Fn(usize
             text.push_str(&" ".repeat(pad));
             match r.dv_left {
                 Some(dv) => text.push_str(&format!(" {dv:>7.0}")),
+                None if unknown(step, r) => text.push_str("       ?"),
                 None => text.push_str("        "),
             }
             if r.days > 0 {
@@ -41,11 +42,26 @@ fn step_lines(script: &MissionScript, dry: Option<&DryRun>, style: impl Fn(usize
     lines
 }
 
+/// Whether a flight has no figures because its vehicle fell short on an
+/// earlier one.
+fn unknown(step: &crate::mission::Step, report: &crate::mission::StepReport) -> bool {
+    matches!(step, crate::mission::Step::Fly { .. }) && report.dv_left.is_none() && report.problem.is_none()
+}
+
 fn start_words(script: &MissionScript, start: RoleStart) -> String {
     match start {
         RoleStart::OnPad => "on pad".into(),
         RoleStart::CarriedBy(on) => format!("on {}", script.role(on).map_or("?", |r| r.name.as_str())),
         RoleStart::Parked => "already in space".into(),
+    }
+}
+
+/// A role's design, by name, and whether it is only a draft.
+fn design_words(game: &GameState, project: crate::rocket_project::RocketProjectId) -> String {
+    match game.player_company.rocket_projects.iter().find(|rp| rp.project_id == project) {
+        Some(rp) if rp.is_proposed() => format!("{} (draft)", rp.design.name),
+        Some(rp) => rp.design.name.clone(),
+        None => "no design".into(),
     }
 }
 
@@ -57,7 +73,8 @@ fn hardware_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<L
         let rp = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == project);
         let have = game.player_company.manufacturing.inventory.rockets.iter().filter(|r| r.rocket_project_id == project).count();
         let status = match rp.map(|rp| &rp.status) {
-            Some(s @ (DesignStatus::Proposed { .. } | DesignStatus::InDesign { .. })) => format!(" ({})", s.label()),
+            Some(DesignStatus::Proposed { .. }) => " (draft)".to_string(),
+            Some(s @ DesignStatus::InDesign { .. }) => format!(" ({})", s.label()),
             _ => String::new(),
         };
         format!("{} {have}/{needed}{status}", rp.map_or("?", |rp| rp.design.name.as_str()))
@@ -94,8 +111,7 @@ fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Lin
         Line::from(""),
     ];
     for role in &script.roles {
-        let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == role.project)
-            .map_or("no design", |rp| rp.design.name.as_str());
+        let design = design_words(game, role.project);
         lines.push(Line::from(format!("  {} ({design}, {})", role.name, start_words(script, role.start))));
     }
     for slot in &script.contracts {
@@ -292,6 +308,9 @@ fn step_detail(script: &MissionScript, dry: Option<&DryRun>, step: usize) -> Str
     if let Some(p) = &r.problem {
         return p.describe(script);
     }
+    if unknown(&script.steps[step], r) {
+        return "Not known: this vehicle has already fallen short".into();
+    }
     let mut parts = Vec::new();
     if let (Some(need), Some(left)) = (r.dv_needed, r.dv_left) {
         parts.push(format!("needs {need:.0} m/s, leaves {left:.0}"));
@@ -322,8 +341,7 @@ pub(super) fn draw_script_editor(frame: &mut Frame, app: &App, state: &ScriptEdi
         left.push(hint_line(format!("    {what}")));
     };
     for (i, role) in script.roles.iter().enumerate() {
-        let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == role.project)
-            .map_or("no design", |rp| rp.design.name.as_str());
+        let design = design_words(game, role.project);
         let start = match (role.start, state.planning[i]) {
             (RoleStart::Parked, Planning::FreshAt(at)) => format!("fresh at {}", at.location().display_name),
             (RoleStart::Parked, Planning::Spacecraft(id)) => game.spacecraft.iter().find(|s| s.id == id)
@@ -373,8 +391,8 @@ pub(super) fn draw_script_editor(frame: &mut Frame, app: &App, state: &ScriptEdi
     // screen above the detail line.
     let split = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Min(4), Constraint::Length(3)]).split(panes[1]);
-    let failed = margins.and_then(|d| d.first_problem()).map(|(i, _)| i);
-    let at = head + state.step + usize::from(failed.is_some_and(|i| i <= state.step));
+    let reasons = margins.map_or(0, |d| d.steps.iter().take(state.step + 1).filter(|s| s.problem.is_some()).count());
+    let at = head + state.step + reasons;
     let scroll = (at + 1).saturating_sub(split[0].height.saturating_sub(2) as usize) as u16;
     frame.render_widget(
         Paragraph::new(lines).scroll((scroll, 0))
@@ -451,4 +469,79 @@ pub(super) fn draw_script_editor_sub(frame: &mut Frame, state: &ScriptEditorStat
             ]);
         }
     }
+}
+
+// ── The mission, seen from the rocket designer ───────────────────────
+
+/// The most lines the strip takes from the designer.
+const STRIP_LINES: usize = 4;
+
+/// What the design on screen does to the mission it is for (§4): each
+/// flight's delta-v left, with the change since the designer was
+/// opened. The title, and the lines.
+pub(super) fn mission_strip(
+    app: &App, state: &RocketDesignerState, session: &crate::ui::DraftSession, width: u16,
+) -> (String, Vec<Line<'static>>) {
+    let script = session.script();
+    let name = format!(" {}: {} ", script.name, script.role(session.role()).map_or("?", |r| r.name.as_str()));
+    let Some(dry) = session.dry_run(&app.game, &state.stage_groups) else {
+        return (name, vec![hint_line("  Add a stage to see the mission")]);
+    };
+    let title = if dry.closes() { format!("{name}  {} days · closes ", dry.total_days()) } else { format!("{name}  does not close ") };
+
+    // One piece per flight, and whether it says anything new.
+    let mut pieces: Vec<(String, Style, bool)> = Vec::new();
+    for (i, (step, now)) in script.steps.iter().zip(&dry.steps).enumerate() {
+        if let Some(p) = &now.problem {
+            pieces.push((format!("{} ✗ {}", i + 1, p.describe(script)), Style::default().fg(Color::Red), true));
+            continue;
+        }
+        let crate::mission::Step::Fly { who, to } = step else { continue };
+        let Some(left) = now.dv_left else {
+            let role = script.role(*who).map_or("?", |r| r.name.as_str());
+            pieces.push((format!("{} {role} → {}  ?", i + 1, to.location().short_name), dim(), false));
+            continue;
+        };
+        let was = session.before.as_ref().and_then(|b| b.steps.get(i)).filter(|r| r.problem.is_none()).and_then(|r| r.dv_left);
+        let change = was.map(|was| left.round() - was.round()).filter(|c| *c != 0.0);
+        let text = format!("{} {} → {}  {left:.0}", i + 1, script.role(*who).map_or("?", |r| r.name.as_str()), to.location().short_name);
+        let style = match change {
+            Some(c) if c > 0.0 => Style::default().fg(Color::Green),
+            Some(_) => Style::default().fg(Color::Yellow),
+            None => Style::default(),
+        };
+        pieces.push((change.map_or(text.clone(), |c| format!("{text} ({c:+.0})")), style, change.is_some() || *who == session.role()));
+    }
+    if pieces.is_empty() {
+        return (title, vec![hint_line("  No flights in the mission yet")]);
+    }
+    let mut lines = strip_lines(&pieces, width);
+    if lines.len() > STRIP_LINES {
+        // The flights this design has no part in give way.
+        pieces.retain(|(_, _, news)| *news);
+        lines = strip_lines(&pieces, width);
+        lines.truncate(STRIP_LINES);
+    }
+    (title, lines)
+}
+
+/// The pieces on as few lines as hold them whole.
+fn strip_lines(pieces: &[(String, Style, bool)], width: u16) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(4) as usize;
+    let mut lines: Vec<Vec<Span>> = vec![vec![Span::raw(" ")]];
+    let mut used = 1;
+    for (text, style, _) in pieces {
+        let len = text.chars().count();
+        if used > 1 && used + 3 + len > room {
+            lines.push(vec![Span::raw(" ")]);
+            used = 1;
+        }
+        if used > 1 {
+            lines.last_mut().expect("starts with one").push(Span::styled(" · ", dim()));
+            used += 3;
+        }
+        lines.last_mut().expect("starts with one").push(Span::styled(text.clone(), *style));
+        used += len;
+    }
+    lines.into_iter().map(Line::from).collect()
 }

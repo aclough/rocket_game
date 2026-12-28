@@ -836,7 +836,7 @@ impl GameState {
     ) -> bool {
         use crate::rocket_project::RocketDesignStatus;
         let destination = mission.destination.as_str();
-        if matches!(project.status, RocketDesignStatus::InDesign { .. }) {
+        if matches!(project.status, RocketDesignStatus::Proposed { .. } | RocketDesignStatus::InDesign { .. }) {
             return false;
         }
         // Retiring a design says you don't intend to fly it again, so it

@@ -141,7 +141,7 @@ impl GameState {
             parked.push((RoleId(i), free));
         }
         let pad = crate::location::LocationId::of("earth_surface");
-        Ok(crate::mission::dry_run(script, &self.mission_vehicles(script, &parked), &script.planned_cargo(), pad, &self.balance))
+        Ok(crate::mission::planning_run(script, &self.mission_vehicles(script, &parked), &script.planned_cargo(), pad, &self.balance))
     }
 
     /// Where the vehicle playing `role` is, in words.

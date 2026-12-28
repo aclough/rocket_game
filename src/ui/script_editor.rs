@@ -7,8 +7,9 @@ use super::text_field::{edit_text_field, FieldEdit, FieldKind};
 use super::*;
 use crate::game_state::SpacecraftId;
 use crate::location::LocationId;
+use crate::rocket::RocketDesign;
 use crate::mission::{
-    dry_run, stand_after, ContractSlot, ContractSlotId, DryRun, MissionScript, Role, RoleId, RoleStart, RoleVehicle, Stand,
+    planning_run, stand_after, ContractSlot, ContractSlotId, DryRun, MissionScript, Role, RoleId, RoleStart, RoleVehicle, Stand,
     Step, StepProblem, Whereabouts,
 };
 use crate::rocket_project::RocketProjectId;
@@ -41,6 +42,26 @@ pub enum ScriptField {
     SlotName(ContractSlotId),
     SlotMass(ContractSlotId),
     WaitDays,
+    /// Of a new rocket design, for a role that is there or one that
+    /// will start this way.
+    DesignName { role: Option<RoleId>, start: RoleStart },
+}
+
+/// A rocket to be designed: the designer is opened on it when the
+/// editor asks.
+#[derive(Debug, Clone)]
+pub struct NewDraft {
+    pub name: String,
+    pub role: Option<RoleId>,
+    pub start: RoleStart,
+}
+
+/// What a role does, for its designer to start from.
+pub struct RoleTask {
+    /// Aboard at its first flight, or at the start if it makes none.
+    pub load_kg: f64,
+    /// From where to where that flight is.
+    pub flight: Option<(LocationId, LocationId)>,
 }
 
 impl ScriptField {
@@ -57,6 +78,7 @@ impl ScriptField {
             ScriptField::RoleName(_) | ScriptField::SlotName(_) => "Name",
             ScriptField::SlotMass(_) => "Planning mass, kg",
             ScriptField::WaitDays => "Days to wait",
+            ScriptField::DesignName { .. } => "Name of the new rocket",
         }
     }
 }
@@ -66,8 +88,10 @@ impl ScriptField {
 pub enum PickAction {
     /// A design: for a new role, or to change one.
     Design(Option<RoleId>, RocketProjectId),
-    /// How it starts; `None` adds the role.
-    Start(Option<RoleId>, RocketProjectId, RoleStart),
+    /// A design still to be drawn, for the same.
+    NewDesign(Option<RoleId>),
+    /// How it starts. No role adds one; no design draws one.
+    Start(Option<RoleId>, Option<RocketProjectId>, RoleStart),
     Plan(RoleId, Planning),
     /// A new slot, on this role.
     SlotAboard(RoleId),
@@ -116,6 +140,8 @@ pub struct ScriptEditorState {
     /// One per role; used for the parked ones.
     pub planning: Vec<Planning>,
     pub sub: EditorSub,
+    /// Asked for and not yet opened.
+    pub(super) new_draft: Option<NewDraft>,
 }
 
 impl ScriptEditorState {
@@ -123,6 +149,7 @@ impl ScriptEditorState {
         let script = MissionScript { name, roles: Vec::new(), steps: Vec::new(), contracts: Vec::new() };
         ScriptEditorState {
             script, index: None, pane: EditorPane::Roles, left: 0, step: 0, planning: Vec::new(), sub: EditorSub::Main,
+            new_draft: None,
         }
     }
 
@@ -145,7 +172,9 @@ impl ScriptEditorState {
             .unwrap_or(Planning::FreshAt(LocationId::of("leo")))
     }
 
-    fn vehicles(&self, game: &GameState) -> Vec<Option<RoleVehicle>> {
+    /// What each role flies. With `flying`, that role flies the design
+    /// given in place of its project's.
+    fn vehicles(&self, game: &GameState, flying: Option<(RoleId, &RocketDesign)>) -> Vec<Option<RoleVehicle>> {
         let parked: Vec<(RoleId, SpacecraftId)> = self.planning.iter().enumerate()
             .filter_map(|(i, p)| match p {
                 Planning::Spacecraft(id) => Some((RoleId(i), *id)),
@@ -158,14 +187,64 @@ impl ScriptEditorState {
                     .map(|rp| RoleVehicle { parked_at: Some(at), ..RoleVehicle::fresh(&rp.design) });
             }
         }
+        if let Some((role, design)) = flying {
+            let parked_at = match (self.script.roles[role.0].start, self.planning[role.0]) {
+                (RoleStart::Parked, Planning::FreshAt(at)) => Some(at),
+                (RoleStart::Parked, Planning::Spacecraft(id)) => game.spacecraft.iter().find(|s| s.id == id).map(|s| s.location),
+                _ => None,
+            };
+            vehicles[role.0] = Some(RoleVehicle { parked_at, ..RoleVehicle::fresh(design) });
+        }
         vehicles
+    }
+
+    /// The script on paper with `role` flying `design`.
+    pub(super) fn dry_run_with(&self, game: &GameState, role: RoleId, design: &RocketDesign) -> Option<DryRun> {
+        let vehicles = self.vehicles(game, Some((role, design)));
+        Some(planning_run(&self.script, &vehicles, &self.script.planned_cargo(), pad(), &game.balance))
+    }
+
+    /// What `role` is asked to do, were it to fly `design`.
+    pub(super) fn role_task(&self, game: &GameState, role: RoleId, design: &RocketDesign) -> Option<RoleTask> {
+        let first = self.script.steps.iter().enumerate().find_map(|(i, s)| match s {
+            Step::Fly { who, to } if *who == role => Some((i, *to)),
+            _ => None,
+        });
+        let vehicles = self.vehicles(game, Some((role, design)));
+        let stand = stand_after(
+            &self.script, &vehicles, &self.script.planned_cargo(), pad(), &game.balance, first.map_or(0, |(i, _)| i),
+        )?;
+        let from = match stand.whereabouts(role) {
+            Whereabouts::At(at) => at,
+            _ => pad(),
+        };
+        Some(RoleTask { load_kg: stand.load_kg(role), flight: first.map(|(_, to)| (from, to)) })
+    }
+
+    /// Give `role` a design and a start, or add a role that has them.
+    pub(super) fn set_role(
+        &mut self, game: &GameState, role: Option<RoleId>, project: RocketProjectId, design: &str, start: RoleStart,
+    ) -> RoleId {
+        let role = role.unwrap_or_else(|| {
+            let name = self.unused_name(design);
+            self.planning.push(self.default_planning(game, project));
+            self.script.roles.push(Role { name, project, start });
+            RoleId(self.script.roles.len() - 1)
+        });
+        if self.script.roles[role.0].project != project {
+            self.script.roles[role.0].project = project;
+            self.planning[role.0] = self.default_planning(game, project);
+        }
+        self.script.roles[role.0].start = start;
+        self.left = role.0;
+        role
     }
 
     /// The script on paper as it stands; `None` while there is nothing
     /// to fly.
     pub fn dry_run(&self, game: &GameState) -> Option<DryRun> {
         (!self.script.roles.is_empty()).then(|| {
-            dry_run(&self.script, &self.vehicles(game), &self.script.planned_cargo(), pad(), &game.balance)
+            planning_run(&self.script, &self.vehicles(game, None), &self.script.planned_cargo(), pad(), &game.balance)
         })
     }
 
@@ -176,7 +255,7 @@ impl ScriptEditorState {
 
     /// How things stand where a new step would go.
     fn stand(&self, game: &GameState) -> Option<Stand> {
-        stand_after(&self.script, &self.vehicles(game), &self.script.planned_cargo(), pad(), &game.balance, self.insert_at())
+        stand_after(&self.script, &self.vehicles(game, None), &self.script.planned_cargo(), pad(), &game.balance, self.insert_at())
     }
 
     pub fn left_rows(&self) -> usize {
@@ -206,13 +285,15 @@ impl ScriptEditorState {
     // ── What is on offer ────────────────────────────────────────────
 
     fn pick_design(&mut self, game: &GameState, role: Option<RoleId>) -> Option<String> {
-        let rows = game.player_company.visible_rocket_projects()
-            .map(|(_, rp)| PickRow::new(rp.design.name.clone(), rp.status.label(), PickAction::Design(role, rp.project_id)))
-            .collect();
-        self.open("Which design?", rows, "Design a rocket on the Rockets tab first")
+        let mut rows = vec![PickRow::new("[N] A new design", "drawn here, for this mission", PickAction::NewDesign(role))];
+        rows.extend(game.player_company.rocket_projects.iter().filter(|rp| !rp.retired).map(|rp| {
+            let status = if rp.is_proposed() { "draft" } else { rp.status.label() };
+            PickRow::new(rp.design.name.clone(), status, PickAction::Design(role, rp.project_id))
+        }));
+        self.open("Which design?", rows, "")
     }
 
-    fn pick_start(&mut self, role: Option<RoleId>, project: RocketProjectId) -> Option<String> {
+    fn pick_start(&mut self, role: Option<RoleId>, project: Option<RocketProjectId>) -> Option<String> {
         let mut starts = vec![RoleStart::OnPad];
         starts.extend((0..self.script.roles.len()).map(RoleId).filter(|r| Some(*r) != role).map(RoleStart::CarriedBy));
         starts.push(RoleStart::Parked);
@@ -368,22 +449,18 @@ impl ScriptEditorState {
 
     fn act(&mut self, game: &GameState, action: PickAction) -> Option<String> {
         match action {
-            PickAction::Design(None, project) => return self.pick_start(None, project),
+            PickAction::Design(None, project) => return self.pick_start(None, Some(project)),
+            PickAction::NewDesign(None) => return self.pick_start(None, None),
+            PickAction::NewDesign(Some(role)) => self.ask_design_name(Some(role), self.script.roles[role.0].start),
             PickAction::Design(Some(role), project) => {
                 self.script.roles[role.0].project = project;
                 self.planning[role.0] = self.default_planning(game, project);
             }
-            PickAction::Start(role, project, start) => {
-                let role = role.unwrap_or_else(|| {
-                    let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == project)
-                        .map_or("Role", |rp| rp.design.name.as_str());
-                    let name = self.unused_name(design);
-                    self.planning.push(self.default_planning(game, project));
-                    self.script.roles.push(Role { name, project, start });
-                    RoleId(self.script.roles.len() - 1)
-                });
-                self.script.roles[role.0].start = start;
-                self.left = role.0;
+            PickAction::Start(role, None, start) => self.ask_design_name(role, start),
+            PickAction::Start(role, Some(project), start) => {
+                let design = game.player_company.rocket_projects.iter().find(|rp| rp.project_id == project)
+                    .map_or("Role", |rp| rp.design.name.as_str());
+                let role = self.set_role(game, role, project, design, start);
                 if start == RoleStart::Parked {
                     return self.pick_planning(game, role);
                 }
@@ -406,6 +483,10 @@ impl ScriptEditorState {
         None
     }
 
+    fn ask_design_name(&mut self, role: Option<RoleId>, start: RoleStart) {
+        self.sub = EditorSub::Text { field: ScriptField::DesignName { role, start }, buffer: String::new() };
+    }
+
     fn commit_text(&mut self, game: &GameState, field: ScriptField, text: &str) -> Option<String> {
         let text = text.trim();
         match field {
@@ -418,6 +499,9 @@ impl ScriptEditorState {
                 _ => return Some(format!("{text:?} is not a number of days")),
             },
             _ if text.is_empty() => return Some("A name cannot be empty".into()),
+            ScriptField::DesignName { role, start } => {
+                self.new_draft = Some(NewDraft { name: text.to_string(), role, start });
+            }
             ScriptField::MissionName => {
                 let taken = game.player_company.mission_scripts.iter().enumerate().any(|(i, s)| Some(i) != self.index && s.name == text);
                 if taken {
@@ -478,7 +562,7 @@ impl ScriptEditorState {
             (KeyCode::Enter, _, Some(slot)) => return self.pick_slot_mass(game, slot),
             (KeyCode::Char('s' | 'S'), Some(role), _) => {
                 let project = self.script.roles[role.0].project;
-                return self.pick_start(Some(role), project);
+                return self.pick_start(Some(role), Some(project));
             }
             (KeyCode::Char('p' | 'P'), Some(role), _) => {
                 if self.script.roles[role.0].start != RoleStart::Parked {
@@ -566,6 +650,9 @@ impl ScriptEditorState {
                 match key {
                     KeyCode::Esc => return None,
                     KeyCode::Enter => return self.act(game, rows[selected].action),
+                    KeyCode::Char('n' | 'N') => if let Some(new) = rows.iter().find(|r| matches!(r.action, PickAction::NewDesign(_))) {
+                        return self.act(game, new.action);
+                    },
                     KeyCode::Up => cursor_up(&mut selected),
                     KeyCode::Down => cursor_down(&mut selected, rows.len()),
                     _ => {}
@@ -608,22 +695,41 @@ impl App {
             self.save_script(*state);
             return;
         }
+        // The keys that reach past the script, to the design of the
+        // role under the cursor.
+        let role = state.selected_role().filter(|_| state.pane == EditorPane::Roles && matches!(state.sub, EditorSub::Main));
+        match (key, role) {
+            (KeyCode::Char('e' | 'E'), Some(role)) => {
+                let back = (**state).clone();
+                return self.edit_role_draft(back, role);
+            }
+            (KeyCode::Char('g' | 'G'), Some(role)) => {
+                let project = state.script.roles[role.0].project;
+                return self.research_role_draft(project);
+            }
+            _ => {}
+        }
         self.status_message = state.key(&self.game, key);
+        if let Some(want) = state.new_draft.take() {
+            let back = (**state).clone();
+            self.design_for_mission(back, want);
+        }
     }
 
     /// Leaving the editor keeps the script; a new one nothing was put
-    /// in is dropped.
+    /// in is dropped. So is a draft no script ended up using.
     fn save_script(&mut self, state: ScriptEditorState) {
         let scripts = &mut self.game.player_company.mission_scripts;
         match state.index {
             Some(i) => scripts[i] = state.script,
-            None if state.script.roles.is_empty() => return,
+            None if state.script.roles.is_empty() => {}
             None => {
                 scripts.push(state.script);
                 self.selected_item = scripts.len() - 1;
             }
         }
         self.content_scroll = 0;
+        self.game.player_company.sweep_drafts();
     }
 }
 

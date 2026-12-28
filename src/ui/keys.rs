@@ -206,12 +206,14 @@ pub const ROCKET_DESIGNER: &[KeyBinding] = &[
 /// Keys inside the full-screen mission script editor. The footer
 /// carries those of the pane the cursor is in.
 pub const SCRIPT_ROLES: &[KeyBinding] = &[
-    always("A", Some("[A] Role"), "Roles: add one, from any design"),
+    always("A", Some("[A] Role"), "Roles: add one, on any design or a new one"),
     always("C", Some("[C] Cargo"), "Roles: add a slot for a contract's cargo"),
     on_item("Enter", Some("[Enter] Change"), "Roles: change the design, or the slot's planning mass"),
     on_item("S", Some("[S] Start"), "Roles: change how it starts"),
-    on_item("P", Some("[P] Plan with"), "Roles: the spacecraft its margins assume, if in space"),
-    on_item("R", Some("[R] Rename"), "Roles: rename"),
+    on_item("E", Some("[E] Edit"), "Roles: edit its design, while that is a draft"),
+    on_item("G", Some("[G] Research"), "Roles: send its draft to be researched on the Rockets tab"),
+    on_item("P", None, "Roles: the spacecraft its margins assume, if in space"),
+    on_item("R", None, "Roles: rename"),
     on_item("X", Some("[X] Remove"), "Roles: remove, if nothing uses it"),
 ];
 

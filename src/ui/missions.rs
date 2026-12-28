@@ -154,6 +154,7 @@ impl App {
             let gone = scripts.remove(index);
             self.status_message = Some(format!("Deleted {}", gone.name));
             let len = scripts.len();
+            self.game.player_company.sweep_drafts();
             clamp_cursor(&mut self.selected_item, len);
         }
     }

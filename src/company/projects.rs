@@ -182,13 +182,59 @@ impl Company {
     }
 
     /// Rocket projects that should be visible in the Rockets pane —
-    /// everything the player hasn't retired. Mirrors
-    /// `visible_engine_projects`; rocket projects have no `Proposed`
-    /// status, so retirement is the only thing it hides.
+    /// everything the player hasn't retired, and no drafts, which belong
+    /// to the mission scripts. Mirrors `visible_engine_projects`.
     pub fn visible_rocket_projects(&self) -> impl Iterator<Item = (usize, &RocketProject)> {
         self.rocket_projects.iter().enumerate()
             .filter(|(_, rp)| !rp.is_proposed() && !rp.retired)
     }
+
+    /// Store a mission's draft rocket: a new project, or the draft of
+    /// that id as it is now. No work has been done on a draft, so
+    /// there is nothing of the old one to keep. A project past the
+    /// draft is left alone.
+    pub fn save_rocket_draft(
+        &mut self, id: RocketProjectId, name: String, stage_groups: Vec<Vec<crate::stage::Stage>>, balance_cfg: &BalanceConfig,
+    ) {
+        let design = RocketDesign { id: crate::rocket::RocketDesignId(id.0), name, stage_groups };
+        let draft = RocketProject::new_proposed(id, design, balance_cfg);
+        match self.rocket_projects.iter_mut().find(|rp| rp.project_id == id) {
+            Some(rp) if rp.is_proposed() => *rp = draft,
+            Some(_) => {}
+            None => self.rocket_projects.push(draft),
+        }
+    }
+
+    /// Start work on a draft rocket and on the draft engines it uses.
+    /// What started, engines first; empty when it is not a draft.
+    pub fn start_draft(&mut self, id: RocketProjectId) -> Vec<GameEvent> {
+        let Some(draft) = self.rocket_projects.iter().find(|rp| rp.project_id == id && rp.is_proposed()) else {
+            return Vec::new();
+        };
+        let mut starting: Vec<ProjectRef> = self.engine_projects.iter()
+            .filter(|ep| ep.is_proposed() && uses_engine(draft, ep)).map(|ep| ProjectRef::Engine(ep.project_id)).collect();
+        starting.push(ProjectRef::Rocket(id));
+        starting.into_iter()
+            .filter_map(|r| Some(GameEvent::project(r.kind(), self.promote_proposed(r)?, ProjectEvent::DesignStarted)))
+            .collect()
+    }
+
+    /// Drop the draft rockets no mission script flies, and the draft
+    /// engines no draft rocket uses. Not while a designer or an editor
+    /// is open: what it has made is not in a script yet.
+    pub fn sweep_drafts(&mut self) {
+        let scripts = &self.mission_scripts;
+        self.rocket_projects.retain(|rp| {
+            !rp.is_proposed() || scripts.iter().flat_map(|s| &s.roles).any(|r| r.project == rp.project_id)
+        });
+        let rockets = &self.rocket_projects;
+        self.engine_projects.retain(|ep| !ep.is_proposed() || rockets.iter().any(|rp| uses_engine(rp, ep)));
+    }
+}
+
+/// Whether a stage of `rocket` flies `engine`.
+fn uses_engine(rocket: &RocketProject, engine: &EngineProject) -> bool {
+    rocket.design.stage_groups.iter().flatten().any(|s| s.engine.id == engine.design.id)
 }
 
 // ── Projects across the three lists ──────────────────────────────────
