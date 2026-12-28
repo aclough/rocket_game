@@ -257,11 +257,11 @@ fn assert_strategy_bands(b: &StrategyBands) {
         format!("{p}: aggregate success {:.1}% (band >= {:.0}%)", successes as f64 / launches as f64 * 100.0, b.aggregate_min * 100.0));
 }
 
-/// The small launcher (24_STRATEGIES.md steps 4–5). Measured after the
-/// smallsat market took per-launch floors (200 × 8): bankrupt 0/200,
-/// kept $25M 200/200, profitable 0/200, profitable year 132/200,
-/// aggregate success 89.5 %, median 13 launches, unit cost $5.6M
-/// against $6.7M a flight. A thin business that works — Electron's.
+/// The small launcher (24_STRATEGIES.md steps 4–5). Measured after
+/// engine retrofit work took the engine's size (200 × 8): bankrupt
+/// 0/200, kept $25M 200/200, profitable 0/200, profitable year 151/200,
+/// aggregate success 93.0 %, median 14 launches, unit cost $5.0M
+/// against $6.4M a flight. A thin business that works — Electron's.
 #[test]
 #[ignore = "200-seed smallsat bands; run with `cargo test -- --ignored`"]
 fn smallsat_bands_200_seeds() {

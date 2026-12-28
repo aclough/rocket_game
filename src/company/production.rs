@@ -478,6 +478,15 @@ impl Company {
         events
     }
 
+    /// The engine snapshots of a built rocket that a player project
+    /// stands behind, each with that project.
+    fn player_engine_snapshots<'a>(&'a self, r: &'a InventoryRocket) -> impl Iterator<Item = (&'a crate::manufacturing::StageEngineFlaws, &'a EngineProject)> {
+        r.stage_engine_flaws.iter().filter_map(|snap| {
+            let EngineSource::PlayerDesign(pid) = snap.source else { return None };
+            Some((snap, self.engine_projects.iter().find(|ep| ep.project_id == pid)?))
+        })
+    }
+
     /// What a retrofit of this shelved rocket would change: the flaws its
     /// snapshots and its designs' current flaws disagree on, over the
     /// rocket project and every player engine project on it. `None` when
@@ -486,16 +495,28 @@ impl Company {
     pub fn rocket_retrofit_changes(&self, r: &InventoryRocket) -> Option<u32> {
         let rp = self.rocket_projects.iter().find(|rp| rp.project_id == r.rocket_project_id)?;
         let (mut stale, mut changed) = snapshot_lag(r.revision, &r.rocket_flaws, rp.revision, &rp.flaws);
-        for snap in &r.stage_engine_flaws {
-            if let EngineSource::PlayerDesign(pid) = snap.source {
-                if let Some(ep) = self.engine_projects.iter().find(|ep| ep.project_id == pid) {
-                    let (behind, differ) = snapshot_lag(snap.revision, &snap.flaws, ep.revision, &ep.flaws);
-                    stale |= behind;
-                    changed += differ;
-                }
-            }
+        for (snap, ep) in self.player_engine_snapshots(r) {
+            let (behind, differ) = snapshot_lag(snap.revision, &snap.flaws, ep.revision, &ep.flaws);
+            stale |= behind;
+            changed += differ;
         }
         (stale && changed > 0).then_some(changed)
+    }
+
+    /// The team-days that retrofit takes: a flat figure for each flaw of
+    /// the vehicle's own, and an engine flaw's on every engine of the
+    /// stage, as if each were done loose on the shelf.
+    fn rocket_retrofit_work(&self, r: &InventoryRocket, rp: &RocketProject, balance_cfg: &BalanceConfig) -> f64 {
+        let own = balance_cfg.work.retrofit_work_per_flaw * symmetric_difference(&r.rocket_flaws, &rp.flaws) as f64;
+        let engines: f64 = self.player_engine_snapshots(r)
+            .map(|(snap, ep)| {
+                let count = rp.design.stage_groups.get(snap.group_index)
+                    .and_then(|g| g.get(snap.stage_index))
+                    .map_or(1, |s| s.engine_count);
+                balance_cfg.work.engine_retrofit_work(ep.design.mass_kg, count, symmetric_difference(&snap.flaws, &ep.flaws))
+            })
+            .sum();
+        own + engines
     }
 
     /// The same for a loose engine on the shelf.
@@ -513,6 +534,7 @@ impl Company {
         let r = self.manufacturing.inventory.rockets.iter().find(|r| r.item_id == item_id)?;
         let changed = self.rocket_retrofit_changes(r)?;
         let rp = self.rocket_projects.iter().find(|rp| rp.project_id == r.rocket_project_id)?;
+        let work = self.rocket_retrofit_work(r, rp, balance_cfg);
         let (revision, rocket_flaws) = (rp.revision, rp.flaws.clone());
         let stage_engine_flaws: Vec<crate::manufacturing::StageEngineFlaws> = r.stage_engine_flaws.iter()
             .map(|snap| {
@@ -533,7 +555,7 @@ impl Company {
         self.manufacturing.orders.push(ManufacturingOrder::new_retrofit(
             order_id, Some(project_id), name.clone(),
             crate::manufacturing::RetrofitItem::Rocket { rocket, revision, rocket_flaws, stage_engine_flaws },
-            changed, build_cost, balance_cfg,
+            changed, work, build_cost, balance_cfg,
         ));
         Some(GameEvent::RetrofitOrdered { item: name, flaws: changed })
     }
@@ -544,6 +566,7 @@ impl Company {
         let changed = self.engine_retrofit_changes(e)?;
         let EngineSource::PlayerDesign(pid) = e.source else { return None };
         let ep = self.engine_projects.iter().find(|ep| ep.project_id == pid)?;
+        let work = balance_cfg.work.engine_retrofit_work(ep.design.mass_kg, 1, changed);
         let (revision, flaws) = (ep.revision, ep.flaws.clone());
         let idx = self.manufacturing.inventory.engines.iter().position(|e| e.item_id == item_id)?;
         let engine = self.manufacturing.inventory.engines.remove(idx);
@@ -553,7 +576,7 @@ impl Company {
         self.manufacturing.orders.push(ManufacturingOrder::new_retrofit(
             order_id, None, name.clone(),
             crate::manufacturing::RetrofitItem::Engine { engine, revision, flaws },
-            changed, build_cost, balance_cfg,
+            changed, work, build_cost, balance_cfg,
         ));
         Some(GameEvent::RetrofitOrdered { item: name, flaws: changed })
     }

@@ -659,7 +659,11 @@ fn a_retrofit_brings_a_shelved_rocket_up_to_date() {
     assert!(matches!(evt, GameEvent::RetrofitOrdered { flaws: 3, .. }));
     assert!(gs.player_company.manufacturing.inventory.rockets.is_empty(), "off the shelf while in work");
     let order = gs.player_company.manufacturing.orders.last().unwrap();
-    assert_eq!(order.work_required, balance.work.retrofit_work_per_flaw * 3.0);
+    // The rocket flaw at the flat figure, the Lifter's on each engine that carries it.
+    let engines = design.stage_groups[0][0].engine_count + design.stage_groups[1][0].engine_count;
+    let lifter_kg = gs.player_company.engine_projects[0].design.mass_kg;
+    assert_eq!(order.work_required,
+        balance.work.retrofit_work_per_flaw + balance.work.engine_retrofit_work(lifter_kg, engines, 1));
     assert_eq!(gs.player_company.manufacturing.rockets_in_retrofit(RocketProjectId(1)), 1);
 
     // Work it off with one manufacturing team.
@@ -678,6 +682,44 @@ fn a_retrofit_brings_a_shelved_rocket_up_to_date() {
     assert!(r.rocket_flaws.is_empty() && r.stage_engine_flaws.iter().all(|s| s.flaws.is_empty()), "with the fixes");
     assert_eq!(r.revision, gs.player_company.rocket_projects[0].revision);
     assert!(gs.player_company.rocket_retrofit_changes(r).is_none());
+}
+
+/// Retrofit work on an engine goes with its size, as building one does,
+/// and nine in a rocket are the work of nine on the shelf.
+#[test]
+fn engine_retrofit_work_scales_with_engine_size_and_count() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let retrofit_work = |mass_kg: f64, in_rocket: Option<u32>| {
+        let mut gs = GameState::new("Test".into(), 1);
+        let item = shelve_rocket(&mut gs, Vec::new());
+        let balance = gs.balance.clone();
+        let c = &mut gs.player_company;
+        c.engine_projects[0].design.mass_kg = mass_kg;
+        c.engine_projects[0].revision = 1;
+        let mut eng = certain_flaw(50, FlawPhase::Burn, 0, FlawConsequence::EngineLoss);
+        eng.stage_group = None;
+        let (source, engine_id) = (crate::engine_project::EngineSource::PlayerDesign(c.engine_projects[0].project_id), c.engine_projects[0].design.id);
+        if let Some(count) = in_rocket {
+            c.rocket_projects[0].design.stage_groups[0][0].engine_count = count;
+            c.manufacturing.inventory.rockets[0].stage_engine_flaws = vec![crate::manufacturing::StageEngineFlaws {
+                group_index: 0, stage_index: 0, source, engine_id, revision: 0, flaws: vec![eng],
+            }];
+            c.order_retrofit_rocket(item, &balance).expect("stale");
+        } else {
+            let item_id = crate::manufacturing::InventoryItemId(77);
+            c.manufacturing.inventory.engines.push(crate::manufacturing::InventoryEngine {
+                item_id, source, engine_id, engine_name: "Lifter".into(), build_cost: 0.0, revision: 0, flaws: vec![eng], improvements: Vec::new(),
+            });
+            c.order_retrofit_engine(item_id, &balance).expect("stale");
+        }
+        c.manufacturing.orders.last().unwrap().work_required
+    };
+    let work = crate::balance_config::BalanceConfig::default().work;
+    let (anchor, small) = (work.engine_build_mass_anchor_kg, work.engine_build_mass_anchor_kg / 36.0);
+    assert_eq!(retrofit_work(anchor, None), work.retrofit_work_per_flaw, "the flat figure is the anchor engine's");
+    let ratio = work.engine_build_work(5, small, 1.0) / work.engine_build_work(5, anchor, 1.0);
+    assert!((retrofit_work(small, None) / retrofit_work(anchor, None) - ratio).abs() < 1e-9, "scales as the build does");
+    assert!((retrofit_work(small, Some(9)) - 9.0 * retrofit_work(small, None)).abs() < 1e-9, "nine in a rocket, nine on the shelf");
 }
 
 /// A unit is behind its project the moment the project drops a flaw the

@@ -99,7 +99,7 @@ pub enum ManufacturingOrderType {
         rocket_project_id: Option<RocketProjectId>,
         name: String,
         item: RetrofitItem,
-        /// Flaws the retrofit adds or removes — what the work is sized by.
+        /// Flaws the retrofit adds or removes.
         flaws_changed: u32,
     },
     /// Bring a flown stage back to `Ready` (25_3_REUSE.md §2.5). The
@@ -415,14 +415,16 @@ impl ManufacturingOrder {
         }
     }
 
-    /// A retrofit order: `flaws_changed` flaws' worth of work, a slice
-    /// of the unit's build cost in parts.
+    /// A retrofit order: `work_required` team-days to change
+    /// `flaws_changed` flaws, a slice of the unit's build cost in parts.
+    #[allow(clippy::too_many_arguments)] // constructor-style, like new_engine
     pub fn new_retrofit(
         id: ManufacturingOrderId,
         rocket_project_id: Option<RocketProjectId>,
         name: String,
         item: RetrofitItem,
         flaws_changed: u32,
+        work_required: f64,
         build_cost: f64,
         balance_cfg: &crate::balance_config::BalanceConfig,
     ) -> Self {
@@ -430,7 +432,7 @@ impl ManufacturingOrder {
             id,
             order_type: ManufacturingOrderType::Retrofit { rocket_project_id, name, item, flaws_changed },
             work_completed: 0.0,
-            work_required: balance_cfg.work.retrofit_work_per_flaw * flaws_changed.max(1) as f64,
+            work_required,
             material_cost: build_cost * balance_cfg.costs.retrofit_material_fraction,
             labor_cost: 0.0,
             teams_assigned: 0,

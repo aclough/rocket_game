@@ -566,7 +566,9 @@ pub struct WorkConfig {
     pub testing_cycle_work: f64,
     /// Manufacturing work, in team-days, per flaw a retrofit changes on a
     /// built unit (22_FLAWS.md §3.5): bringing a shelved rocket or engine
-    /// up to its designs' current flaws. At least one flaw's worth.
+    /// up to its designs' current flaws. An engine flaw's is for an engine
+    /// at the mass anchor, and is owed on every engine that carries it
+    /// (`engine_retrofit_work`).
     pub retrofit_work_per_flaw: f64,
 }
 
@@ -618,9 +620,23 @@ impl WorkConfig {
     pub fn engine_build_work(&self, complexity: u32, engine_mass_kg: f64, handling: f64) -> f64 {
         self.engine_build_base_days
             * self.engine_build_complexity_factor.powi(complexity as i32 - 5)
-            * (engine_mass_kg / self.engine_build_mass_anchor_kg)
-                .powf(self.engine_build_mass_exponent)
+            * self.engine_mass_factor(engine_mass_kg)
             * handling
+    }
+
+    /// How work on one engine scales with its size, 1.0 at the anchor:
+    /// (mass / anchor)^mass_exponent.
+    fn engine_mass_factor(&self, engine_mass_kg: f64) -> f64 {
+        (engine_mass_kg / self.engine_build_mass_anchor_kg).powf(self.engine_build_mass_exponent)
+    }
+
+    /// Work in team-days to change `flaws` flaws on each of `engines`
+    /// built engines, on the shelf or in a rocket. Scales with engine
+    /// size as building one does: a flat figure charged a 25 kN engine
+    /// what it charged a 900 kN one, and priced a nine-engined small
+    /// launcher out of its market.
+    pub fn engine_retrofit_work(&self, engine_mass_kg: f64, engines: u32, flaws: u32) -> f64 {
+        self.retrofit_work_per_flaw * self.engine_mass_factor(engine_mass_kg) * engines as f64 * flaws as f64
     }
 
     /// Work required in days for stage manufacturing, based on mass.
