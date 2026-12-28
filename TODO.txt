@@ -1,10 +1,5 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-- Manual launch: a pad abort (scrub) loses any spacecraft packed as
-  payloads. build_launch_payloads takes them out of inventory and the
-  Scrubbed path in launch_mission returns only the carrier. Mission
-  scripts are not affected.
-
 - tests/sim_bands.rs: smallsat_bands_200_seeds (ignored, not in CI) fails,
   median 8 launches in 8 years against a band of 10. It was failing
   before 28.1 step 1. Find what moved it, then fix or re-measure.

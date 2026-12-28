@@ -158,6 +158,39 @@ fn a_pad_abort_scrubs_and_grounds_the_vehicle() {
     assert!(matches!(record.unwrap().outcome, crate::launch::LaunchOutcome::Scrubbed { .. }));
 }
 
+/// A spacecraft packed on a launch that does not leave the pad goes
+/// back on the shelf as it was: on a scrub, and on a launch refused
+/// while the carrier stands down. One that leaves takes it along.
+#[test]
+fn a_packed_spacecraft_survives_a_launch_that_stays_on_the_pad() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, vec![certain_flaw(1, FlawPhase::Ignition, 0, FlawConsequence::PadAbort { delay_days: 4 })]);
+    let mut craft = gs.player_company.manufacturing.inventory.rockets[0].clone();
+    craft.item_id = crate::manufacturing::InventoryItemId(11);
+    craft.rocket_name = "Passenger".into();
+    craft.build_cost = 7.0;
+    let was = serde_json::to_value(&craft).unwrap();
+    gs.player_company.manufacturing.inventory.rockets.push(craft);
+    let on_shelf = |gs: &GameState| gs.player_company.manufacturing.inventory.rockets.iter()
+        .filter(|r| r.rocket_name == "Passenger").map(|r| serde_json::to_value(r).unwrap()).collect::<Vec<_>>();
+    let passenger = [crate::manufacturing::InventoryItemId(11)];
+
+    let (_, record) = gs.launch_manifest(item, &[], &passenger, false).unwrap().expect("attempted");
+    assert!(matches!(record.unwrap().outcome, crate::launch::LaunchOutcome::Scrubbed { .. }));
+    assert_eq!(on_shelf(&gs), std::slice::from_ref(&was), "back after the scrub");
+
+    assert!(gs.launch_manifest(item, &[], &passenger, false).unwrap().is_none(), "still standing down");
+    assert_eq!(on_shelf(&gs), std::slice::from_ref(&was), "back after the refusal");
+
+    for r in &mut gs.player_company.manufacturing.inventory.rockets {
+        r.rocket_flaws.clear();
+        r.grounded_until = None;
+    }
+    gs.launch_manifest(item, &[], &passenger, false).unwrap().expect("launched");
+    assert!(on_shelf(&gs).is_empty(), "gone with the launch");
+}
+
 /// A payload-loss flaw fires at deploy: the vehicle arrives, the contract
 /// is forfeit and unpaid, and the record reads as a partial failure.
 #[test]

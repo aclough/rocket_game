@@ -25,6 +25,10 @@ enum Handover {
     Lost,
 }
 
+/// What a launch that was attempted leaves: its events, and a record
+/// when it is already over (a scrub or a loss).
+pub type Launched = (Vec<GameEvent>, Option<LaunchRecord>);
+
 impl GameState {
     /// Assemble a launch manifest from contract picks and spacecraft
     /// inventory items: resolves the shared destination (all picked
@@ -118,6 +122,30 @@ impl GameState {
         Ok((mission, payloads))
     }
 
+    /// Pack a manifest and launch it. What was packed goes back on the
+    /// shelf as it was when nothing leaves the pad: a scrub, or a launch
+    /// that is refused (`Ok(None)`).
+    pub fn launch_manifest(
+        &mut self,
+        rocket_item_id: crate::manufacturing::InventoryItemId,
+        contract_indices: &[usize],
+        spacecraft_item_ids: &[crate::manufacturing::InventoryItemId],
+        persist: bool,
+    ) -> Result<Option<Launched>, ManifestError> {
+        let packed: Vec<_> = self.player_company.manufacturing.inventory.rockets.iter()
+            .filter(|r| spacecraft_item_ids.contains(&r.item_id)).cloned().collect();
+        let (mission, payloads) = self.build_launch_payloads(contract_indices, spacecraft_item_ids)?;
+        let launched = self.launch_mission(rocket_item_id, &mission, payloads, persist);
+        let stayed = match &launched {
+            None => true,
+            Some((_, record)) => record.as_ref().is_some_and(|r| matches!(r.outcome, LaunchOutcome::Scrubbed { .. })),
+        };
+        if stayed {
+            self.player_company.manufacturing.inventory.rockets.extend(packed);
+        }
+        Ok(launched)
+    }
+
     /// Launch a rocket carrying a manifest of payloads.
     /// `rocket_item_id` identifies the InventoryRocket to use as the carrier.
     /// `payloads` is the full manifest — any combination of contract
@@ -133,7 +161,7 @@ impl GameState {
         destination: &str,
         payloads: Vec<Payload>,
         persist: bool,
-    ) -> Option<(Vec<GameEvent>, Option<LaunchRecord>)> {
+    ) -> Option<Launched> {
         self.launch_mission(rocket_item_id, &Mission::to(destination), payloads, persist)
     }
 
@@ -145,7 +173,7 @@ impl GameState {
         mission: &Mission,
         payloads: Vec<Payload>,
         persist: bool,
-    ) -> Option<(Vec<GameEvent>, Option<LaunchRecord>)> {
+    ) -> Option<Launched> {
         let destination = mission.destination.as_str();
         let total_payload_kg: f64 = payloads.iter().map(|p| p.mass_kg()).sum();
 

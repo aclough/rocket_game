@@ -29,10 +29,20 @@ impl App {
                 .map(|(i, _)| spacecraft_item_ids[i])
                 .collect();
 
-        let (destination, payloads) = match self.game
-            .build_launch_payloads(&contract_indices, &picked_spacecraft)
+        if let Some(until) = self.game.rocket_grounded_until(rocket_item_id) {
+            self.status_message = Some(format!("Grounded until {} after a pad abort", until));
+            self.exit_modal();
+            return;
+        }
+        if let Some(why) = self.game.launch_blocker(rocket_item_id) {
+            self.status_message = Some(why);
+            self.exit_modal();
+            return;
+        }
+        let launched = match self.game
+            .launch_manifest(rocket_item_id, &contract_indices, &picked_spacecraft, persist)
         {
-            Ok(dp) => dp,
+            Ok(launched) => launched,
             Err(ManifestError::ConflictingDestinations { first, second }) => {
                 self.status_message = Some(format!(
                     "Picked contracts have different destinations ({} vs {}). Untoggle one.",
@@ -54,17 +64,7 @@ impl App {
             }
         };
 
-        if let Some(until) = self.game.rocket_grounded_until(rocket_item_id) {
-            self.status_message = Some(format!("Grounded until {} after a pad abort", until));
-            self.exit_modal();
-            return;
-        }
-        if let Some(why) = self.game.launch_blocker(rocket_item_id) {
-            self.status_message = Some(why);
-            self.exit_modal();
-            return;
-        }
-        match self.game.launch_mission(rocket_item_id, &destination, payloads, persist) {
+        match launched {
             Some((_events, Some(record))) => {
                 self.input_mode = InputMode::LaunchResult { record };
             }
