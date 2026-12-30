@@ -6,3 +6,9 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
   flaws at the full rate, before a booster has ever flown
   (edl_discovery_penalty is 0): measure it on the reuse bot. The events log
   also doesn't say when a flaw bites, or whether a flight or a test found it.
+
+- Lunar landing payoff should be higher
+
+- The list of destinations doens't scroll when doing free flight
+
+- Booster flyback seems to stage at the same velocity as the main stage
