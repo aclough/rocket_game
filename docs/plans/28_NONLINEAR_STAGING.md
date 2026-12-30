@@ -567,5 +567,7 @@ has already taken them from inventory and the scrub path lets the
 manifest go). The script path does not have this. Fixed since (e5dddfe).
 
 **Step 3 (the Missions tab)** became 28.1
-(`docs/plans/28_1_MISSIONS_TAB.md`): done, except that the Δv planner is
-still there. **Steps 4 to 6** are planned in 28_2_DOCKING_AND_CARGO.md.
+(`28_1_MISSIONS_TAB.md`), and **steps 4 to 6** became 28.2
+(`28_2_DOCKING_AND_CARGO.md`), which also removed the Δv planner. All
+done. There is no bot that flies missions and no band for them (28.2 Q8).
+Hand-over (§2, §3b) was left for later and is in ROADMAP.md.

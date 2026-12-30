@@ -43,6 +43,15 @@ A snapshot of what exists, for orientation — not a task list.
   electric-thrust derating), spacecraft persistence, payload
   deploy/dock/undock, mid-flight flaw activation, destroyed-vs-stranded
   outcomes.
+- **Entry, descent and landing (25):** heat shields, parachutes, landing
+  burns and legs, body materials and diameters, and landing flaws, with
+  markets that pay for a landing. First stages come back by landing burn
+  or flyback, and are refurbished and flown again.
+- **Missions of several vehicles (28):** saved mission scripts, checked
+  by a dry run and flown step by step: launch, release, dock, collect,
+  transfer, deliver. Docking takes a port on both vehicles and has flaws
+  of its own. Asteroid Prospecting orders samples brought home as well as
+  landings.
 - **Technology:** seed-generated tech deficiencies (Methalox, NTR,
   fission reactor), yearly unlock rolls, deficiency-fix flow through
   revisions. (The old Phase 6 "tech tree + research teams" design is
@@ -115,19 +124,10 @@ not committed to until then.
 Vertical loops, each individually shippable. Order should be revisited
 against player feedback.
 
-- Entry, Descent, and Landing features with as much detail and risk as launch
-  has right now.  Heat shields, parachuets, and retropropulsion.  Reusable
-  rocket stages.  Different rocket structure materials maybe.
-- **Cargo transfer between spacecraft** — a mission satisfied by a
-  combination of vehicles rather than one: a booster to orbit, a tug
-  out to the asteroid carrying a lander, the lander down for the sample
-  and back up to the tug, the tug home. The asteroid sample return
-  (Asteroid Prospecting was cut back to a landing during 25_2, 2026-11)
-  waits on this.
-- **Nonlinear staging** — a spacecraft that is not one stack burned in
-  order: ion engines for the cruise and a hypergolic thruster for the
-  landing on the same vehicle, a lander that returns to the stage that
-  carried it, side boosters. Pinned with the above during 25_2.
+- **Hand-over between vehicles** — one that is carried does the flying:
+  ion engines for the cruise and a hypergolic thruster for the landing on
+  the same spacecraft. Today the outermost vehicle always drives. Set
+  aside during 28 (`docs/plans/28_NONLINEAR_STAGING.md` §2, §3b).
 - Animations for launch and landing.
 - Rework technilogical unlocks.
 - **Competitor depth** — more rivals; competitors with real
@@ -152,7 +152,7 @@ against player feedback.
   planning.
 - **Flight-model depth** — propellant boiloff; mid-route payload
   detach; principled acceleration/gravity landing rules.
-- **Part wear & reusability**, **expanded solar system**, **rare
+- **Part wear**, **expanded solar system**, **rare
   seeded discoveries**, **laser power**, **loans/financing**, **Earth
   macro-simulation** (GDP, wars, disasters).
 

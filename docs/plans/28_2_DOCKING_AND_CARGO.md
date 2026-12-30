@@ -337,3 +337,7 @@ from Bennu and Eros about as often as landings: 20–100 kg, 1–2 missions,
 - Leaving a rocket without saving also undoes edits made from inside it to
   engines already in design or revision. They used to stay.
 - A new mission saved from Launches is shown on the Missions tab.
+
+**Step 6 (filing)** done: this and 28 are in `docs/plans/`, and the
+roadmap has cargo transfer and nonlinear staging as shipped, with
+hand-over left for later.
