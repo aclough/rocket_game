@@ -492,6 +492,11 @@ impl LocationId {
         DELTA_V_MAP.location_at(self.index()).expect("LocationId indexes the map")
     }
 
+    /// The cargo a vehicle here can collect.
+    pub fn cargo_offered(self) -> &'static [crate::cargo::CargoKind] {
+        graph_data::CARGO_OFFERED.iter().find(|(id, _)| *id == self.name()).map_or(&[], |(_, kinds)| kinds)
+    }
+
     /// The id string, as saves and the content data spell it.
     pub fn name(self) -> &'static str {
         self.location().id

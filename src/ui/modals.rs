@@ -527,6 +527,7 @@ impl App {
                     _ => {}
                 }
             }
+            InputMode::CargoPick { .. } | InputMode::CargoMass { .. } => self.handle_cargo_key(key),
             InputMode::UndockSelectCarrier { candidates, selected } => {
                 let num = candidates.len();
                 match key {
@@ -837,7 +838,7 @@ pub(super) mod help_tests {
             campaign_id: None,
             bid_deadline: Some(crate::calendar::GameDate::new(2001, 6, 1)),
             budget_ceiling: 20_000_000.0,
-            player_bid: None, itinerary: None,
+            player_bid: None, itinerary: None, collect: None,
         });
 
         // A spacecraft in orbit for the fly/dock/undock keys.

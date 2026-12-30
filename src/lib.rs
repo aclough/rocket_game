@@ -8,6 +8,7 @@ pub mod rocket;
 pub mod location;
 pub mod path_planning;
 pub mod calendar;
+pub mod cargo;
 pub mod event;
 pub mod seed;
 pub mod guide;

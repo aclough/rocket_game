@@ -61,7 +61,11 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v11: docking takes a port; everything already in space has one
 /// (28_2_DOCKING_AND_CARGO.md §1).
-pub const SAVE_VERSION: u32 = 11;
+///
+/// v12: a mission's contract slot says how its cargo comes aboard
+/// (`start`) where it used to name the role (`aboard`), and a run keeps
+/// track of where the cargo is (§3.2).
+pub const SAVE_VERSION: u32 = 12;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -223,6 +227,36 @@ fn migrate_json(root: &mut serde_json::Value, from: u32) {
     }
     if from < 9 {
         migrate_solved_deficiencies_to_v9(root);
+    }
+    if from < 12 {
+        migrate_contract_slots_to_v12(root);
+    }
+}
+
+/// v11 -> v12: a contract slot's `aboard: role` becomes `start:
+/// Aboard(role)`, in saved scripts and in the copies missions fly, and
+/// each mission's slot is on the role it was packed on: nothing could
+/// move it before.
+fn migrate_contract_slots_to_v12(root: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+    fn migrate_script(script: &mut Value) -> Vec<Value> {
+        let slots = script.get_mut("contracts").and_then(Value::as_array_mut).into_iter().flatten();
+        slots.filter_map(Value::as_object_mut).map(|slot| {
+            let role = slot.remove("aboard").unwrap_or(json!(0));
+            slot.insert("start".into(), json!({ "Aboard": role }));
+            role
+        }).collect()
+    }
+    let scripts = root.pointer_mut("/player_company/mission_scripts").and_then(Value::as_array_mut);
+    for script in scripts.into_iter().flatten() {
+        migrate_script(script);
+    }
+    for run in root.get_mut("mission_runs").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(on) = run.get_mut("script").map(migrate_script) else { continue };
+        let filled = run.get_mut("contracts").and_then(Value::as_array_mut).into_iter().flatten();
+        for (slot, role) in filled.zip(on) {
+            slot["aboard"] = role;
+        }
     }
 }
 
@@ -1640,6 +1674,34 @@ mod autosave_tests {
         let loaded = load_game(&path).expect("an autosave must be loadable");
         assert_eq!(loaded.date, game.date);
         assert_eq!(loaded.save_version, SAVE_VERSION);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A v11 save with a mission in the air: the slot that named a role
+    /// says how its cargo starts, and the run knows where the cargo is.
+    #[test]
+    fn contract_slots_from_v11_say_how_they_start() {
+        use crate::mission::{ContractSlotId, RoleId, SlotStart};
+        let dir = temp_dir("v11");
+        fs::create_dir_all(&dir).unwrap();
+        let (mut game, script) = crate::game_state::tests::missions::tug_and_comsat();
+        game.player_company.mission_scripts.push(script.clone());
+        let contract = game.player_company.active_contracts[0].id;
+        game.start_mission(&script, &[], &[(ContractSlotId(0), contract)]).unwrap();
+        let mut raw = serde_json::to_value(&game).unwrap();
+        raw["save_version"] = 11.into();
+        for at in ["/player_company/mission_scripts/0", "/mission_runs/0/script"] {
+            let slot = raw.pointer_mut(at).unwrap()["contracts"][0].as_object_mut().unwrap();
+            assert!(slot.remove("start").is_some());
+            slot.insert("aboard".into(), 1.into());
+        }
+        raw["mission_runs"][0]["contracts"][0].as_object_mut().unwrap().remove("aboard");
+        let path = dir.join("v11.json");
+        fs::write(&path, raw.to_string()).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.player_company.mission_scripts, vec![script]);
+        assert_eq!(loaded.mission_runs[0].script.contracts[0].start, SlotStart::Aboard(RoleId(1)));
+        assert_eq!(loaded.mission_runs[0].contracts[0].aboard, Some(RoleId(1)));
         let _ = fs::remove_dir_all(&dir);
     }
 }

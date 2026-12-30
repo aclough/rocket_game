@@ -27,6 +27,14 @@ pub enum Payload {
     TestMass {
         mass_kg: f64,
     },
+    /// Collected out there (28_2_DOCKING_AND_CARGO.md §3). `contract`
+    /// is who it was loaded for, for good; `None` is the player's own.
+    Cargo {
+        kind: crate::cargo::CargoKind,
+        mass_kg: f64,
+        origin: LocationId,
+        contract: Option<ContractId>,
+    },
     Spacecraft {
         /// Where this payload is dropped off:
         /// - `Some(loc)` — auto-detach when the carrier arrives at `loc`.
@@ -60,11 +68,40 @@ impl Payload {
     pub fn mass_kg(&self) -> f64 {
         match self {
             Payload::ContractDelivery { payload_kg, .. } => *payload_kg,
-            Payload::TestMass { mass_kg } => *mass_kg,
+            Payload::TestMass { mass_kg } | Payload::Cargo { mass_kg, .. } => *mass_kg,
             Payload::Spacecraft { design, rocket, nested_payloads, .. } => {
                 rocket.attached_mass_kg(design)
                     + nested_payloads.iter().map(|p| p.mass_kg()).sum::<f64>()
             }
+        }
+    }
+
+    /// The contract this is the cargo of, itself and not something
+    /// inside it.
+    pub fn contract(&self) -> Option<ContractId> {
+        match self {
+            Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
+            Payload::Cargo { contract, .. } => *contract,
+            Payload::TestMass { .. } | Payload::Spacecraft { .. } => None,
+        }
+    }
+
+    /// Whether it is cargo that can be moved from one vehicle to
+    /// another.
+    pub fn is_cargo(&self) -> bool {
+        matches!(self, Payload::ContractDelivery { .. } | Payload::Cargo { .. })
+    }
+
+    /// What it is, in a few words.
+    pub fn describe(&self) -> String {
+        match self {
+            Payload::ContractDelivery { payload_kg, .. } => format!("contract ({payload_kg:.0} kg)"),
+            Payload::TestMass { mass_kg } => format!("test mass ({mass_kg:.0} kg)"),
+            Payload::Cargo { kind, mass_kg, contract: Some(_), .. } => format!("{} for a contract ({mass_kg:.0} kg)", kind.name()),
+            Payload::Cargo { kind, mass_kg, .. } => format!("{} ({mass_kg:.0} kg)", kind.name()),
+            Payload::Spacecraft { name, deploy_at: Some(at), .. } =>
+                format!("{name} → {}", crate::contract::destination_display_name(at)),
+            Payload::Spacecraft { name, .. } => format!("{name} (docked)"),
         }
     }
 }
@@ -73,10 +110,9 @@ impl Payload {
 pub fn contracts_aboard(payloads: &[Payload]) -> Vec<ContractId> {
     let mut ids = Vec::new();
     for p in payloads {
-        match p {
-            Payload::ContractDelivery { contract_id, .. } => ids.push(*contract_id),
-            Payload::Spacecraft { nested_payloads, .. } => ids.extend(contracts_aboard(nested_payloads)),
-            Payload::TestMass { .. } => {}
+        ids.extend(p.contract());
+        if let Payload::Spacecraft { nested_payloads, .. } = p {
+            ids.extend(contracts_aboard(nested_payloads));
         }
     }
     ids
@@ -85,7 +121,7 @@ pub fn contracts_aboard(payloads: &[Payload]) -> Vec<ContractId> {
 /// Take `contract`'s cargo out of `payloads`, at any depth. Whether it
 /// was there.
 pub fn unload_contract(payloads: &mut Vec<Payload>, contract: ContractId) -> bool {
-    if let Some(i) = payloads.iter().position(|p| matches!(p, Payload::ContractDelivery { contract_id, .. } if *contract_id == contract)) {
+    if let Some(i) = payloads.iter().position(|p| p.contract() == Some(contract)) {
         payloads.remove(i);
         return true;
     }

@@ -463,7 +463,7 @@ impl GameState {
             ));
             // The customer's cargo may already have been wrecked at a
             // touchdown on the way (`come_down`).
-            let mut payload_lost: Option<String> = flight.payload_lost.take();
+            let mut payload_lost: Option<String> = flight.payload_lost.clone();
             // Arriving: the top stage releases the payload, and the
             // flaws of that moment roll (22_FLAWS.md §3.3).
             if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() && !staying {
@@ -632,16 +632,13 @@ impl GameState {
             None => flight.launch_partial.clone(),
         };
         let is_partial = partial_reason.is_some();
+        let wrecked = flight.payload_lost.is_some();
 
         let manifest = contracts_aboard(&flight.payloads);
         if let Some(words) = &payload_lost {
             // What rides inside a carried vehicle is not hurt.
             let exposed: Vec<ContractId> = flight.payloads.iter()
-                .filter_map(|p| match p {
-                    Payload::ContractDelivery { contract_id, .. } => Some(*contract_id),
-                    _ => None,
-                })
-                .collect();
+                .filter(|p| is_exposed(p, wrecked)).filter_map(|p| p.contract()).collect();
             let severity = self.manifest_failure_severity(&exposed);
             self.player_company.reputation.on_launch_failure(&self.balance.reputation, severity, !exposed.is_empty());
             events.push(GameEvent::PayloadLost { rocket_name: flight.rocket_name.clone(), reason: words.clone() });
@@ -661,7 +658,14 @@ impl GameState {
         let mut payloads = flight.payloads;
         let mut contract_id_for_record = None;
         for contract_id in manifest {
-            let exposed = payloads.iter().any(|p| matches!(p, Payload::ContractDelivery { contract_id: c, .. } if *c == contract_id));
+            let exposed = payloads.iter().any(|p| p.contract() == Some(contract_id) && is_exposed(p, wrecked));
+            let sample = payloads.iter().any(|p| matches!(p, Payload::Cargo { contract: Some(c), .. } if *c == contract_id));
+            if sample && exposed {
+                // There is more where it came from: the contract stays
+                // open to its deadline (28_2_DOCKING_AND_CARGO.md §3.3).
+                unload_contract(&mut payloads, contract_id);
+                continue;
+            }
             let handover = if payload_lost.is_some() && exposed {
                 Handover::Lost
             } else if let Some(slot) = self.mission_slot_mut(contract_id) {
@@ -689,6 +693,10 @@ impl GameState {
                 Payload::TestMass { .. } => {
                     // No payment for test launches.
                 }
+                // The player's own: broken open at a hard landing, or
+                // home, where there is nothing to do with it.
+                Payload::Cargo { .. } if wrecked => {}
+                Payload::Cargo { contract: None, .. } if destination == "earth_surface" => {}
                 Payload::Spacecraft { deploy_at: Some(ref d), .. } if *d == destination => {
                     if payload_lost.is_none() {
                         deployed_spacecraft.push(payload);
@@ -801,14 +809,21 @@ impl GameState {
     /// Hand over the cargo of `contract` from a parked spacecraft, in
     /// whose own hold it is (28_1_MISSIONS_TAB.md §5). The deploy flaws
     /// roll now, as they do on a flight that arrives with its cargo to
-    /// deliver; `partial` says the flight that brought it came up short.
+    /// deliver — but not for cargo collected out there, which is carried
+    /// off, not deployed. `partial` says the flight that brought it came
+    /// up short.
     pub(super) fn deliver_from_spacecraft(
         &mut self, spacecraft_index: usize, contract: ContractId, partial: bool, events: &mut Vec<GameEvent>,
     ) {
         let event = launch::FlightEvent::PayloadDeploy;
         let mut news = Vec::new();
         let sc = &mut self.spacecraft[spacecraft_index];
+        let collected = sc.payloads.iter().any(|p| matches!(p, Payload::Cargo { contract: Some(c), .. } if *c == contract));
         unload_contract(&mut sc.payloads, contract);
+        if collected {
+            self.settle_contract(contract, if partial { Handover::Partial } else { Handover::Whole }, &mut news);
+            return self.emit_all(events, news);
+        }
         let rockets = launch::rocket_flaw_table(sc.rocket_project_id, &sc.rocket_flaws);
         let engines = launch::engine_flaw_table_from(&sc.stage_engine_flaws);
         let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
@@ -1052,6 +1067,17 @@ impl GameState {
         };
         self.log(evt);
         true
+    }
+}
+
+/// Whether what went wrong with a flight's payload went wrong with this
+/// one: a customer's payload is there to be deployed, while collected
+/// cargo is only lost if the landing `wrecked` it.
+fn is_exposed(payload: &Payload, wrecked: bool) -> bool {
+    match payload {
+        Payload::ContractDelivery { .. } => true,
+        Payload::Cargo { .. } => wrecked,
+        Payload::TestMass { .. } | Payload::Spacecraft { .. } => false,
     }
 }
 

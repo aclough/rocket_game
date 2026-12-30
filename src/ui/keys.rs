@@ -162,6 +162,8 @@ const LAUNCHES: &[KeyBinding] = &[
     on_item("F", None, "Fly a spacecraft to a new destination"),
     on_item("D", None, "Dock one spacecraft onto another (both need a docking port)"),
     on_item("U", None, "Undock a payload from its carrier"),
+    on_item("C", None, "Collect cargo with a spacecraft that is where it is found"),
+    on_item("T", None, "Transfer cargo between docked spacecraft, or put it off"),
     always("R", None, "Retrofit every stale rocket and engine on the shelf"),
     always("P", None, "Delta-v planner"),
     on_item("Enter", None, "On a mission: its steps, and where everything is"),

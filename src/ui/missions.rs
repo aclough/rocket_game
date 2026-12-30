@@ -45,9 +45,8 @@ impl MissionLaunchState {
                 let chosen = (!options.is_empty()).then_some(0);
                 LaunchPick { what: RoleId(i), options, chosen }
             }).collect();
-        let free = game.contracts_free_for_missions();
-        let contracts = (0..script.contracts.len())
-            .map(|i| LaunchPick { what: ContractSlotId(i), options: free.clone(), chosen: None })
+        let contracts = script.contracts.iter().enumerate()
+            .map(|(i, slot)| LaunchPick { what: ContractSlotId(i), options: game.contracts_free_for_slot(slot), chosen: None })
             .collect();
         MissionLaunchState { script: script.clone(), parked, contracts, cursor: 0 }
     }
@@ -193,7 +192,7 @@ impl App {
     }
 
     /// Whether the spacecraft at `index` of the fleet belongs to a
-    /// running mission, which alone may fly, dock or undock it; says so.
+    /// running mission, which alone may fly, dock, undock or load it; says so.
     pub(super) fn held_by_mission(&mut self, index: usize) -> bool {
         let sc = &self.game.spacecraft[index];
         let Some(run) = self.game.vehicle_on_mission(sc.rocket.id) else { return false };

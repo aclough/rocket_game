@@ -497,6 +497,8 @@ impl App {
                 }
                 self.enter_modal(InputMode::DockSelectSmall { selected: 0 });
             }
+            KeyCode::Char('c') | KeyCode::Char('C') => self.open_cargo_loading(),
+            KeyCode::Char('t') | KeyCode::Char('T') => self.open_cargo_transfer(),
             KeyCode::Char('u') | KeyCode::Char('U') => {
                 // Undock a payload from a carrier.
                 let candidates: Vec<usize> = self.game.spacecraft.iter().enumerate()
@@ -766,7 +768,7 @@ mod market_discovery_render_tests {
         let contract = |id: u64, name: &str, kg: f64| Contract {
             id: ContractId(id), name: name.into(), destination: "leo".into(), payload_kg: kg,
             payment: 5_000_000.0, deadline: game.date.add_days(90), status: ContractStatus::Accepted,
-            market_id: MARKET_SMALLSAT, campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
+            market_id: MARKET_SMALLSAT, campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None, collect: None,
         };
         game.player_company.active_contracts.push(contract(1, "Featherweight to LEO", 100.0));
         game.player_company.active_contracts.push(contract(2, "Anvil to LEO", cap * 3.0));
@@ -1152,7 +1154,7 @@ mod contract_table_render_tests {
             campaign_id: None,
             bid_deadline: Some(game.date.add_days(5)),
             budget_ceiling: 50_000_000.0,
-            player_bid: None, itinerary: None,
+            player_bid: None, itinerary: None, collect: None,
         });
         let expected = game.bid_basis(0).suggested.expect("a capable design suggests a price");
 
@@ -1199,7 +1201,7 @@ mod contract_table_render_tests {
             campaign_id: None,
             bid_deadline: None,
             budget_ceiling: 0.0,
-            player_bid: None, itinerary: None,
+            player_bid: None, itinerary: None, collect: None,
         }).collect()
     }
 

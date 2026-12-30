@@ -80,6 +80,10 @@ pub struct Contract {
     /// a dwell there, then on to `destination`. `None` for a delivery.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub itinerary: Option<Itinerary>,
+    /// Set when the cargo is not handed over on the ground but collected
+    /// out there (28_2_DOCKING_AND_CARGO.md §3.3): `payload_kg` of it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub collect: Option<crate::cargo::Collect>,
 }
 
 /// A stop on the way: the vehicle goes to `via`, holds `dwell_days`
@@ -228,7 +232,7 @@ pub mod test_support {
             campaign_id: None,
             bid_deadline: Some(GameDate { year: 2001, month: 6, day: 1 }),
             budget_ceiling: 24_000_000.0,
-            player_bid: None, itinerary: None,
+            player_bid: None, itinerary: None, collect: None,
         }
     }
 }

@@ -16,7 +16,7 @@ fn push_contract(gs: &mut GameState, id: u64, destination: &str) -> usize {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None, itinerary: None,
+        player_bid: None, itinerary: None, collect: None,
     });
     gs.player_company.active_contracts.len() - 1
 }
@@ -202,7 +202,7 @@ fn a_payload_loss_at_deploy_forfeits_the_contract() {
         id: crate::contract::ContractId(7), name: "Smallsat".into(), destination: "leo".into(),
         payload_kg: 10.0, payment: 10_000_000.0, deadline: GameDate::new(2005, 1, 1),
         status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
-        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
+        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None, collect: None,
     });
     let money = gs.player_company.money;
     let (dest, payloads) = gs.build_launch_payloads(&[0], &[]).unwrap();
@@ -243,7 +243,7 @@ fn landing_flaws_roll_on_the_way_down() {
         id: crate::contract::ContractId(id), name: "Lander".into(), destination: "lunar_surface".into(),
         payload_kg: 10.0, payment: 10_000_000.0, deadline: GameDate::new(2005, 1, 1),
         status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
-        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
+        campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None, collect: None,
     };
     // `landing`: the top stage's landing burn, its engine's thrust and
     // cycle. The fixture's 100 kN gas-generator upper engine cannot be
@@ -443,6 +443,7 @@ fn a_return_contract_pays_on_landing() {
         status: crate::contract::ContractStatus::Accepted, market_id: crate::contract::MarketId::default(),
         campaign_id: None, bid_deadline: None, budget_ceiling: 0.0, player_bid: None,
         itinerary: Some(Itinerary { via: crate::location::LocationId::of("leo"), dwell_days: dwell }),
+        collect: None,
     };
     gs.player_company.active_contracts.push(foundry(7, 5));
     gs.player_company.active_contracts.push(foundry(8, 9));

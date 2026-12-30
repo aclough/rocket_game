@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance_config::BalanceConfig;
+use crate::cargo::Collect;
 use crate::edl::{EntryVerdict, LandingVerdict};
 use crate::location::{LocationId, DELTA_V_MAP};
 use crate::rocket::{Rocket, RocketDesign};
@@ -48,17 +49,42 @@ pub struct Role {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContractSlotId(pub usize);
 
+/// How the cargo of a slot comes aboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotStart {
+    /// Handed over on the ground and packed on this role.
+    Aboard(RoleId),
+    /// Collected out there by a `Load` (28_2_DOCKING_AND_CARGO.md §3.2).
+    Collected(Collect),
+}
+
 /// Room in a script for a customer's cargo (28_1_MISSIONS_TAB.md §5).
 /// A script is flown again and a contract is not, so which contract
 /// fills the slot is picked when the script is launched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContractSlot {
     pub name: String,
-    /// The role it is packed on, on the ground, and stays on until it
-    /// is delivered.
-    pub aboard: RoleId,
-    /// The mass the dry run assumes while no contract is picked, kg.
+    pub start: SlotStart,
+    /// The mass the dry run assumes while no contract is picked, kg —
+    /// and what is loaded of a collected cargo flown with none.
     pub planning_kg: f64,
+}
+
+impl ContractSlot {
+    /// The role it is packed on, if it is cargo from the ground.
+    pub fn packed_on(&self) -> Option<RoleId> {
+        match self.start {
+            SlotStart::Aboard(role) => Some(role),
+            SlotStart::Collected(_) => None,
+        }
+    }
+
+    pub fn collected(&self) -> Option<Collect> {
+        match self.start {
+            SlotStart::Aboard(_) => None,
+            SlotStart::Collected(c) => Some(c),
+        }
+    }
 }
 
 /// One thing the mission does.
@@ -81,15 +107,35 @@ pub enum Step {
     /// which must be where its contract wants it. Nothing happens for a
     /// slot flown empty.
     Deliver { slot: ContractSlotId },
+    /// `who` takes a collected slot's cargo aboard, where it is found:
+    /// once per slot, at once and for nothing.
+    Load { slot: ContractSlotId, who: RoleId },
+    /// The slot's cargo moves to `to`, docked with whatever has it.
+    Transfer { slot: ContractSlotId, to: RoleId },
 }
 
 impl Step {
     /// Whether the step is about `role`.
     fn names(&self, role: RoleId) -> bool {
         match *self {
-            Step::Fly { who, .. } | Step::Abandon { who } => who == role,
+            Step::Fly { who, .. } | Step::Abandon { who } | Step::Load { who, .. } | Step::Transfer { to: who, .. } => who == role,
             Step::Release { carrier: a, who: b } | Step::Dock { who: a, onto: b } => a == role || b == role,
             Step::Wait { .. } | Step::Deliver { .. } => false,
+        }
+    }
+
+    /// The slot whose cargo the step handles.
+    fn slot(&self) -> Option<ContractSlotId> {
+        match *self {
+            Step::Deliver { slot } | Step::Load { slot, .. } | Step::Transfer { slot, .. } => Some(slot),
+            _ => None,
+        }
+    }
+
+    fn slot_mut(&mut self) -> Option<&mut ContractSlotId> {
+        match self {
+            Step::Deliver { slot } | Step::Load { slot, .. } | Step::Transfer { slot, .. } => Some(slot),
+            _ => None,
         }
     }
 }
@@ -173,21 +219,32 @@ impl MissionScript {
             if !(slot.planning_kg.is_finite() && slot.planning_kg >= 0.0) {
                 problems.push(format!("{} has no sensible planning mass", slot.name));
             }
-            if slot.aboard.0 >= n {
-                problems.push(format!("{} is aboard a role that does not exist", slot.name));
-            } else if self.root_carrier(slot.aboard).is_some_and(|r| self.roles[r.0].start == RoleStart::Parked) {
-                // Customers hand their cargo over on the ground.
-                problems.push(format!("{} is aboard {}, which does not start on the ground", slot.name, self.role_name(slot.aboard)));
+            match slot.start {
+                SlotStart::Aboard(on) if on.0 >= n => {
+                    problems.push(format!("{} is aboard a role that does not exist", slot.name));
+                }
+                SlotStart::Aboard(on) if self.root_carrier(on).is_some_and(|r| self.roles[r.0].start == RoleStart::Parked) => {
+                    // Customers hand their cargo over on the ground.
+                    problems.push(format!("{} is aboard {}, which does not start on the ground", slot.name, self.role_name(on)));
+                }
+                SlotStart::Collected(c) if !c.from.cargo_offered().contains(&c.kind) => {
+                    problems.push(format!("there is no {} on {}", c.kind.name(), c.from.location().display_name));
+                }
+                _ => {}
+            }
+            let loads = self.steps.iter().filter(|s| matches!(s, Step::Load { slot, .. } if slot.0 == i)).count();
+            if loads > 0 && slot.collected().is_none() {
+                problems.push(format!("{} is aboard from the start and cannot be loaded", slot.name));
+            } else if loads > 1 {
+                problems.push(format!("{} is loaded twice", slot.name));
             }
         }
         for (i, step) in self.steps.iter().enumerate() {
-            if let Step::Deliver { slot } = step {
-                if slot.0 >= self.contracts.len() {
-                    problems.push(format!("step {} names a contract slot that does not exist", i + 1));
-                }
+            if step.slot().is_some_and(|s| s.0 >= self.contracts.len()) {
+                problems.push(format!("step {} names a contract slot that does not exist", i + 1));
             }
             let named: &[RoleId] = match step {
-                Step::Fly { who, .. } | Step::Abandon { who } => &[*who],
+                Step::Fly { who, .. } | Step::Abandon { who } | Step::Load { who, .. } | Step::Transfer { to: who, .. } => &[*who],
                 Step::Release { carrier, who } => &[*carrier, *who],
                 Step::Dock { who, onto } => &[*who, *onto],
                 Step::Wait { .. } | Step::Deliver { .. } => &[],
@@ -239,7 +296,7 @@ impl MissionScript {
         if let Some(r) = self.roles.iter().find(|r| r.start == RoleStart::CarriedBy(id)) {
             return Err(format!("{name} is carrying {}", r.name));
         }
-        if let Some(s) = self.contracts.iter().find(|s| s.aboard == id) {
+        if let Some(s) = self.contracts.iter().find(|s| s.packed_on() == Some(id)) {
             return Err(format!("{name} is carrying {}", s.name));
         }
         self.roles.remove(id.0);
@@ -250,11 +307,13 @@ impl MissionScript {
             }
         }
         for slot in &mut self.contracts {
-            follow(&mut slot.aboard);
+            if let SlotStart::Aboard(on) = &mut slot.start {
+                follow(on);
+            }
         }
         for step in &mut self.steps {
             match step {
-                Step::Fly { who, .. } | Step::Abandon { who } => follow(who),
+                Step::Fly { who, .. } | Step::Abandon { who } | Step::Load { who, .. } | Step::Transfer { to: who, .. } => follow(who),
                 Step::Release { carrier: a, who: b } | Step::Dock { who: a, onto: b } => {
                     follow(a);
                     follow(b);
@@ -265,17 +324,20 @@ impl MissionScript {
         Ok(())
     }
 
-    /// Take a contract slot out, if no step delivers it.
+    /// Take a contract slot out, if no step handles it.
     pub fn remove_slot(&mut self, id: ContractSlotId) -> Result<(), String> {
-        if let Some(i) = self.steps.iter().position(|s| *s == Step::Deliver { slot: id }) {
-            return Err(format!("{} is delivered by step {}", self.slot_name(id), i + 1));
+        if let Some(i) = self.steps.iter().position(|s| s.slot() == Some(id)) {
+            let done = match self.steps[i] {
+                Step::Load { .. } => "loaded",
+                Step::Transfer { .. } => "transferred",
+                _ => "delivered",
+            };
+            return Err(format!("{} is {done} by step {}", self.slot_name(id), i + 1));
         }
         self.contracts.remove(id.0);
         for step in &mut self.steps {
-            if let Step::Deliver { slot } = step {
-                if slot.0 > id.0 {
-                    slot.0 -= 1;
-                }
+            if let Some(slot) = step.slot_mut().filter(|s| s.0 > id.0) {
+                slot.0 -= 1;
             }
         }
         Ok(())
@@ -290,6 +352,8 @@ impl MissionScript {
             Step::Wait { days } => format!("Wait     {days} days"),
             Step::Abandon { who } => format!("Abandon  {}", self.role_name(*who)),
             Step::Deliver { slot } => format!("Deliver  {}", self.slot_name(*slot)),
+            Step::Load { slot, who } => format!("Load     {} aboard {}", self.slot_name(*slot), self.role_name(*who)),
+            Step::Transfer { slot, to } => format!("Transfer {} to {}", self.slot_name(*slot), self.role_name(*to)),
         }
     }
 }
@@ -326,6 +390,10 @@ pub struct RoleRun {
 pub struct SlotRun {
     /// `None` for a slot flown empty.
     pub contract: Option<crate::contract::ContractId>,
+    /// The role its cargo is on, as the script has it so far; `None`
+    /// before it is loaded.
+    #[serde(default)]
+    pub aboard: Option<RoleId>,
     /// Why the last flight that carried the cargo came up short, if it
     /// did: the flight that brings it to its destination decides the
     /// pay (28_1_MISSIONS_TAB.md §5.2), and a parked vehicle no longer
@@ -446,6 +514,14 @@ pub enum StepProblem {
     CannotLand { role: RoleId, to: LocationId, verdict: LandingVerdict },
     /// The vehicle meets air it has no shield for.
     NoShield { role: RoleId, to: LocationId },
+    /// `Load` somewhere other than where the cargo is found.
+    NotFoundHere { slot: ContractSlotId, at: LocationId, from: LocationId },
+    /// Collected cargo that is on nothing: not loaded yet, or delivered.
+    NotLoaded { slot: ContractSlotId },
+    /// `Transfer` between two roles that are not docked together.
+    NotDocked { role: RoleId, other: RoleId },
+    /// `Transfer` to the role that has it.
+    AlreadyOn { slot: ContractSlotId, role: RoleId },
     /// `Deliver` of cargo that has been delivered already.
     Delivered { slot: ContractSlotId },
     /// `Deliver` somewhere other than where the contract wants it.
@@ -479,6 +555,11 @@ impl StepProblem {
             StepProblem::CannotLand { role, to, verdict } =>
                 format!("{} cannot land on {}: {}", name(role), place(to), verdict.summary()),
             StepProblem::NoShield { role, to } => format!("{} has no heat shield for {}", name(role), place(to)),
+            StepProblem::NotFoundHere { slot, at, from } =>
+                format!("{} is collected at {}, not {}", script.slot_name(*slot), place(from), place(at)),
+            StepProblem::NotLoaded { slot } => format!("{} is not aboard anything at this point", script.slot_name(*slot)),
+            StepProblem::NotDocked { role, other } => format!("{} is not docked with {}", name(role), name(other)),
+            StepProblem::AlreadyOn { slot, role } => format!("{} is on {} already", script.slot_name(*slot), name(role)),
             StepProblem::Delivered { slot } => format!("{} has been delivered already", script.slot_name(*slot)),
             StepProblem::WrongPlace { slot, at, wanted } =>
                 format!("{} is at {}, and is wanted at {}", script.slot_name(*slot), place(at), place(wanted)),
@@ -538,7 +619,7 @@ struct RoleState {
     design: RocketDesign,
     rocket: Rocket,
     at: Whereabouts,
-    /// Contract cargo it carries itself.
+    /// Cargo it carries itself, by slot.
     cargo: Vec<(ContractSlotId, SlotCargo)>,
 }
 
@@ -660,7 +741,7 @@ fn set_up(script: &MissionScript, vehicles: &[Option<RoleVehicle>], cargo: &[Opt
             },
         };
         let cargo = script.contracts.iter().zip(cargo).enumerate()
-            .filter(|(_, (slot, _))| slot.aboard == RoleId(i))
+            .filter(|(_, (slot, _))| slot.packed_on() == Some(RoleId(i)))
             .filter_map(|(s, (_, cargo))| cargo.map(|c| (ContractSlotId(s), c)))
             .collect();
         roles.push(RoleState { design: vehicle.design.clone(), rocket: vehicle.rocket.clone(), at, cargo });
@@ -712,10 +793,13 @@ impl Stand {
     /// Where the slot's cargo could be delivered now: where the free
     /// vehicle it is on is. `None` when it is on no such vehicle.
     pub fn deliverable_at(&self, slot: ContractSlotId) -> Option<LocationId> {
-        self.roles.iter().find(|r| r.cargo.iter().any(|(s, _)| *s == slot)).and_then(|r| match r.at {
-            Whereabouts::At(at) => Some(at),
-            _ => None,
-        })
+        holder(&self.roles, slot).and_then(|r| free_at(&self.roles, r).ok())
+    }
+
+    /// The roles the slot's cargo could be moved to now.
+    pub fn transferable_to(&self, slot: ContractSlotId) -> Vec<RoleId> {
+        let Some(from) = holder(&self.roles, slot) else { return Vec::new() };
+        self.roles().filter(|to| docked_pair(&self.roles, from, *to).is_ok()).collect()
     }
 
     /// The flight `who` would make from here to every other place.
@@ -738,6 +822,24 @@ fn load_kg(roles: &[RoleState], carrier: RoleId) -> f64 {
         .filter(|(_, r)| r.at == Whereabouts::Aboard(carrier))
         .map(|(i, r)| r.rocket.attached_mass_kg(&r.design) + load_kg(roles, RoleId(i)))
         .fold(0.0, |sum, kg| sum + kg)
+}
+
+/// The role that has the slot's cargo in its own hold.
+fn holder(roles: &[RoleState], slot: ContractSlotId) -> Option<RoleId> {
+    roles.iter().position(|r| r.cargo.iter().any(|(s, _)| *s == slot)).map(RoleId)
+}
+
+/// Whether two roles are docked, one aboard the other and that one free
+/// to act.
+fn docked_pair(roles: &[RoleState], a: RoleId, b: RoleId) -> Result<(), StepProblem> {
+    let carrier = if roles[a.0].at == Whereabouts::Aboard(b) {
+        b
+    } else if roles[b.0].at == Whereabouts::Aboard(a) {
+        a
+    } else {
+        return Err(StepProblem::NotDocked { role: a, other: b });
+    };
+    free_at(roles, carrier).map(|_| ())
 }
 
 /// The first of a docking pair with no port to dock with.
@@ -819,19 +921,53 @@ fn run_step(
             if cargo.get(slot.0).copied().flatten().is_none() {
                 return StepReport::default();
             }
-            let who = script.contracts[slot.0].aboard;
+            let Some(who) = holder(roles, slot) else {
+                return problem(match script.contracts[slot.0].start {
+                    SlotStart::Aboard(_) => StepProblem::Delivered { slot },
+                    SlotStart::Collected(_) => StepProblem::NotLoaded { slot },
+                });
+            };
             let at = match free_at(roles, who) {
                 Ok(at) => at,
                 Err(p) => return problem(p),
             };
             let aboard = &mut roles[who.0].cargo;
-            let Some(i) = aboard.iter().position(|(s, _)| *s == slot) else {
-                return problem(StepProblem::Delivered { slot });
-            };
+            let i = aboard.iter().position(|(s, _)| *s == slot).expect("it holds it");
             if let Some(wanted) = aboard[i].1.destination.filter(|d| *d != at) {
                 return problem(StepProblem::WrongPlace { slot, at, wanted });
             }
             aboard.remove(i);
+            StepReport::default()
+        }
+        Step::Load { slot, who } => {
+            let (Some(collect), Some(load)) = (script.contracts[slot.0].collected(), cargo.get(slot.0).copied().flatten()) else {
+                return StepReport::default();
+            };
+            match free_at(roles, who) {
+                Ok(at) if at == collect.from => {
+                    roles[who.0].cargo.push((slot, load));
+                    StepReport::default()
+                }
+                Ok(at) => problem(StepProblem::NotFoundHere { slot, at, from: collect.from }),
+                Err(p) => problem(p),
+            }
+        }
+        Step::Transfer { slot, to } => {
+            if cargo.get(slot.0).copied().flatten().is_none() {
+                return StepReport::default();
+            }
+            let Some(from) = holder(roles, slot) else {
+                return problem(StepProblem::NotLoaded { slot });
+            };
+            if from == to {
+                return problem(StepProblem::AlreadyOn { slot, role: to });
+            }
+            if let Err(p) = docked_pair(roles, from, to) {
+                return problem(p);
+            }
+            let i = roles[from.0].cargo.iter().position(|(s, _)| *s == slot).expect("it holds it");
+            let moved = roles[from.0].cargo.remove(i);
+            roles[to.0].cargo.push(moved);
             StepReport::default()
         }
     }
@@ -980,6 +1116,31 @@ pub(crate) mod tests {
         s.docking_port = Some(DockingPort { mass_kg: b.docking.port_mass_kg });
         s.fit_edl(0.0, &b.edl, &b.bodies);
         design(3, "LEM", vec![s])
+    }
+
+    /// LEO to an asteroid and home through the air, under a canopy.
+    pub(crate) fn returner() -> RocketDesign {
+        let b = bal();
+        let mut s = stage(5, "Returner", 200_000.0, 345.0, 1, 60_000.0, 3_500.0);
+        s.heat_shield = Some(HeatShield { rating: EntryRating::AsteroidReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+        s.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+        s.docking_port = Some(DockingPort { mass_kg: b.docking.port_mass_kg });
+        s.propellant_mass_kg = 0.0;
+        s.fit_edl(200.0, &b.edl, &b.bodies);
+        s.propellant_mass_kg = 60_000.0;
+        design(5, "Returner", vec![s])
+    }
+
+    /// Down to an asteroid and back up, where little is needed.
+    pub(crate) fn hopper() -> RocketDesign {
+        let b = bal();
+        let mut s = stage(6, "Hopper", 2_000.0, 300.0, 1, 200.0, 300.0);
+        s.engine.cycle = EngineCycle::PressureFed;
+        s.landing = Some(LandingBurn { engines: 1, on: loc("bennu_surface"), flyback: None });
+        s.legs = Some(Legs { mass_kg: 0.0 });
+        s.docking_port = Some(DockingPort { mass_kg: b.docking.port_mass_kg });
+        s.fit_edl(100.0, &b.edl, &b.bodies);
+        design(6, "Hopper", vec![s])
     }
 
     fn role(name: &str, id: u64, start: RoleStart) -> Role {

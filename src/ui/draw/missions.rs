@@ -2,7 +2,7 @@
 //! dialogs (28_1_MISSIONS_TAB.md §2, §6).
 
 use super::*;
-use crate::mission::{Bound, DryRun, MissionRun, MissionScript, RoleId, RoleStart, RunState};
+use crate::mission::{Bound, ContractSlot, DryRun, MissionRun, MissionScript, RoleId, RoleStart, RunState, SlotStart};
 use crate::ui::{EditorPane, EditorSub, MissionLaunchState, Planning, ScriptEditorState};
 
 fn dim() -> Style {
@@ -92,6 +92,14 @@ fn hardware_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<L
     lines.into_iter().map(Line::from).collect()
 }
 
+/// What a slot carries and how it comes aboard.
+fn slot_words(script: &MissionScript, slot: &ContractSlot) -> String {
+    match slot.start {
+        SlotStart::Aboard(on) => format!("cargo on {}", script.role(on).map_or("?", |r| r.name.as_str())),
+        SlotStart::Collected(c) => format!("{} from {}", c.kind.name(), c.from.location().display_name),
+    }
+}
+
 /// A saved script: roles, slots, hardware, steps with margins.
 fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Line<'static>> {
     let (dry, missing) = match game.planning_dry_run(script) {
@@ -115,8 +123,7 @@ fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Lin
         lines.push(Line::from(format!("  {} ({design}, {})", role.name, start_words(script, role.start))));
     }
     for slot in &script.contracts {
-        let on = script.role(slot.aboard).map_or("?", |r| r.name.as_str());
-        lines.push(Line::from(format!("  {} (contract cargo on {on}, planned at {})", slot.name, format_mass(slot.planning_kg))));
+        lines.push(Line::from(format!("  {} ({}, planned at {})", slot.name, slot_words(script, slot), format_mass(slot.planning_kg))));
     }
     lines.extend(hardware_lines(game, script, width));
     lines.push(Line::from(""));
@@ -230,6 +237,7 @@ pub(super) fn draw_mission_run_modal(frame: &mut Frame, app: &App, run: &Mission
     }
     for (slot, filled) in run.script.contracts.iter().zip(&run.contracts) {
         let cargo = match filled.contract {
+            None if slot.collected().is_some() => "for no contract".to_string(),
             None => "flown empty".to_string(),
             Some(id) => game.player_company.active_contracts.iter().find(|c| c.id == id)
                 .map_or("closed".to_string(), |c| format!("{}, due {}", c.name, c.deadline)),
@@ -278,7 +286,10 @@ pub(super) fn draw_mission_launch_modal(frame: &mut Frame, app: &App, state: &Mi
     }
     for p in &state.contracts {
         let choice = p.choice().and_then(|id| game.player_company.active_contracts.iter().find(|c| c.id == id))
-            .map_or("empty".to_string(), |c| format!(
+            .map_or_else(|| match script.contracts[p.what.0].collected() {
+                Some(_) => format!("no contract, {} of our own", format_mass(script.contracts[p.what.0].planning_kg)),
+                None => "empty".to_string(),
+            }, |c| format!(
                 "{}, {}, {}, due {}", c.name, format_mass(c.payload_kg), format_money(c.payment), c.deadline,
             ));
         pick(&mut lines, &script.contracts[p.what.0].name, choice);
@@ -351,8 +362,7 @@ pub(super) fn draw_script_editor(frame: &mut Frame, app: &App, state: &ScriptEdi
         entry(&mut left, i, &role.name, format!("{design}, {start}"));
     }
     for (i, slot) in script.contracts.iter().enumerate() {
-        let on = script.role(slot.aboard).map_or("?", |r| r.name.as_str());
-        entry(&mut left, script.roles.len() + i, &slot.name, format!("cargo on {on}, {}", format_mass(slot.planning_kg)));
+        entry(&mut left, script.roles.len() + i, &slot.name, format!("{}, {}", slot_words(script, slot), format_mass(slot.planning_kg)));
     }
     if left.is_empty() {
         left.push(Line::from("  No roles yet: [A]"));
@@ -431,6 +441,8 @@ pub(super) fn draw_script_editor_sub(frame: &mut Frame, state: &ScriptEditorStat
                 ("F", "Fly", "launch, fly on, or land"),
                 ("R", "Release", "let go of a vehicle that is aboard"),
                 ("D", "Dock", "take a vehicle aboard"),
+                ("L", "Load", "collect cargo where it is found"),
+                ("T", "Transfer", "move cargo between docked vehicles"),
                 ("V", "Deliver", "hand over a contract's cargo"),
                 ("W", "Wait", "days in place"),
                 ("B", "Abandon", "leave a vehicle behind"),

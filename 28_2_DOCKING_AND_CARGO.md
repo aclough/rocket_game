@@ -275,3 +275,21 @@ like any other. Decisions on the way:
   full, not the one-in-ten chance other modifications have. Otherwise
   every design from before ports would have had a nearly perfect one.
   Taking the port off takes its flaws with it.
+
+**Step 3 (cargo)** done. Lunar regolith, asteroid regolith (Bennu, Eros)
+and Mars soil can be collected, moved between docked vehicles and
+delivered, in a mission or by hand; the sample return at the top of this
+plan flies to payment in a test. No contract asks for any yet. Decisions
+on the way:
+
+- In the editor `[C]` on the left offers the places next to the roles,
+  and `Load` and `Transfer` are `[L]` and `[T]` among the steps. On the
+  Launches tab `[L]` was taken, so it is `[C]` Collect and `[T]`
+  Transfer, with putting cargo off at the end of the `[T]` list.
+- Only collected cargo can be put off, not a customer's satellite.
+- The deploy flaws do not roll for collected cargo, which is carried off
+  and not deployed. A touchdown that wrecks the payload does wreck it,
+  and the contract stays open.
+- Your own cargo is gone when it lands on Earth. A `Deliver` of it
+  anywhere else puts it off there.
+- Saves are version 12.

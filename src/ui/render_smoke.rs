@@ -203,6 +203,15 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
         ("dock large", InputMode::DockSelectLarge { small_idx: 0, candidates: vec![1], selected: 0 }),
         ("undock carrier", InputMode::UndockSelectCarrier { candidates: vec![0], selected: 0 }),
         ("undock payload", InputMode::UndockSelectPayload { carrier_idx: 0, payload_indices: vec![0], selected: 0 }),
+        ("cargo pick", InputMode::CargoPick {
+            title: "Transfer Cargo", selected: 0, rows: vec![crate::ui::CargoRow {
+                label: "asteroid regolith (60 kg): Hopper → Returner".into(),
+                action: crate::ui::CargoAction::PutOff { spacecraft: 0, docked: None, item: 0 },
+            }],
+        }),
+        ("cargo mass", InputMode::CargoMass {
+            spacecraft: 0, kind: crate::cargo::CargoKind::LunarRegolith, buffer: "60".into(),
+        }),
         ("fly destination", InputMode::FlySelectDestination {
             spacecraft_index: 0,
             destinations: vec![("gto".into(), "Geostationary Transfer".into(), 2_440.0)],

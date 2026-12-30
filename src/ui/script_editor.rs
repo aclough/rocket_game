@@ -6,11 +6,12 @@
 use super::text_field::{edit_text_field, FieldEdit, FieldKind};
 use super::*;
 use crate::game_state::SpacecraftId;
+use crate::cargo::Collect;
 use crate::location::LocationId;
 use crate::rocket::RocketDesign;
 use crate::mission::{
-    planning_run, stand_after, ContractSlot, ContractSlotId, DryRun, MissionScript, Role, RoleId, RoleStart, RoleVehicle, Stand,
-    Step, StepProblem, Whereabouts,
+    planning_run, stand_after, ContractSlot, ContractSlotId, DryRun, MissionScript, Role, RoleId, RoleStart, RoleVehicle, SlotStart,
+    Stand, Step, StepProblem, Whereabouts,
 };
 use crate::rocket_project::RocketProjectId;
 
@@ -93,8 +94,8 @@ pub enum PickAction {
     /// How it starts. No role adds one; no design draws one.
     Start(Option<RoleId>, Option<RocketProjectId>, RoleStart),
     Plan(RoleId, Planning),
-    /// A new slot, on this role.
-    SlotAboard(RoleId),
+    /// A new slot, its cargo coming aboard this way.
+    NewSlot(SlotStart),
     SlotMass(ContractSlotId, f64),
     TypeSlotMass(ContractSlotId),
     /// This vehicle flies; now where.
@@ -332,15 +333,23 @@ impl ScriptEditorState {
         None
     }
 
-    fn pick_slot_role(&mut self) -> Option<String> {
-        let rows = (0..self.script.roles.len()).map(RoleId).filter(|r| self.script.starts_on_ground(*r))
-            .map(|r| PickRow::new(self.role_name(r), "", PickAction::SlotAboard(r))).collect();
-        self.open("Cargo aboard which role?", rows, "Cargo needs a role that starts on the ground")
+    /// Packed on a role on the ground, or collected at any of the places
+    /// that have something.
+    fn pick_slot_start(&mut self) -> Option<String> {
+        let mut rows: Vec<PickRow> = (0..self.script.roles.len()).map(RoleId).filter(|r| self.script.starts_on_ground(*r))
+            .map(|r| PickRow::new(self.role_name(r), "packed on the ground", PickAction::NewSlot(SlotStart::Aboard(r)))).collect();
+        rows.extend(DELTA_V_MAP.locations().iter().map(|l| LocationId::of(l.id)).flat_map(|from| {
+            from.cargo_offered().iter().map(move |&kind| PickRow::new(
+                format!("Collected at {}", from.location().display_name), kind.name(),
+                PickAction::NewSlot(SlotStart::Collected(Collect { kind, from })),
+            ))
+        }));
+        self.open("Cargo aboard which role, or from where?", rows, "")
     }
 
     fn pick_slot_mass(&mut self, game: &GameState, slot: ContractSlotId) -> Option<String> {
         let mut rows = vec![PickRow::new("Type a mass", "", PickAction::TypeSlotMass(slot))];
-        rows.extend(game.contracts_free_for_missions().into_iter()
+        rows.extend(game.contracts_free_for_slot(&self.script.contracts[slot.0]).into_iter()
             .filter_map(|id| game.player_company.active_contracts.iter().find(|c| c.id == id))
             .map(|c| PickRow::new(format!("As {}", c.name), format!("{:.0} kg", c.payload_kg), PickAction::SlotMass(slot, c.payload_kg))));
         self.open(format!("Plan {} at what mass?", self.script.contracts[slot.0].name), rows, "")
@@ -436,6 +445,35 @@ impl ScriptEditorState {
         self.open("Deliver what?", rows, "No contract cargo is on a free vehicle at this point")
     }
 
+    fn pick_load(&mut self, game: &GameState) -> Option<String> {
+        let stand = self.stand(game)?;
+        let mut rows = Vec::new();
+        for (i, slot) in self.script.contracts.iter().enumerate() {
+            let Some(collect) = slot.collected() else { continue };
+            let slot_id = ContractSlotId(i);
+            // Once per slot, anywhere in the script.
+            if self.script.steps.iter().any(|s| matches!(s, Step::Load { slot, .. } if *slot == slot_id)) {
+                continue;
+            }
+            rows.extend(stand.roles().filter(|r| stand.whereabouts(*r) == Whereabouts::At(collect.from)).map(|r| PickRow::new(
+                format!("{} aboard {}", slot.name, self.role_name(r)), format!("at {}", collect.from.location().display_name),
+                PickAction::Step(Step::Load { slot: slot_id, who: r }),
+            )));
+        }
+        self.open("Load what?", rows, "No vehicle is where cargo still to be loaded is found: add the cargo with [←] then [C]")
+    }
+
+    fn pick_transfer(&mut self, game: &GameState) -> Option<String> {
+        let stand = self.stand(game)?;
+        let rows = (0..self.script.contracts.len()).map(ContractSlotId).flat_map(|slot| {
+            stand.transferable_to(slot).into_iter().map(move |to| (slot, to))
+        }).map(|(slot, to)| PickRow::new(
+            format!("{} to {}", self.script.contracts[slot.0].name, self.role_name(to)), "",
+            PickAction::Step(Step::Transfer { slot, to }),
+        )).collect();
+        self.open("Transfer what?", rows, "No cargo is on a vehicle docked with another at this point")
+    }
+
     // ── What a pick or a typed value does ───────────────────────────
 
     fn add_step(&mut self, step: Step) {
@@ -471,9 +509,12 @@ impl ScriptEditorState {
                 }
             }
             PickAction::Plan(role, planning) => self.planning[role.0] = planning,
-            PickAction::SlotAboard(aboard) => {
-                let name = self.unused_name("Payload");
-                self.script.contracts.push(ContractSlot { name, aboard, planning_kg: 1_000.0 });
+            PickAction::NewSlot(start) => {
+                let (name, planning_kg) = match start {
+                    SlotStart::Aboard(_) => ("Payload", 1_000.0),
+                    SlotStart::Collected(_) => ("Sample", 100.0),
+                };
+                self.script.contracts.push(ContractSlot { name: self.unused_name(name), start, planning_kg });
                 self.left = self.left_rows() - 1;
                 return self.pick_slot_mass(game, ContractSlotId(self.script.contracts.len() - 1));
             }
@@ -562,7 +603,7 @@ impl ScriptEditorState {
                 cursor_down(&mut self.left, rows);
             }
             (KeyCode::Char('a' | 'A'), ..) => return self.pick_design(game, None),
-            (KeyCode::Char('c' | 'C'), ..) => return self.pick_slot_role(),
+            (KeyCode::Char('c' | 'C'), ..) => return self.pick_slot_start(),
             (KeyCode::Enter, Some(role), _) => return self.pick_design(game, Some(role)),
             (KeyCode::Enter, _, Some(slot)) => return self.pick_slot_mass(game, slot),
             (KeyCode::Char('s' | 'S'), Some(role), _) => {
@@ -639,6 +680,8 @@ impl ScriptEditorState {
             }
             'b' => self.pick_abandon(game),
             'v' => self.pick_delivery(game),
+            'l' => self.pick_load(game),
+            't' => self.pick_transfer(game),
             _ => None,
         }
     }
@@ -741,7 +784,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game_state::tests::missions::{apollo, tug_again, tug_and_comsat};
+    use crate::game_state::tests::missions::{apollo, sample_return, tug_again, tug_and_comsat};
     use crate::ui::modals::help_tests::render;
 
     fn app(game: GameState) -> App {
@@ -952,7 +995,7 @@ mod tests {
         s.roles.insert(0, Role { name: "Spare".into(), ..script.roles[0].clone() });
         let up = |r: RoleId| RoleId(r.0 + 1);
         s.roles[2].start = RoleStart::CarriedBy(RoleId(1));
-        s.contracts[0].aboard = up(s.contracts[0].aboard);
+        s.contracts[0].start = SlotStart::Aboard(up(s.contracts[0].packed_on().unwrap()));
         for step in &mut s.steps {
             match step {
                 Step::Fly { who, .. } | Step::Abandon { who } => *who = up(*who),
@@ -1017,5 +1060,46 @@ mod tests {
         type_keys(&mut app, "⎋⎋");
         assert_eq!(app.game.player_company.mission_scripts.len(), 1);
         assert!(matches!(app.input_mode, InputMode::Normal));
+    }
+
+    /// The cargo half of a sample return written at the keyboard: a
+    /// slot from a place, a `Load` offered only there, a `Transfer` only
+    /// once docked.
+    #[test]
+    fn a_sample_is_collected_at_the_keyboard() {
+        let (mut game, mut wanted) = sample_return();
+        let whole = wanted.clone();
+        wanted.contracts.clear();
+        wanted.steps.truncate(6);
+        game.player_company.mission_scripts.push(wanted);
+        let mut app = app(game);
+        type_keys(&mut app, "⏎←c");
+        choose(&mut app, "Collected at Bennu Surface");
+        choose(&mut app, "As Bennu sample");
+        assert_eq!(state(&app).script.contracts[0].planning_kg, 60.0);
+        assert_eq!(state(&app).script.contracts[0].name, "Sample");
+        type_keys(&mut app, "→al");
+        assert!(app.status_message.as_deref().is_some_and(|m| m.starts_with("No vehicle is where")), "nobody is down there yet");
+        type_keys(&mut app, "↓↓↓↓↓al");
+        choose(&mut app, "Sample aboard Lander");
+        type_keys(&mut app, "at");
+        assert!(app.status_message.as_deref().is_some_and(|m| m.starts_with("No cargo is on")));
+        type_keys(&mut app, "al");
+        assert!(app.status_message.is_some(), "once per slot");
+        type_keys(&mut app, "af");
+        choose(&mut app, "Lander");
+        choose(&mut app, "Bennu Orbit");
+        type_keys(&mut app, "ad");
+        choose(&mut app, "Lander onto Tug");
+        type_keys(&mut app, "at");
+        choose(&mut app, "Sample to Tug");
+        assert_eq!(state(&app).script.steps, whole.steps[..10]);
+        assert!(state(&app).dry_run(&app.game).unwrap().closes());
+        for (w, h) in [(80, 24), (120, 40)] {
+            let screen = render(&app, w, h);
+            for text in ["asteroid regolith", "Transfer Sample to Tug"] {
+                assert!(screen.contains(text), "{text} missing at {w}:\n{screen}");
+            }
+        }
     }
 }

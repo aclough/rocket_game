@@ -3,6 +3,7 @@
 //! is an algorithm; see `mod.rs` for the searches over it.
 
 use super::*;
+use crate::cargo::CargoKind;
 
 // ─── Builder helpers for the inner-solar-system graph ────────────────
 // These are private to the module and exist so the long graph-construction
@@ -17,6 +18,14 @@ fn loc_orbit(
         aero_body: None, entry_speed_m_s: None,
     }
 }
+
+/// What can be collected where (28_2_DOCKING_AND_CARGO.md §3.1).
+pub(crate) const CARGO_OFFERED: &[(&str, &[CargoKind])] = &[
+    ("lunar_surface", &[CargoKind::LunarRegolith]),
+    ("eros_surface", &[CargoKind::AsteroidRegolith]),
+    ("bennu_surface", &[CargoKind::AsteroidRegolith]),
+    ("mars_surface", &[CargoKind::MarsSoil]),
+];
 
 /// Surfaces with open water to splash down in.
 pub(crate) const SURFACES_WITH_OCEANS: &[&str] = &["earth_surface"];

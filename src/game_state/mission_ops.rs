@@ -5,6 +5,7 @@
 //! the run stops and everything that survives is the player's.
 
 use super::*;
+use crate::cargo::LoadFor;
 use crate::contract::ContractId;
 use crate::flight::{contracts_aboard, Payload};
 use crate::launch::LaunchOutcome;
@@ -121,12 +122,12 @@ impl GameState {
             .map(|s| s.id).collect()
     }
 
-    /// Contracts a mission's slot could take: on the books, one way,
-    /// and not spoken for.
-    pub fn contracts_free_for_missions(&self) -> Vec<ContractId> {
+    /// Contracts a mission's slot could take: on the books, wanting
+    /// what the slot carries, one way, and not spoken for.
+    pub fn contracts_free_for_slot(&self, slot: &crate::mission::ContractSlot) -> Vec<ContractId> {
         let spoken_for = self.contracts_spoken_for();
         self.player_company.active_contracts.iter()
-            .filter(|c| c.itinerary.is_none() && !spoken_for.contains(&c.id))
+            .filter(|c| c.itinerary.is_none() && c.collect == slot.collected() && !spoken_for.contains(&c.id))
             .map(|c| c.id).collect()
     }
 
@@ -224,6 +225,14 @@ impl GameState {
                     .ok_or_else(|| format!("the contract for {} is not on the books", slot.name))?),
             };
             if let Some(c) = contract {
+                match (slot.collected(), c.collect) {
+                    (wanted, has) if wanted == has => {}
+                    (_, Some(has)) => return Err(format!(
+                        "{} wants {} from {}, which is not what {} collects",
+                        c.name, has.kind.name(), has.from.location().display_name, slot.name,
+                    )),
+                    (_, None) => return Err(format!("{} is handed over on the ground, not collected", c.name)),
+                }
                 if spoken_for.contains(&c.id) || slots.iter().any(|s| s.contract == id) {
                     return Err(format!("{} is already on its way or on a mission", c.name));
                 }
@@ -234,10 +243,14 @@ impl GameState {
                     .ok_or_else(|| format!("no step delivers {}", slot.name))?;
                 deadlines.push((step, c.name.clone(), c.deadline));
             }
-            cargo.push(contract.map(|c| SlotCargo {
-                kg: c.payload_kg, destination: Some(crate::location::LocationId::of(&c.destination)),
-            }));
-            slots.push(SlotRun { contract: id, partial: None });
+            cargo.push(match contract {
+                Some(c) => Some(SlotCargo {
+                    kg: c.payload_kg, destination: Some(crate::location::LocationId::of(&c.destination)),
+                }),
+                // Nobody's order: collected all the same, for the player.
+                None => slot.collected().map(|_| SlotCargo { kg: slot.planning_kg, destination: None }),
+            });
+            slots.push(SlotRun { contract: id, aboard: slot.packed_on(), partial: None });
         }
         // Does it close, with these?
         let pad = crate::location::LocationId::of("earth_surface");
@@ -423,18 +436,79 @@ impl GameState {
                 Ok(Progress::Next)
             }
             Step::Deliver { slot } => self.do_deliver(run, slot, events),
+            Step::Load { slot, who } => {
+                let Some(collect) = run.script.contracts[slot.0].collected() else { return Ok(Progress::Next) };
+                let sc = self.parked_role(run, who)?;
+                let load = match run.contracts[slot.0].contract {
+                    Some(id) => LoadFor::Contract(id),
+                    None => LoadFor::Own { kg: run.script.contracts[slot.0].planning_kg },
+                };
+                self.load_cargo(sc, collect.kind, load)?;
+                run.contracts[slot.0].aboard = Some(who);
+                Ok(Progress::Next)
+            }
+            Step::Transfer { slot, to } => self.do_transfer(run, slot, to),
         }
     }
 
-    fn do_deliver(&mut self, run: &MissionRun, slot: ContractSlotId, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
-        let SlotRun { contract: Some(id), partial } = &run.contracts[slot.0] else {
+    /// Where the slot's cargo is among the payloads of what carries it.
+    /// The player's own has no tag to go by, but one lot of the same is
+    /// as good as another.
+    fn slot_item(run: &MissionRun, slot: ContractSlotId, payloads: &[Payload]) -> Result<usize, String> {
+        let written = &run.script.contracts[slot.0];
+        payloads.iter().position(|p| match (run.contracts[slot.0].contract, written.collected()) {
+            (Some(id), _) => p.contract() == Some(id),
+            (None, Some(c)) => matches!(p, Payload::Cargo { kind, mass_kg, origin, contract: None }
+                if *kind == c.kind && *origin == c.from && *mass_kg == written.planning_kg),
+            (None, None) => false,
+        }).ok_or_else(|| format!("{} was lost", written.name))
+    }
+
+    fn do_transfer(&mut self, run: &mut MissionRun, slot: ContractSlotId, to: RoleId) -> Result<Progress, String> {
+        let written = &run.script.contracts[slot.0];
+        if run.contracts[slot.0].contract.is_none() && written.collected().is_none() {
             return Ok(Progress::Next); // flown empty
-        };
-        let name = run.script.slot_name(slot);
-        let carrier = self.parked_role(run, run.script.contracts[slot.0].aboard)?;
-        if !contracts_aboard(&self.spacecraft[carrier].payloads).contains(id) {
-            return Err(format!("{name} was lost"));
         }
+        let name = |r: RoleId| run.script.roles[r.0].name.as_str();
+        let from = run.contracts[slot.0].aboard.ok_or_else(|| format!("{} has not been loaded", written.name))?;
+        let (carrier, docked, down) = if run.roles[from.0].aboard == Some(to) {
+            (to, from, false)
+        } else if run.roles[to.0].aboard == Some(from) {
+            (from, to, true)
+        } else {
+            return Err(format!("{} is not docked with {}", name(from), name(to)));
+        };
+        let sc = self.parked_role(run, carrier)?;
+        let hold = &self.spacecraft[sc].payloads;
+        let docked_at = hold.iter()
+            .position(|p| matches!((p, &run.roles[docked.0].bound), (Payload::Spacecraft { rocket, .. }, Bound::Vehicle(id)) if rocket.id == *id))
+            .ok_or_else(|| format!("{} is not docked with {}", name(docked), name(carrier)))?;
+        let source = match &hold[docked_at] {
+            Payload::Spacecraft { nested_payloads, .. } if !down => nested_payloads,
+            _ => hold,
+        };
+        let item = Self::slot_item(run, slot, source)?;
+        self.transfer_cargo(sc, docked_at, down, item)?;
+        run.contracts[slot.0].aboard = Some(to);
+        Ok(Progress::Next)
+    }
+
+    fn do_deliver(&mut self, run: &MissionRun, slot: ContractSlotId, events: &mut Vec<GameEvent>) -> Result<Progress, String> {
+        let SlotRun { contract, aboard, partial } = &run.contracts[slot.0];
+        if contract.is_none() && run.script.contracts[slot.0].collected().is_none() {
+            return Ok(Progress::Next); // flown empty
+        }
+        let name = run.script.slot_name(slot);
+        let carrier = self.parked_role(run, aboard.ok_or_else(|| format!("{name} has not been loaded"))?)?;
+        let item = Self::slot_item(run, slot, &self.spacecraft[carrier].payloads);
+        let Some(id) = contract else {
+            // Nobody asked for it, and on Earth it went on landing.
+            if self.spacecraft[carrier].location.name() != "earth_surface" {
+                self.put_off_cargo(carrier, None, item?)?;
+            }
+            return Ok(Progress::Next);
+        };
+        item?;
         // A contract that expired on the way has no customer left to
         // want it anywhere: the cargo is put off and nothing is paid.
         let wanted = self.player_company.active_contracts.iter().find(|c| c.id == *id)
@@ -484,7 +558,7 @@ impl GameState {
     fn pack_carried(&mut self, run: &MissionRun, carrier: RoleId, packed: &mut Vec<(RoleId, RocketId)>) -> Result<Vec<Payload>, String> {
         let mut payloads = Vec::new();
         for (slot, filled) in run.script.contracts.iter().zip(&run.contracts) {
-            let Some(id) = filled.contract.filter(|_| slot.aboard == carrier) else { continue };
+            let Some(id) = filled.contract.filter(|_| slot.packed_on() == Some(carrier)) else { continue };
             let contract = self.player_company.active_contracts.iter().find(|c| c.id == id)
                 .ok_or_else(|| format!("the contract for {} has expired", slot.name))?;
             payloads.push(Payload::ContractDelivery { contract_id: id, payload_kg: contract.payload_kg });

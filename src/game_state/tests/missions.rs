@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::location::LocationId;
-use crate::mission::tests::{csm, launcher, lem};
+use crate::cargo::{CargoKind, Collect, LoadFor};
+use crate::mission::tests::{csm, hopper, launcher, lem, returner};
 use crate::mission::{
-    dry_run, Bound, ContractSlot, ContractSlotId, MissionScript, Role, RoleId, RoleStart, RunState, SlotCargo, Step, StepProblem,
+    dry_run, Bound, ContractSlot, ContractSlotId, MissionScript, Role, RoleId, RoleStart, RunState, SlotCargo, SlotStart, Step, StepProblem,
 };
 
 const SATURN: RocketProjectId = RocketProjectId(1);
@@ -361,7 +362,7 @@ pub(crate) fn comsat(id: u64, destination: &str) -> contract::Contract {
         id: contract::ContractId(id), name: format!("Comsat {id}"), destination: destination.into(),
         payload_kg: COMSAT_KG, payment: PAY, deadline: GameDate::new(2099, 1, 1),
         status: contract::ContractStatus::Accepted, market_id: Default::default(), campaign_id: None,
-        bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None,
+        bid_deadline: None, budget_ceiling: 0.0, player_bid: None, itinerary: None, collect: None,
     }
 }
 
@@ -389,7 +390,7 @@ pub(crate) fn tug_and_comsat() -> (GameState, MissionScript) {
             Step::Deliver { slot: SLOT },
             Step::Fly { who: tug, to: loc("gto") },
         ],
-        contracts: vec![ContractSlot { name: "Payload".into(), aboard: tug, planning_kg: 1_000.0 }],
+        contracts: vec![ContractSlot { name: "Payload".into(), start: SlotStart::Aboard(tug), planning_kg: 1_000.0 }],
     };
     (gs, script)
 }
@@ -511,7 +512,7 @@ fn a_one_rocket_script_pays_like_a_manual_launch() {
         let script = MissionScript {
             name: "Plain launch".into(), roles: vec![role("Booster", BOOSTER, RoleStart::OnPad)],
             steps: vec![Step::Fly { who: RoleId(0), to: loc("leo") }, Step::Deliver { slot: SLOT }],
-            contracts: vec![ContractSlot { name: "Payload".into(), aboard: RoleId(0), planning_kg: 0.0 }],
+            contracts: vec![ContractSlot { name: "Payload".into(), start: SlotStart::Aboard(RoleId(0)), planning_kg: 0.0 }],
         };
         scripted.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
         for gs in [&mut manual, &mut scripted] {
@@ -594,7 +595,7 @@ fn a_malformed_slot_is_named() {
     parked.roles[1].start = RoleStart::Parked;
     assert_eq!(parked.validate(), vec!["Payload is aboard Tug, which does not start on the ground".to_string()]);
     let mut bad = script.clone();
-    bad.contracts.push(ContractSlot { name: "Payload".into(), aboard: RoleId(8), planning_kg: f64::NAN });
+    bad.contracts.push(ContractSlot { name: "Payload".into(), start: SlotStart::Aboard(RoleId(8)), planning_kg: f64::NAN });
     bad.steps.push(Step::Deliver { slot: ContractSlotId(5) });
     assert_eq!(bad.validate(), vec![
         "two contract slots are named Payload".to_string(),
@@ -785,4 +786,243 @@ fn a_mission_docks_through_a_rendezvous_flaw() {
     assert_eq!(gs.mission_runs[0].state, RunState::Done);
     let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
     assert_eq!(log.iter().filter(|l| l.contains("40 m/s more to dock")).count(), 1, "{log:#?}");
+}
+
+// ── Cargo collected out there (28_2_DOCKING_AND_CARGO.md §3) ─────────
+
+const SAMPLE: contract::ContractId = contract::ContractId(77);
+const SAMPLE_KG: f64 = 60.0;
+const PROSPECTOR: RocketProjectId = RocketProjectId(20);
+const RETURNER: RocketProjectId = RocketProjectId(21);
+const HOPPER: RocketProjectId = RocketProjectId(22);
+
+fn regolith() -> Collect {
+    Collect { kind: CargoKind::AsteroidRegolith, from: loc("bennu_surface") }
+}
+
+fn sample_contract() -> contract::Contract {
+    contract::Contract { name: "Bennu sample".into(), payload_kg: SAMPLE_KG, collect: Some(regolith()), ..comsat(SAMPLE.0, "earth_surface") }
+}
+
+/// The sample return the plan opens with, and the hardware and contract
+/// for it. The contract wants less than the script was planned with.
+pub(crate) fn sample_return() -> (GameState, MissionScript) {
+    let mut gs = GameState::new("Test".into(), 1);
+    let (tug_design, hopper) = (returner(), hopper());
+    shelve(&mut gs, PROSPECTOR, launcher(tug_design.total_mass_kg() + hopper.total_mass_kg()), 1);
+    shelve(&mut gs, RETURNER, tug_design, 1);
+    shelve(&mut gs, HOPPER, hopper, 1);
+    gs.player_company.active_contracts.push(sample_contract());
+    let (booster, tug, lander) = (RoleId(0), RoleId(1), RoleId(2));
+    let script = MissionScript {
+        name: "Bennu sample return".into(),
+        roles: vec![
+            role("Booster", PROSPECTOR, RoleStart::OnPad),
+            role("Tug", RETURNER, RoleStart::CarriedBy(booster)),
+            role("Lander", HOPPER, RoleStart::CarriedBy(tug)),
+        ],
+        steps: vec![
+            Step::Fly { who: booster, to: loc("leo") },
+            Step::Release { carrier: booster, who: tug },
+            Step::Abandon { who: booster },
+            Step::Fly { who: tug, to: loc("bennu_orbit") },
+            Step::Release { carrier: tug, who: lander },
+            Step::Fly { who: lander, to: loc("bennu_surface") },
+            Step::Load { slot: SLOT, who: lander },
+            Step::Fly { who: lander, to: loc("bennu_orbit") },
+            Step::Dock { who: lander, onto: tug },
+            Step::Transfer { slot: SLOT, to: tug },
+            Step::Release { carrier: tug, who: lander },
+            Step::Abandon { who: lander },
+            Step::Fly { who: tug, to: loc("earth_surface") },
+            Step::Deliver { slot: SLOT },
+        ],
+        contracts: vec![ContractSlot { name: "Sample".into(), start: SlotStart::Collected(regolith()), planning_kg: 100.0 }],
+    };
+    (gs, script)
+}
+
+fn problems(gs: &GameState, script: &MissionScript) -> Option<(usize, StepProblem)> {
+    let vehicles = gs.mission_vehicles(script, &[]);
+    dry_run(script, &vehicles, &script.planned_cargo(), loc("earth_surface"), &gs.balance).first_problem().map(|(i, p)| (i, p.clone()))
+}
+
+/// End to end: fourteen steps, one launch, and the sample is paid for
+/// on the ground, once.
+#[test]
+fn a_bennu_sample_comes_home() {
+    let (mut gs, script) = sample_return();
+    assert_eq!(problems(&gs, &script), None);
+    gs.start_mission(&script, &[], &[(SLOT, SAMPLE)]).unwrap();
+    assert!(gs.start_mission(&script, &[], &[(SLOT, SAMPLE)]).is_err(), "promised already");
+    let mut seen_aboard = Vec::new();
+    for _ in 0..2_000 {
+        if !gs.mission_runs[0].is_running() { break }
+        gs.advance_day();
+        // A save in the middle carries on.
+        gs = serde_json::from_str(&serde_json::to_string(&gs).unwrap()).unwrap();
+        let on = gs.mission_runs[0].contracts[0].aboard;
+        if seen_aboard.last() != Some(&on) { seen_aboard.push(on); }
+    }
+    assert_eq!(gs.mission_runs[0].state, RunState::Done);
+    assert_eq!(seen_aboard.last(), Some(&Some(RoleId(1))), "it ended on the tug");
+    assert_eq!(paid(&gs), vec![PAY], "once");
+    assert!(gs.player_company.active_contracts.is_empty());
+    assert_eq!((where_is(&gs, "Hopper"), where_is(&gs, "Returner")), (Some("bennu_orbit"), Some("earth_surface")));
+    assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
+    let says = |want: &str| gs.event_log.iter().any(|(_, e)| e.to_string() == want);
+    assert!(says("Loaded at Bennu Surface: asteroid regolith for a contract (60 kg) aboard Hopper"));
+    assert!(says("Transferred: asteroid regolith for a contract (60 kg), Hopper to Returner"));
+}
+
+/// Flown for nobody it is collected all the same, at the planning mass,
+/// and is nothing on Earth.
+#[test]
+fn a_sample_for_nobody_is_collected_and_gone() {
+    let (mut gs, mut script) = sample_return();
+    script.steps.truncate(10);
+    gs.start_mission(&script, &[], &[]).unwrap();
+    run_out(&mut gs, 2_000);
+    assert_eq!(gs.mission_runs[0].state, RunState::Done);
+    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner").unwrap();
+    let own = |p: &Payload| matches!(p, Payload::Cargo { mass_kg, contract: None, .. } if *mass_kg == 100.0);
+    assert!(gs.spacecraft[tug].payloads.iter().any(own));
+    assert!(gs.undock_payload(tug, 0));
+    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner").unwrap();
+    gs.fly_spacecraft(tug, "earth_surface");
+    for _ in 0..1_000 {
+        gs.advance_day();
+    }
+    assert!(gs.active_flights.is_empty());
+    assert!(paid(&gs).is_empty(), "an open contract is not met by cargo that was not loaded for it");
+    assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
+
+    // The whole script the same way.
+    let (mut gs, script) = sample_return();
+    gs.start_mission(&script, &[], &[]).unwrap();
+    run_out(&mut gs, 2_000);
+    assert_eq!(gs.mission_runs[0].state, RunState::Done);
+    assert!(paid(&gs).is_empty());
+}
+
+/// What the script gets wrong about cargo is said at the step.
+#[test]
+fn cargo_steps_say_what_is_wrong() {
+    let (gs, script) = sample_return();
+    let change = |f: &dyn Fn(&mut MissionScript)| {
+        let mut s = script.clone();
+        f(&mut s);
+        problems(&gs, &s)
+    };
+    let lander = RoleId(2);
+    assert_eq!(change(&|s| s.steps[6] = Step::Load { slot: SLOT, who: RoleId(1) }),
+        Some((6, StepProblem::NotFoundHere { slot: SLOT, at: loc("bennu_orbit"), from: loc("bennu_surface") })));
+    assert_eq!(change(&|s| s.steps[9] = Step::Transfer { slot: SLOT, to: lander }), Some((9, StepProblem::AlreadyOn { slot: SLOT, role: lander })));
+    assert_eq!(change(&|s| s.steps.swap(8, 9)), Some((8, StepProblem::NotDocked { role: lander, other: RoleId(1) })));
+    assert_eq!(change(&|s| { s.steps.remove(6); }), Some((8, StepProblem::NotLoaded { slot: SLOT })));
+
+    let mut twice = script.clone();
+    twice.steps.insert(7, Step::Load { slot: SLOT, who: lander });
+    assert_eq!(twice.validate(), vec!["Sample is loaded twice".to_string()]);
+    let mut nowhere = script.clone();
+    nowhere.contracts[0].start = SlotStart::Collected(Collect { from: loc("leo"), ..regolith() });
+    assert_eq!(nowhere.validate(), vec!["there is no asteroid regolith on Low Earth Orbit".to_string()]);
+    assert_eq!(script.clone().remove_slot(SLOT), Err("Sample is loaded by step 7".into()));
+
+    // Each contract in the sort of slot it is for.
+    let (mut gs, script) = sample_return();
+    gs.player_company.active_contracts.push(comsat(1, "earth_surface"));
+    assert_eq!(gs.contracts_free_for_slot(&script.contracts[0]), vec![SAMPLE]);
+    assert!(gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap_err().contains("not collected"));
+    let (mut gs, script) = tug_and_comsat();
+    gs.player_company.active_contracts.push(sample_contract());
+    assert_eq!(gs.contracts_free_for_slot(&script.contracts[0]), vec![COMSAT]);
+    assert!(gs.start_mission(&script, &[], &[(SLOT, SAMPLE)]).unwrap_err().contains("asteroid regolith"));
+}
+
+/// An outbound payload moves to a parked tug, and the ship that brought
+/// it is let go.
+#[test]
+fn a_comsat_moves_between_vehicles() {
+    let (mut gs, _) = tug_and_comsat();
+    for (n, project, design) in [(700, LEM, lem()), (701, CSM, csm())] {
+        gs.spacecraft.push(Spacecraft {
+            id: SpacecraftId(n), name: design.name.clone(), rocket: design.instantiate(crate::rocket::RocketId(n), 0.0), design,
+            location: loc("leo"), rocket_project_id: project, payloads: Vec::new(), rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
+        });
+    }
+    gs.spacecraft[0].payloads.push(Payload::ContractDelivery { contract_id: COMSAT, payload_kg: COMSAT_KG });
+    gs.dock_spacecraft(0, 1).unwrap();
+    let total = gs.spacecraft[0].payloads[0].mass_kg();
+    gs.transfer_cargo(0, 0, false, 0).unwrap();
+    let mass = |gs: &GameState| gs.spacecraft[0].payloads.iter().map(|p| p.mass_kg()).sum::<f64>();
+    assert!((mass(&gs) - total).abs() < 1e-6, "nothing gained or lost");
+    assert_eq!(gs.spacecraft[0].rocket.payload_mass_kg, mass(&gs));
+    assert_eq!(gs.spacecraft[0].payloads[1].contract(), Some(COMSAT));
+    assert!(gs.put_off_cargo(0, None, 1).is_err(), "a customer's satellite is not thrown away");
+    // And back down, past the vehicle it goes into.
+    gs.spacecraft[0].payloads.swap(0, 1);
+    gs.transfer_cargo(0, 1, true, 0).unwrap();
+    assert_eq!(gs.spacecraft[0].payloads.len(), 1);
+    assert_eq!(crate::flight::contracts_aboard(&gs.spacecraft[0].payloads), vec![COMSAT]);
+    assert!(gs.transfer_cargo(0, 0, true, 0).is_err(), "a vehicle is not cargo");
+}
+
+/// A ship on Bennu with what it would have left after getting there: on
+/// full tanks it is too heavy for its canopy at home.
+fn parked_on_bennu(gs: &mut GameState, flaws: Vec<crate::flaw::Flaw>) {
+    let ship = returner();
+    let mut rocket = ship.instantiate(crate::rocket::RocketId(700), 0.0);
+    rocket.burn_at_most(&ship, 5_500.0, "bennu_surface");
+    gs.spacecraft.push(Spacecraft {
+        id: SpacecraftId(700), name: "Ship".into(), rocket, design: ship, location: loc("bennu_surface"),
+        rocket_project_id: RETURNER, payloads: Vec::new(), rocket_flaws: flaws, stage_engine_flaws: Vec::new(),
+    });
+}
+
+/// By hand, with no mission: loaded for the contract, once, put off,
+/// loaded again, and paid for on landing.
+#[test]
+fn a_sample_return_flown_by_hand() {
+    let (mut gs, _) = sample_return();
+    parked_on_bennu(&mut gs, Vec::new());
+    let kind = regolith().kind;
+    assert_eq!(gs.contracts_collecting(kind, loc("bennu_surface")), vec![SAMPLE]);
+    assert!(gs.contracts_collecting(kind, loc("eros_surface")).is_empty(), "from there and nowhere else");
+    assert!(gs.load_cargo(0, CargoKind::MarsSoil, LoadFor::Own { kg: 1.0 }).is_err());
+    for kg in [0.0, -5.0, f64::NAN] {
+        assert!(gs.load_cargo(0, kind, LoadFor::Own { kg }).is_err());
+    }
+    let empty_dv = gs.spacecraft[0].remaining_delta_v();
+    gs.load_cargo(0, kind, LoadFor::Contract(SAMPLE)).unwrap();
+    assert!(gs.spacecraft[0].remaining_delta_v() < empty_dv, "it weighs something");
+    assert!(gs.contracts_collecting(kind, loc("bennu_surface")).is_empty());
+    assert!(gs.load_cargo(0, kind, LoadFor::Contract(SAMPLE)).unwrap_err().contains("already on its way"));
+    gs.put_off_cargo(0, None, 0).unwrap();
+    assert_eq!(gs.spacecraft[0].remaining_delta_v(), empty_dv);
+    gs.load_cargo(0, kind, LoadFor::Contract(SAMPLE)).unwrap();
+    gs.fly_spacecraft(0, "earth_surface");
+    assert_eq!(gs.active_flights.len(), 1);
+    for _ in 0..1_000 {
+        gs.advance_day();
+    }
+    assert_eq!(paid(&gs), vec![PAY]);
+}
+
+/// A sample broken open at the touchdown is lost and its contract is
+/// not: there is time to fetch another.
+#[test]
+fn a_wrecked_sample_leaves_its_contract_open() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let (mut gs, _) = sample_return();
+    parked_on_bennu(&mut gs, vec![certain_flaw(FlawPhase::Landing, FlawConsequence::PayloadLoss)]);
+    gs.load_cargo(0, regolith().kind, LoadFor::Contract(SAMPLE)).unwrap();
+    gs.fly_spacecraft(0, "earth_surface");
+    for _ in 0..1_000 {
+        gs.advance_day();
+    }
+    assert!(gs.active_flights.is_empty());
+    assert!(paid(&gs).is_empty());
+    assert!(gs.event_log.iter().any(|(_, e)| matches!(e, GameEvent::PayloadLost { .. })));
+    assert_eq!(gs.contracts_collecting(regolith().kind, regolith().from), vec![SAMPLE]);
 }

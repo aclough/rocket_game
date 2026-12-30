@@ -877,19 +877,7 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
 
             // Show payloads still aboard (e.g. CSM still carrying LEM).
             if !sc.payloads.is_empty() {
-                let parts: Vec<String> = sc.payloads.iter().map(|p| match p {
-                    crate::flight::Payload::Spacecraft { name, deploy_at, .. } => {
-                        match deploy_at {
-                            Some(loc) => format!(
-                                "{} → {}", name, contract::destination_display_name(loc)),
-                            None => format!("{} (docked)", name),
-                        }
-                    }
-                    crate::flight::Payload::ContractDelivery { payload_kg, .. } =>
-                        format!("contract ({:.0} kg)", payload_kg),
-                    crate::flight::Payload::TestMass { mass_kg } =>
-                        format!("test mass ({:.0} kg)", mass_kg),
-                }).collect();
+                let parts: Vec<String> = sc.payloads.iter().map(|p| p.describe()).collect();
                 lines.push(Line::from(Span::styled(
                     format!("      Carrying: {}", parts.join(", ")),
                     Style::default().fg(Color::DarkGray),
@@ -951,7 +939,10 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
-        .title(" Launches [L]aunch [K]eep [F]ly [D]ock [U]ndock [P]lan ");
+        // The tab's name is in the sidebar too; the keys are not.
+        .title(format!(
+            "{} [L]aunch [K]eep [F]ly [D]ock [U]ndock [C]ollect [T]ransfer [P]lan ", if area.width >= 80 { " Launches" } else { "" },
+        ));
     let paragraph = Paragraph::new(lines).block(block);
     frame.render_widget(paragraph, area);
 }

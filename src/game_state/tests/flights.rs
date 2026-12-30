@@ -211,7 +211,7 @@ fn test_multiple_payloads_at_same_destination() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None, itinerary: None,
+        player_bid: None, itinerary: None, collect: None,
     };
     let contract_b = Contract {
         id: ContractId(2), name: "B".into(),
@@ -222,7 +222,7 @@ fn test_multiple_payloads_at_same_destination() {
         campaign_id: None,
         bid_deadline: None,
         budget_ceiling: 0.0,
-        player_bid: None, itinerary: None,
+        player_bid: None, itinerary: None, collect: None,
     };
     gs.player_company.active_contracts.push(contract_a);
     gs.player_company.active_contracts.push(contract_b);

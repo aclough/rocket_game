@@ -1010,6 +1010,33 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             lines.push(hint_line("  [Enter] Confirm  [Esc] Cancel"));
             render_modal(frame, modal_area, " Dock — Pick Carrier ", lines);
         }
+        InputMode::CargoPick { title, rows, selected } => {
+            // Whole sentences: wider than the other lists.
+            let modal_area = centered_rect(88, 60, area);
+            frame.render_widget(Clear, modal_area);
+            let mut lines = vec![Line::from("")];
+            let shown = modal_area.height.saturating_sub(5) as usize;
+            let first = (selected + 1).saturating_sub(shown);
+            for (i, row) in rows.iter().enumerate().skip(first).take(shown) {
+                let marker = if i == *selected { " ▶ " } else { "   " };
+                lines.push(Line::from(Span::styled(format!("{marker}{}", row.label), selected_style(i == *selected))));
+            }
+            lines.push(Line::from(""));
+            lines.push(hint_line("  [Enter] Do it  [Esc] Cancel"));
+            render_modal(frame, modal_area, format!(" {title} "), lines);
+        }
+        InputMode::CargoMass { spacecraft, kind, buffer } => {
+            let sc = &app.game.spacecraft[*spacecraft];
+            render_modal(frame, modal_area, " Load Cargo ", vec![
+                Line::from(""),
+                Line::from(format!("  {} aboard {}, for no contract", kind.name(), sc.name)),
+                Line::from(""),
+                Line::from(format!("  kg: > {buffer}█")),
+                Line::from(""),
+                hint_line("  It cannot be given to a contract later."),
+                hint_line("  [Enter] Load  [Esc] Cancel"),
+            ]);
+        }
         InputMode::UndockSelectCarrier { candidates, selected } => {
             let mut lines = vec![
                 Line::from(""),

@@ -3,6 +3,7 @@ pub mod draw;
 pub mod keys;
 pub mod next_steps;
 pub mod text_field;
+mod cargo;
 mod designer;
 mod editors;
 mod draft;
@@ -19,6 +20,7 @@ use cursor::{clamp_cursor, cursor_down, cursor_up};
 
 pub use guide::next_after;
 pub use designer::{DesignerMode, DesignerSubMode, EnginePick, PickSlot, RocketDesignerState};
+pub use cargo::{CargoAction, CargoRow};
 pub use missions::MissionLaunchState;
 pub use draft::DraftSession;
 pub use script_editor::{EditorPane, EditorSub, NewDraft, Planning, ScriptEditorState};
@@ -318,6 +320,19 @@ pub enum InputMode {
         carrier_idx: usize,
         payload_indices: Vec<usize>,
         selected: usize,
+    },
+    /// Loading, moving or putting off cargo by hand: one list of what
+    /// can be done (28_2_DOCKING_AND_CARGO.md §3.2.1).
+    CargoPick {
+        title: &'static str,
+        rows: Vec<CargoRow>,
+        selected: usize,
+    },
+    /// Typing how much of a cargo of our own to load.
+    CargoMass {
+        spacecraft: usize,
+        kind: crate::cargo::CargoKind,
+        buffer: String,
     },
     /// Selecting destination for a spacecraft flight.
     FlySelectDestination {

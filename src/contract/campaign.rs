@@ -224,6 +224,7 @@ pub fn campaign_contract(
         budget_ceiling: 0.0,
         player_bid: None,
         itinerary: campaign.itinerary.clone(),
+        collect: None,
     }
 }
 

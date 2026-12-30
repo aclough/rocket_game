@@ -111,6 +111,12 @@ pub enum GameEvent {
     /// stack apart), as distinct from merely stranded.
     SpacecraftLost { rocket_name: String, location: String, reason: String },
     PowerLost { rocket_name: String, location: String },
+    /// Cargo taken aboard where it is found, moved between two docked
+    /// vehicles, or put off with nobody waiting for it
+    /// (28_2_DOCKING_AND_CARGO.md §3). `cargo` is the lot in words.
+    CargoLoaded { spacecraft: String, cargo: String, location: String },
+    CargoTransferred { cargo: String, from: String, to: String },
+    CargoPutOff { spacecraft: String, cargo: String, location: String },
     /// A lower stage let go to keep the rest powered (26_TODO_SWEEP.md
     /// §5b): dead mass drawing housekeeping the batteries could not
     /// cover.
@@ -373,6 +379,12 @@ impl fmt::Display for GameEvent {
             GameEvent::PowerLost { rocket_name, location } =>
                 write!(f, "Power lost: {} stranded at {} (battery exhausted)",
                     rocket_name, location),
+            GameEvent::CargoLoaded { spacecraft, cargo, location } =>
+                write!(f, "Loaded at {}: {} aboard {}", location, cargo, spacecraft),
+            GameEvent::CargoTransferred { cargo, from, to } =>
+                write!(f, "Transferred: {}, {} to {}", cargo, from, to),
+            GameEvent::CargoPutOff { spacecraft, cargo, location } =>
+                write!(f, "Put off at {}: {} from {}", location, cargo, spacecraft),
             GameEvent::StageShedForPower { rocket_name, stage_name } =>
                 write!(f, "{}: {} shed to keep the lights on", rocket_name, stage_name),
             GameEvent::MidFlightFlawActivated { rocket_name, source, flaw_description, consequence } => {
@@ -494,6 +506,9 @@ impl GameEvent {
             | GameEvent::SpacecraftStranded { .. }
             | GameEvent::MissionStarted { .. }
             | GameEvent::MissionCompleted { .. }
+            | GameEvent::CargoLoaded { .. }
+            | GameEvent::CargoTransferred { .. }
+            | GameEvent::CargoPutOff { .. }
             | GameEvent::PowerLost { .. }
             | GameEvent::StageShedForPower { .. }
             | GameEvent::MidFlightFlawActivated { .. }
