@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::cargo::LoadFor;
+use super::market_ops::CostBasis;
 use crate::contract::ContractId;
 use crate::flight::{contracts_aboard, Payload};
 use crate::launch::LaunchOutcome;
@@ -135,6 +136,10 @@ impl GameState {
     /// at their planning mass, and for each parked role the first
     /// spacecraft free to play it. `Err` names a role with none.
     pub fn planning_dry_run(&self, script: &MissionScript) -> Result<crate::mission::DryRun, RoleId> {
+        self.planning_dry_run_with(script, &script.planned_cargo())
+    }
+
+    fn planning_dry_run_with(&self, script: &MissionScript, cargo: &[Option<SlotCargo>]) -> Result<crate::mission::DryRun, RoleId> {
         let mut parked: Vec<(RoleId, SpacecraftId)> = Vec::new();
         for (i, role) in script.roles.iter().enumerate().filter(|(_, r)| r.start == RoleStart::Parked) {
             let free = self.spacecraft_free_for(role.project).into_iter()
@@ -142,7 +147,60 @@ impl GameState {
             parked.push((RoleId(i), free));
         }
         let pad = crate::location::LocationId::of("earth_surface");
-        Ok(crate::mission::planning_run(script, &self.mission_vehicles(script, &parked), &script.planned_cargo(), pad, &self.balance))
+        Ok(crate::mission::planning_run(script, &self.mission_vehicles(script, &parked), cargo, pad, &self.balance))
+    }
+
+    /// The cheapest saved script that fetches `payload_kg` of what
+    /// `mission` wants collected and hands it over where it is wanted, on
+    /// designs that are finished and not retired, and what flying it
+    /// uses up (28_2_DOCKING_AND_CARGO.md §3.3).
+    pub fn script_for_mission(&self, mission: &crate::contract::Mission, payload_kg: f64) -> Option<(&MissionScript, f64, CostBasis)> {
+        let wanted = mission.collect?;
+        let destination = Some(crate::location::LocationId::of(&mission.destination));
+        self.player_company.mission_scripts.iter().filter_map(|script| {
+            let slot = script.contracts.iter().position(|s| s.collected() == Some(wanted))?;
+            let flyable = script.roles.iter().all(|r| self.player_company.rocket_projects.iter()
+                .any(|rp| rp.project_id == r.project && rp.is_flyable()));
+            if !script.delivers(ContractSlotId(slot)) || !flyable || !script.validate().is_empty() {
+                return None;
+            }
+            // The other slots flown with no contract.
+            let cargo: Vec<Option<SlotCargo>> = script.contracts.iter().enumerate().map(|(i, s)| {
+                if i == slot {
+                    Some(SlotCargo { kg: payload_kg, destination })
+                } else {
+                    s.collected().map(|_| SlotCargo { kg: s.planning_kg, destination: None })
+                }
+            }).collect();
+            if !self.planning_dry_run_with(script, &cargo).ok()?.closes() {
+                return None;
+            }
+            let (cost, basis) = self.script_cost(script);
+            Some((script, cost, basis))
+        }).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// One of each unit the script takes off the shelf. An estimate if
+    /// any of them has not been built yet.
+    fn script_cost(&self, script: &MissionScript) -> (f64, CostBasis) {
+        let mut total = 0.0;
+        let mut all = CostBasis::BuildHistory;
+        for (project, units) in script.units_needed() {
+            let Some(rp) = self.player_company.rocket_projects.iter().find(|rp| rp.project_id == project) else { continue };
+            let (cost, basis) = self.unit_cost(rp);
+            total += cost * units as f64;
+            if basis == CostBasis::MaterialEstimate {
+                all = basis;
+            }
+        }
+        (total, all)
+    }
+
+    /// Whether every unit the script takes off the shelf is on it.
+    pub fn script_in_stock(&self, script: &MissionScript) -> bool {
+        script.units_needed().iter().all(|(project, units)| {
+            self.player_company.manufacturing.inventory.rockets.iter().filter(|r| r.rocket_project_id == *project).count() >= *units
+        })
     }
 
     /// Where the vehicle playing `role` is, in words.

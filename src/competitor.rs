@@ -120,6 +120,10 @@ impl Competitor {
 
     /// The scripted sealed bid for a single solicitation.
     pub fn compute_bid(&self, contract: &Contract, balance: &BalanceConfig, seed: &GameSeed) -> Option<f64> {
+        // Rockets, not expeditions: nobody here flies out for samples.
+        if contract.collect.is_some() {
+            return None;
+        }
         self.scripted_bid(
             &contract.destination,
             contract.payload_kg,
@@ -141,6 +145,9 @@ impl Competitor {
         balance: &BalanceConfig,
         seed: &GameSeed,
     ) -> Option<f64> {
+        if campaign.collect.is_some() {
+            return None;
+        }
         self.scripted_bid(
             &campaign.destination,
             campaign.payload_kg,
@@ -440,7 +447,7 @@ mod tests {
             payload_kg: 5_000.0,
             ..crate::contract::test_support::solicitation_fixture()
         };
-        let campaign = crate::contract::Campaign { itinerary: None,
+        let campaign = crate::contract::Campaign { itinerary: None, collect: None,
             id: crate::contract::CampaignId(1),
             name: "Discount Probe".into(),
             market_id: crate::contract::MarketId(1),

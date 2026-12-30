@@ -24,7 +24,8 @@ pub enum CostBasis {
 /// The facts the Place Bid modal shows; see `GameState::bid_basis`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BidBasis {
-    /// The cheapest design that can fly the mission, by name.
+    /// The cheapest design that can fly the mission, by name; for a
+    /// sample, the cheapest saved mission script.
     pub rocket: Option<String>,
     /// That design's marginal cost and its basis.
     pub cost: Option<(f64, CostBasis)>,
@@ -443,36 +444,45 @@ impl GameState {
     /// the market's standing margin, and the price the rule engine would
     /// bid (`round_price(cost × (1 + margin))`). Missing pieces are
     /// `None` rather than guesses.
-    pub fn bid_basis(&mut self, index: usize) -> BidBasis {
+    pub fn bid_basis(&self, index: usize) -> BidBasis {
         let Some(c) = self.available_contracts.get(index) else {
             return BidBasis::default();
         };
-        let (mission, payload_kg, market_id) = (c.mission(), c.payload_kg, c.market_id);
+        self.mission_bid_basis(&c.mission(), c.payload_kg, c.market_id)
+    }
+
+    /// `bid_basis` for a program: what one of its missions costs.
+    pub fn campaign_bid_basis(&self, id: contract::CampaignId) -> BidBasis {
+        self.active_campaigns.iter().find(|c| c.id == id)
+            .map_or_else(BidBasis::default, |c| self.mission_bid_basis(&c.mission(), c.payload_kg, c.market_id))
+    }
+
+    /// One unit's marginal cost: a built design by its record, an
+    /// unbuilt one by estimate, so a first bid still has a number to
+    /// stand on.
+    pub(super) fn unit_cost(&self, rp: &crate::rocket_project::RocketProject) -> (f64, CostBasis) {
+        match self.player_company.rocket_cost_history.get(&rp.design.id) {
+            Some(h) if !h.is_empty() => {
+                let recent = &h[h.len().saturating_sub(5)..];
+                (recent.iter().sum::<f64>() / recent.len() as f64, CostBasis::BuildHistory)
+            }
+            _ => (self.player_company.estimated_build_cost(rp, &self.balance), CostBasis::MaterialEstimate),
+        }
+    }
+
+    fn mission_bid_basis(&self, mission: &contract::Mission, payload_kg: f64, market_id: contract::MarketId) -> BidBasis {
         let margin = self.player_company.bid_rules.get(&market_id)
             .map_or(BidRule::default().margin, |r| r.margin);
-        let (capable, _) = self.player_capable_cost_for(&mission, payload_kg);
-
-        // Cheapest capable design; built ones by their record, unbuilt
-        // ones by estimate, so a first bid still has a number to stand on.
-        let mut best: Option<(String, f64, CostBasis)> = None;
-        for rp in &self.player_company.rocket_projects {
-            if !capable.contains(&rp.project_id) {
-                continue;
-            }
-            let (cost, basis) = match self.player_company.rocket_cost_history.get(&rp.design.id) {
-                Some(h) if !h.is_empty() => {
-                    let recent = &h[h.len().saturating_sub(5)..];
-                    (recent.iter().sum::<f64>() / recent.len() as f64, CostBasis::BuildHistory)
-                }
-                _ => (
-                    self.player_company.estimated_build_cost(rp, &self.balance),
-                    CostBasis::MaterialEstimate,
-                ),
-            };
-            if best.as_ref().is_none_or(|(_, b, _)| cost < *b) {
-                best = Some((rp.design.name.clone(), cost, basis));
-            }
-        }
+        // Cheapest capable design, or script where it takes one.
+        let best = if mission.collect.is_some() {
+            self.script_for_mission(mission, payload_kg).map(|(script, cost, basis)| (script.name.clone(), cost, basis))
+        } else {
+            self.player_company.rocket_projects.iter().filter(|rp| self.mission_can_serve(rp, mission, payload_kg))
+                .map(|rp| {
+                    let (cost, basis) = self.unit_cost(rp);
+                    (rp.design.name.clone(), cost, basis)
+                }).min_by(|a, b| a.1.total_cmp(&b.1))
+        };
         match best {
             Some((rocket, cost, basis)) => BidBasis {
                 rocket: Some(rocket),

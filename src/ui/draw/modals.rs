@@ -509,20 +509,31 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                         needs.push(format!("entry at ~{:.0} m/s", v));
                     }
                 }
+                if let Some(collect) = &c.collect {
+                    needs = vec![format!("{:.0} kg of {}", c.payload_kg, c.mission().describe())];
+                    if let Some(v) = crate::edl::return_entry_speed_from(collect.from.name()) {
+                        needs.push(format!("entry at ~{:.0} m/s", v));
+                    }
+                    needs.push(format!("{} days for each", c.interval_days.saturating_sub(1)));
+                }
                 if c.missions_issued == 0 {
                     needs.push(format!("first flight due {}", c.next_issue_date.iso()));
                 }
-                lines.push(hint_line(format!("        needs: {}", needs.join(" · "))));
+                let width = modal_area.width.saturating_sub(10) as usize;
+                lines.extend(wrap_words(&format!("needs: {}", needs.join(" · ")), width).into_iter()
+                    .map(|l| hint_line(format!("        {l}"))));
             }
             if app.game.active_campaigns.is_empty() {
                 lines.push(Line::from("  (no active programs — announcements appear in Events)"));
             }
             render_modal(frame, modal_area, " Programs ", lines);
         }
-        InputMode::CampaignBidEntry { campaign_id, buffer, .. } => {
-            let (name, missions) = app.game.active_campaigns.iter()
+        InputMode::CampaignBidEntry { campaign_id, buffer, basis, .. } => {
+            let modal_area = bid_area(area);
+            frame.render_widget(Clear, modal_area);
+            let (name, missions, sample) = app.game.active_campaigns.iter()
                 .find(|c| c.id == *campaign_id)
-                .map(|c| (c.name.clone(), c.missions_total))
+                .map(|c| (c.name.clone(), c.missions_total, c.collect.is_some()))
                 .unwrap_or_default();
             let total = buffer.trim().parse::<f64>().ok()
                 .filter(|m| *m > 0.0)
@@ -531,23 +542,28 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                     format_money(m * 1_000_000.0 * missions as f64), missions,
                 ))
                 .unwrap_or_default();
-            let lines = vec![
+            let mut lines = vec![
                 Line::from(""),
                 Line::from(format!("  {} — {} missions", name, missions)),
+                Line::from(""),
+            ];
+            lines.extend(bid_cost_lines(basis, sample));
+            lines.extend([
                 Line::from(""),
                 Line::from("  Enter sealed price per mission in $M"),
                 Line::from("  (Enter to submit, Esc to cancel):"),
                 Line::from(""),
                 Line::from(format!("  > {}█  ($M per mission)", buffer)),
                 Line::from(total),
-            ];
+            ]);
             render_modal(frame, modal_area, " Block Bid ", lines);
         }
         InputMode::LaunchManifest {
             rocket_item_id, contract_picks, spacecraft_picks,
             spacecraft_item_ids, cursor, ..
         } => {
-            let contracts = &app.game.player_company.active_contracts;
+            let contracts: Vec<&contract::Contract> = contract_picks.iter()
+                .map(|(i, _)| &app.game.player_company.active_contracts[*i]).collect();
             let inventory = &app.game.player_company.manufacturing.inventory;
 
             let carrier = inventory.rockets.iter().find(|r| r.item_id == *rocket_item_id);
@@ -572,7 +588,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             // Compute manifest summary: destination + total payload mass.
             let mut destination: Option<contract::Mission> = None;
             let mut destination_conflict = false;
-            for (i, p) in contract_picks.iter().enumerate() {
+            for (i, (_, p)) in contract_picks.iter().enumerate() {
                 if !p { continue; }
                 let dest = contracts[i].mission();
                 match &destination {
@@ -585,7 +601,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 .unwrap_or_else(|| contract::Mission::to("leo"));
 
             let mut payload_mass = 0.0;
-            for (i, p) in contract_picks.iter().enumerate() {
+            for (i, (_, p)) in contract_picks.iter().enumerate() {
                 if *p { payload_mass += contracts[i].payload_kg; }
             }
             for (i, p) in spacecraft_picks.iter().enumerate() {
@@ -629,9 +645,9 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 lines.push(hint_line("  ── Contracts ──"));
                 for (i, c) in contracts.iter().enumerate() {
                     let mark = if *cursor == row { " ▶ " } else { "   " };
-                    let check = if contract_picks[i] { "[✓]" } else { "[ ]" };
+                    let check = if contract_picks[i].1 { "[✓]" } else { "[ ]" };
                     // The manifest with this contract aboard, to its orbit.
-                    let with_it = if contract_picks[i] { payload_mass } else { payload_mass + c.payload_kg };
+                    let with_it = if contract_picks[i].1 { payload_mass } else { payload_mass + c.payload_kg };
                     let style = if over(with_it, &c.mission()) {
                         if *cursor == row { red.add_modifier(Modifier::BOLD) } else { red }
                     } else {
@@ -1215,16 +1231,9 @@ fn draw_bid_entry_modal(
     basis: &crate::game_state::BidBasis,
     screen: Rect,
 ) {
-    use crate::game_state::CostBasis;
     // Its own box: the default modal is 60% of the screen, which at 80
     // columns clips the cost line. Every line here is under 50 chars.
-    let w = 60u16.min(screen.width.saturating_sub(4));
-    let h = 18u16.min(screen.height.saturating_sub(2));
-    let area = Rect {
-        x: screen.x + (screen.width.saturating_sub(w)) / 2,
-        y: screen.y + (screen.height.saturating_sub(h)) / 2,
-        width: w, height: h,
-    };
+    let area = bid_area(screen);
     frame.render_widget(Clear, area);
     let Some(c) = app.game.available_contracts.get(contract_index) else {
         render_modal(frame, area, " Place Bid ", vec![Line::from("  (contract gone)")]);
@@ -1243,23 +1252,7 @@ fn draw_bid_entry_modal(
         lines.push(Line::from(format!("  Bids close {} (today {})", close, app.game.date)));
     }
     lines.push(Line::from(""));
-    match (&basis.rocket, basis.cost) {
-        (Some(rocket), Some((cost, how))) => {
-            lines.push(Line::from(format!("  Your rocket:    {}", rocket)));
-            let how = match how {
-                CostBasis::BuildHistory => "mean of your last builds",
-                CostBasis::MaterialEstimate => "materials for a first build",
-            };
-            lines.push(Line::from(format!("  Marginal cost:  {}", format_money(cost))));
-            lines.push(hint_line(format!("                  ({how})")));
-        }
-        _ => {
-            lines.push(Line::from(Span::styled(
-                "  No design of yours can lift this yet.",
-                Style::default().fg(Color::Red),
-            )));
-        }
-    }
+    lines.extend(bid_cost_lines(basis, c.collect.is_some()));
     if let Some(s) = basis.suggested {
         lines.push(Line::from(format!(
             "  Suggested:      ${}M  (cost × {:.2})", crate::ui::millions_text(s), 1.0 + basis.margin,
@@ -1273,6 +1266,45 @@ fn draw_bid_entry_modal(
     lines.push(hint_line("  the bid date."));
     lines.push(hint_line("  [Enter] Submit  [Esc] Cancel"));
     render_modal(frame, area, " Place Bid ", lines);
+}
+
+/// The box a bid is written in.
+fn bid_area(screen: Rect) -> Rect {
+    let w = 60u16.min(screen.width.saturating_sub(4));
+    let h = 18u16.min(screen.height.saturating_sub(2));
+    Rect {
+        x: screen.x + (screen.width.saturating_sub(w)) / 2,
+        y: screen.y + (screen.height.saturating_sub(h)) / 2,
+        width: w, height: h,
+    }
+}
+
+/// What a bid would be flown with and what one mission costs, or that
+/// nothing can fly it yet. A `sample` is flown by a mission script.
+fn bid_cost_lines(basis: &crate::game_state::BidBasis, sample: bool) -> Vec<Line<'static>> {
+    use crate::game_state::CostBasis;
+    let red = Style::default().fg(Color::Red);
+    let (Some(flown_by), Some((cost, how))) = (&basis.rocket, basis.cost) else {
+        return if sample {
+            vec![
+                Line::from(Span::styled("  No saved mission of yours can fly this yet.", red)),
+                hint_line("  You can bid now and write one before it is due."),
+            ]
+        } else {
+            vec![Line::from(Span::styled("  No design of yours can lift this yet.", red))]
+        };
+    };
+    let how = match (how, sample) {
+        (CostBasis::BuildHistory, false) => "mean of your last builds",
+        (CostBasis::MaterialEstimate, false) => "materials for a first build",
+        (CostBasis::BuildHistory, true) => "one of each unit, by your last builds",
+        (CostBasis::MaterialEstimate, true) => "one of each unit, some never built",
+    };
+    vec![
+        Line::from(format!("  {:<16}{flown_by}", if sample { "Your mission:" } else { "Your rocket:" })),
+        Line::from(format!("  Marginal cost:  {}", format_money(cost))),
+        hint_line(format!("                  ({how})")),
+    ]
 }
 
 /// Beside a spacecraft in the docking lists, when it cannot dock.

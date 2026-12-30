@@ -140,6 +140,9 @@ pub(super) fn hint_line_for(
 /// The destination column: the destination's short name, or for a
 /// return the stop and the way back ("LEO↩EARTH").
 fn mission_short_name(c: &Contract) -> String {
+    if let Some(collect) = &c.collect {
+        return format!("{}↩{}", collect.from.location().short_name, contract::destination_short_name(&c.destination));
+    }
     match &c.itinerary {
         None => contract::destination_short_name(&c.destination).to_string(),
         Some(it) => format!("{}↩{}", it.via.location().short_name, contract::destination_short_name(&c.destination)),
@@ -235,6 +238,14 @@ pub(super) fn contract_style(
 /// accepted contract or an outstanding bid reads as `NeedsBuild` — build
 /// another and the row goes white.
 pub(super) fn check_contract_readiness(game: &GameState, contract: &Contract) -> ContractReadiness {
+    // A sample takes a mission script, and all it flies.
+    if contract.collect.is_some() {
+        return match game.script_for_mission(&contract.mission(), contract.payload_kg) {
+            None => ContractReadiness::Impossible,
+            Some((script, ..)) if game.script_in_stock(script) => ContractReadiness::Ready,
+            Some(_) => ContractReadiness::NeedsBuild,
+        };
+    }
     let capable = game.capable_projects_for_mission(&contract.mission(), contract.payload_kg);
     if capable.is_empty() {
         return ContractReadiness::Impossible;
@@ -244,6 +255,12 @@ pub(super) fn check_contract_readiness(game: &GameState, contract: &Contract) ->
     } else {
         ContractReadiness::NeedsBuild
     }
+}
+
+/// The colour an accepted contract's row gets.
+#[cfg(test)]
+pub(crate) fn contract_colour(game: &GameState, contract: &Contract) -> Option<Color> {
+    contract_style(Some(check_contract_readiness(game, contract)), false, true).fg
 }
 
 pub(super) fn draw_contracts_tab(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {

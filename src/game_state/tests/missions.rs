@@ -812,6 +812,9 @@ pub(crate) fn sample_return() -> (GameState, MissionScript) {
     shelve(&mut gs, PROSPECTOR, launcher(tug_design.total_mass_kg() + hopper.total_mass_kg()), 1);
     shelve(&mut gs, RETURNER, tug_design, 1);
     shelve(&mut gs, HOPPER, hopper, 1);
+    for rp in &mut gs.player_company.rocket_projects {
+        rp.status = crate::rocket_project::RocketDesignStatus::Testing { work_completed: 0.0 };
+    }
     gs.player_company.active_contracts.push(sample_contract());
     let (booster, tug, lander) = (RoleId(0), RoleId(1), RoleId(2));
     let script = MissionScript {
@@ -1025,4 +1028,163 @@ fn a_wrecked_sample_leaves_its_contract_open() {
     assert!(paid(&gs).is_empty());
     assert!(gs.event_log.iter().any(|(_, e)| matches!(e, GameEvent::PayloadLost { .. })));
     assert_eq!(gs.contracts_collecting(regolith().kind, regolith().from), vec![SAMPLE]);
+}
+
+// ── Contracts for samples (28_2_DOCKING_AND_CARGO.md §3.3) ───────────
+
+/// The first program Asteroid Prospecting announces for which `want`
+/// holds, as if drawn today.
+pub(crate) fn prospecting_program(gs: &mut GameState, want: impl Fn(&contract::Campaign) -> bool) -> contract::Campaign {
+    use rand::SeedableRng;
+    let arch = contract::default_archetypes().into_iter().find(|a| a.key == "market_prospector").unwrap();
+    let spec = contract::CampaignSpec { spawn_chance_per_month: 1.0, ..arch.campaign.clone().unwrap() };
+    let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+    (0..400).find_map(|_| {
+        contract::spawn_campaign(&arch.template, &spec, &mut rng, &mut gs.next_campaign_id, gs.date, 1.0, &[]).filter(|c| want(c))
+    }).expect("drawn sooner or later")
+}
+
+pub(crate) fn from_bennu(c: &contract::Campaign) -> bool {
+    c.collect == Some(regolith())
+}
+
+/// Landings go on being ordered, and samples beside them: light, dear,
+/// under names of their own, and with time for the trip.
+#[test]
+fn prospecting_orders_landings_and_samples() {
+    let (mut gs, script) = sample_return();
+    let landing = prospecting_program(&mut gs, |c| c.collect.is_none());
+    assert!(landing.destination.ends_with("_surface") && landing.destination != "earth_surface");
+    assert!(landing.payload_kg >= 300.0 && (365..=540).contains(&landing.interval_days));
+    let names = ["Regolith Return", "Core Sample Series", "Ore Grade Survey"];
+    assert!(!names.contains(&landing.name.as_str()));
+
+    for body in ["bennu", "eros"] {
+        let from = loc(&format!("{body}_surface"));
+        let c = prospecting_program(&mut gs, |c| c.collect.is_some_and(|k| k.from == from));
+        assert!(names.contains(&c.name.as_str()), "{}", c.name);
+        assert_eq!(c.destination, "earth_surface");
+        assert!((20.0..=100.0).contains(&c.payload_kg) && c.payload_kg % 5.0 == 0.0, "{} kg", c.payload_kg);
+        // The floor, less a block discount of up to a tenth.
+        assert!(c.payment_per_mission >= 180_000_000.0, "{}", c.payment_per_mission);
+        let mut there = script.clone();
+        let orbit = loc(&format!("{body}_orbit"));
+        for step in &mut there.steps {
+            if let Step::Fly { to, .. } = step {
+                *to = if *to == loc("bennu_orbit") { orbit } else if *to == loc("bennu_surface") { from } else { *to };
+            }
+        }
+        there.contracts[0].start = SlotStart::Collected(Collect { from, ..regolith() });
+        let days = gs.planning_dry_run(&there).unwrap().total_days();
+        assert!(days + 120 < c.interval_days, "{body}: {days} days there and back, {} to do it", c.interval_days);
+    }
+}
+
+/// Whether a sample can be flown is whether a saved script closes with
+/// it, on finished designs, to where it is wanted.
+#[test]
+fn a_sample_takes_a_saved_mission() {
+    let (mut gs, script) = sample_return();
+    let mission = sample_contract().mission();
+    assert_eq!(mission.describe(), "asteroid regolith from Bennu Surface to Earth Surface");
+    assert!(!gs.can_fly_mission(&mission, 60.0), "nothing saved");
+    assert!(gs.capable_projects_for_mission(&mission, 60.0).is_empty(), "and no one design does it");
+
+    let save = |gs: &mut GameState, f: &dyn Fn(&mut MissionScript)| {
+        let mut s = script.clone();
+        f(&mut s);
+        gs.player_company.mission_scripts = vec![s];
+        gs.can_fly_mission(&mission, 60.0)
+    };
+    assert!(save(&mut gs, &|_| {}));
+    assert!(!save(&mut gs, &|s| s.steps.truncate(13)), "not handed over");
+    assert!(!save(&mut gs, &|s| { s.steps.remove(6); }), "not loaded");
+    assert!(!save(&mut gs, &|s| s.steps[12] = Step::Fly { who: RoleId(1), to: loc("leo") }), "to the wrong place");
+    assert!(save(&mut gs, &|_| {}));
+    assert!(!gs.can_fly_mission(&mission, 50_000.0), "too heavy");
+    let elsewhere = contract::Mission { collect: Some(Collect { from: loc("eros_surface"), ..regolith() }), ..mission.clone() };
+    assert!(!gs.can_fly_mission(&elsewhere, 60.0));
+
+    // Costed as one of each unit: built ones by their record.
+    let projects = gs.player_company.rocket_projects.iter().map(|rp| rp.design.id).collect::<Vec<_>>();
+    let (_, estimate, basis) = gs.script_for_mission(&mission, 60.0).unwrap();
+    assert_eq!(basis, CostBasis::MaterialEstimate);
+    assert!(estimate > 0.0);
+    for (id, cost) in projects.iter().zip([30e6, 5e6, 2e6]) {
+        gs.player_company.rocket_cost_history.insert(*id, vec![cost]);
+    }
+    let (_, cost, basis) = gs.script_for_mission(&mission, 60.0).unwrap();
+    assert_eq!((cost, basis), (37e6, CostBasis::BuildHistory));
+    // The cheaper of two.
+    let mut dear = script.clone();
+    dear.name = "Two boosters".into();
+    dear.roles.push(role("Spare", PROSPECTOR, RoleStart::OnPad));
+    gs.player_company.mission_scripts.insert(0, dear);
+    assert_eq!(gs.script_for_mission(&mission, 60.0).unwrap().0.name, script.name);
+
+    assert!(gs.script_in_stock(&script));
+    gs.player_company.manufacturing.inventory.rockets.pop();
+    assert!(!gs.script_in_stock(&script));
+    gs.player_company.rocket_projects[1].retired = true;
+    assert!(!gs.can_fly_mission(&mission, 60.0), "a retired design takes no new work");
+}
+
+/// A sample program from its announcement to its pay: nobody else bids,
+/// the first contract falls due, and a mission fetches it in time.
+#[test]
+fn a_sample_program_is_won_and_flown() {
+    let (mut gs, script) = sample_return();
+    gs.player_company.active_contracts.clear();
+    gs.player_company.money = 5e9;
+    gs.player_company.mission_scripts.push(script.clone());
+    let program = prospecting_program(&mut gs, from_bennu);
+    let (id, due) = (program.id, program.next_issue_date);
+    for rival in &gs.competitors {
+        assert_eq!(rival.compute_block_bid(&program, &gs.balance, &gs.seed), None);
+    }
+    gs.active_campaigns.push(program);
+    let basis = gs.campaign_bid_basis(id);
+    assert_eq!(basis.rocket.as_deref(), Some("Bennu sample return"));
+    assert!(basis.cost.unwrap().0 > 0.0);
+    gs.place_campaign_bid(id, 200e6).unwrap();
+    while gs.player_company.active_contracts.iter().all(|c| c.collect.is_none()) {
+        assert!(gs.date <= due.add_days(1), "no contract");
+        gs.advance_day();
+    }
+    let at = gs.player_company.active_contracts.iter().position(|c| c.collect.is_some()).unwrap();
+    let c = gs.player_company.active_contracts[at].clone();
+    assert!(c.name.contains("Flight 1 to Earth from Bennu"), "{}", c.name);
+    assert!(matches!(gs.build_launch_payloads(&[at], &[]), Err(ManifestError::NothingToLaunch { .. })));
+    // On the shelf since the start of the test, and not aged by it.
+    gs.start_mission(&script, &[], &[(SLOT, c.id)]).unwrap();
+    while gs.mission_runs[0].is_running() {
+        gs.advance_day();
+    }
+    assert_eq!(gs.mission_runs[0].state, RunState::Done);
+    assert!(gs.date < c.deadline, "{} against {}", gs.date, c.deadline);
+    assert!(gs.event_log.iter().any(|(_, e)| matches!(e, GameEvent::PaymentReceived { amount, contract_name } if *amount == 200e6 && *contract_name == c.name)));
+}
+
+/// Standing bid rules and rivals' single bids leave samples alone.
+#[test]
+fn nobody_bids_on_a_sample_by_rule() {
+    let (mut gs, script) = sample_return();
+    gs.player_company.mission_scripts.push(script);
+    let mut c = gs.player_company.active_contracts.remove(0);
+    c.bid_deadline = Some(gs.date.add_days(20));
+    c.budget_ceiling = 1e9;
+    c.market_id = gs.markets[0].id;
+    assert!(gs.competitors.iter().all(|k| k.compute_bid(&c, &gs.balance, &gs.seed).is_none()));
+    gs.player_company.bid_rules.insert(c.market_id, BidRule { enabled: true, margin: 0.5 });
+    for id in gs.player_company.rocket_projects.iter().map(|rp| rp.design.id).collect::<Vec<_>>() {
+        gs.player_company.rocket_cost_history.insert(id, vec![1e6]);
+    }
+    let id = c.id;
+    gs.available_contracts.push(c);
+    let index = gs.available_contracts.len() - 1;
+    assert_eq!(gs.bid_basis(index).cost, Some((3e6, CostBasis::BuildHistory)), "by hand it has a price");
+    for _ in 0..5 {
+        gs.advance_day();
+    }
+    assert_eq!(gs.available_contracts.iter().find(|c| c.id == id).unwrap().player_bid, None);
 }

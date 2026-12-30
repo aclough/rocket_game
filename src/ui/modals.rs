@@ -247,6 +247,7 @@ impl App {
                                     .unwrap_or_default();
                                 let id = c.id;
                                 self.input_mode = InputMode::CampaignBidEntry {
+                                    basis: self.game.campaign_bid_basis(id),
                                     campaign_id: id,
                                     selected: sel,
                                     buffer,
@@ -261,7 +262,7 @@ impl App {
                     _ => {}
                 }
             }
-            InputMode::CampaignBidEntry { campaign_id, selected, buffer } => {
+            InputMode::CampaignBidEntry { campaign_id, selected, buffer, .. } => {
                 let id = *campaign_id;
                 let back = *selected;
                 match edit_text_field(key, buffer, FieldKind::Number) {
@@ -364,7 +365,7 @@ impl App {
                     KeyCode::Down => cursor_down(cursor, total_rows),
                     KeyCode::Char(' ') => {
                         if *cursor < num_contracts {
-                            contract_picks[*cursor] = !contract_picks[*cursor];
+                            contract_picks[*cursor].1 = !contract_picks[*cursor].1;
                         } else if *cursor - num_contracts < num_spacecraft {
                             let idx = *cursor - num_contracts;
                             spacecraft_picks[idx] = !spacecraft_picks[idx];

@@ -410,7 +410,7 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
             emergence: Some(EmergenceSpec {
                 year_range: (2011, 2014),
                 flavor: "A mining company wants survey packages on the asteroids it means to \
-                         claim, and will pay for the landing".into(),
+                         claim, and samples brought back from them".into(),
                 cross_effects: Vec::new(),
             }),
             campaign: Some(CampaignSpec {
@@ -478,7 +478,7 @@ mod edl_tests {
             let spec = arch.campaign.as_ref().expect("a program spec");
             assert!(spec.lead_days_range.1 >= 180, "{}: a lead", arch.key);
             for d in &arch.template.destinations {
-                let returns = d.return_via.is_some();
+                let returns = d.return_via.is_some() || d.sample.is_some();
                 assert_eq!(returns, d.location_id == "earth_surface", "{}: a return lands on Earth", arch.key);
                 if let Some(leg) = &d.return_via {
                     assert!(crate::location::LocationId::parse(&leg.via).is_some(), "{}: {}", arch.key, leg.via);

@@ -74,12 +74,15 @@ pub struct Campaign {
     /// the stop and the dwell every mission carries.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub itinerary: Option<Itinerary>,
+    /// A program of samples: what every mission collects, and where.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub collect: Option<crate::cargo::Collect>,
 }
 
 impl Campaign {
     /// The trip each mission of this program is.
     pub fn mission(&self) -> Mission {
-        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone() }
+        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone(), collect: self.collect }
     }
 }
 
@@ -134,15 +137,15 @@ pub fn spawn_campaign(
     let dest = pick_destination(market, rng)?;
 
     let payload_kg = rng.gen_range(dest.min_payload_kg..=dest.max_payload_kg);
-    let payload_kg = ((payload_kg / 100.0).round() * 100.0).max(dest.min_payload_kg);
+    let payload_kg = dest.round_payload(payload_kg);
     let discount = rng.gen_range(spec.discount_range.0..=spec.discount_range.1);
     let rate_mult = market.rate_multiplier(economy_modifier);
     let payment_per_mission =
         round_price((payload_kg * dest.rate_per_kg).max(dest.min_payment) * rate_mult * (1.0 - discount));
     let missions_total =
         rng.gen_range(spec.mission_count_range.0..=spec.mission_count_range.1);
-    let interval_days =
-        rng.gen_range(spec.interval_days_range.0..=spec.interval_days_range.1);
+    let (shortest, longest) = dest.sample.as_ref().map_or(spec.interval_days_range, |s| s.interval_days_range);
+    let interval_days = rng.gen_range(shortest..=longest);
     // Draws only where there is something to draw, so programs without a
     // lead or a stop roll exactly what they always did.
     let lead_days = if spec.lead_days_range.1 > 0 {
@@ -156,11 +159,12 @@ pub fn spawn_campaign(
     // because it ran out of names — with the still-issuing interlock in
     // `advance_month` this shouldn't be reachable anyway, and a duplicate
     // name is a better failure than a missing program.
-    let free_names: Vec<&String> = spec.program_names.iter()
+    let names = dest.sample.as_ref().map_or(&spec.program_names, |s| &s.program_names);
+    let free_names: Vec<&String> = names.iter()
         .filter(|n| !taken_names.contains(n))
         .collect();
     let name = if free_names.is_empty() {
-        spec.program_names[rng.gen_range(0..spec.program_names.len())].clone()
+        names[rng.gen_range(0..names.len())].clone()
     } else {
         free_names[rng.gen_range(0..free_names.len())].clone()
     };
@@ -186,6 +190,7 @@ pub fn spawn_campaign(
             player_bid: None,
         },
         itinerary,
+        collect: dest.sample.as_ref().map(|s| s.collect),
     })
 }
 
@@ -224,7 +229,7 @@ pub fn campaign_contract(
         budget_ceiling: 0.0,
         player_bid: None,
         itinerary: campaign.itinerary.clone(),
-        collect: None,
+        collect: campaign.collect,
     }
 }
 

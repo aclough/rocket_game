@@ -177,6 +177,18 @@ impl MissionScript {
         needs
     }
 
+    /// Whether some step hands the slot's cargo over, without which it
+    /// can take no contract.
+    pub fn delivers(&self, slot: ContractSlotId) -> bool {
+        self.steps.contains(&Step::Deliver { slot })
+    }
+
+    /// Slots no step delivers. Not a fault in the script: the cargo may
+    /// be the player's own.
+    pub fn undelivered(&self) -> impl Iterator<Item = &ContractSlot> {
+        self.contracts.iter().enumerate().filter(|(i, _)| !self.delivers(ContractSlotId(*i))).map(|(_, s)| s)
+    }
+
     /// The cargo the dry run assumes while the script is being written:
     /// each slot at its planning mass, bound for wherever the script
     /// delivers it.

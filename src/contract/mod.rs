@@ -103,17 +103,24 @@ pub struct Itinerary {
 pub struct Mission {
     pub destination: String,
     pub itinerary: Option<Itinerary>,
+    /// The cargo is out there to be collected, which no one design can
+    /// do: it takes a saved mission script (28_2_DOCKING_AND_CARGO.md
+    /// §3.3).
+    pub collect: Option<crate::cargo::Collect>,
 }
 
 impl Mission {
     /// A plain delivery to `destination`.
     pub fn to(destination: &str) -> Self {
-        Mission { destination: destination.to_string(), itinerary: None }
+        Mission { destination: destination.to_string(), itinerary: None, collect: None }
     }
 
     /// A memo key: the destination alone for a delivery, the stop and
     /// its dwell folded in for a return.
     pub fn key(&self) -> String {
+        if let Some(c) = &self.collect {
+            return format!("{}<{:?}@{}", self.destination, c.kind, c.from.name());
+        }
         match &self.itinerary {
             None => self.destination.clone(),
             Some(it) => format!("{}<{}:{}", self.destination, it.via.name(), it.dwell_days),
@@ -123,6 +130,9 @@ impl Mission {
     /// As the player reads it: "Low Earth Orbit", or "Low Earth Orbit,
     /// 30 days, back to Earth Surface".
     pub fn describe(&self) -> String {
+        if let Some(c) = &self.collect {
+            return format!("{} from {} to {}", c.kind.name(), c.from.location().display_name, destination_display_name(&self.destination));
+        }
         match &self.itinerary {
             None => destination_display_name(&self.destination).to_string(),
             Some(it) => format!(
@@ -136,7 +146,7 @@ impl Mission {
 impl Contract {
     /// The trip this contract is for.
     pub fn mission(&self) -> Mission {
-        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone() }
+        Mission { destination: self.destination.clone(), itinerary: self.itinerary.clone(), collect: self.collect }
     }
 }
 

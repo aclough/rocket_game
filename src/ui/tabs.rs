@@ -13,15 +13,15 @@ impl App {
         &mut self,
         rocket_item_id: crate::manufacturing::InventoryItemId,
         persist: bool,
-        contract_picks: Vec<bool>,
+        contract_picks: Vec<(usize, bool)>,
         spacecraft_picks: Vec<bool>,
         spacecraft_item_ids: Vec<crate::manufacturing::InventoryItemId>,
     ) {
         use crate::game_state::ManifestError;
 
-        let contract_indices: Vec<usize> = contract_picks.iter().enumerate()
-            .filter(|(_, picked)| **picked)
-            .map(|(i, _)| i)
+        let contract_indices: Vec<usize> = contract_picks.iter()
+            .filter(|(_, picked)| *picked)
+            .map(|(i, _)| *i)
             .collect();
         let picked_spacecraft: Vec<crate::manufacturing::InventoryItemId> =
             spacecraft_picks.iter().enumerate()
@@ -56,6 +56,10 @@ impl App {
             }
             Err(ManifestError::ContractSpokenFor { contract }) => {
                 self.status_message = Some(format!("{contract} is already on its way or on a mission. Untoggle it."));
+                return;
+            }
+            Err(ManifestError::NothingToLaunch { contract }) => {
+                self.status_message = Some(format!("{contract} is collected out there: fly it as a mission."));
                 return;
             }
             Err(ManifestError::PayloadProjectMissing) => {
@@ -566,7 +570,9 @@ impl App {
                 }
 
                 // Enter launch modal — assemble multi-payload manifest.
-                let contract_picks = vec![false; self.game.player_company.active_contracts.len()];
+                // Samples are left out: nothing for them is aboard at launch.
+                let contract_picks = self.game.player_company.active_contracts.iter().enumerate()
+                    .filter(|(_, c)| c.collect.is_none()).map(|(i, _)| (i, false)).collect();
                 // Same order as the Ready Rockets list it was picked from.
                 let spacecraft_item_ids: Vec<_> =
                     self.game.player_company.ready_rockets_in_display_order()
@@ -681,7 +687,7 @@ mod market_discovery_render_tests {
 
         // Inject a live campaign mission alongside whatever the first
         // month generated.
-        let campaign = crate::contract::Campaign { itinerary: None,
+        let campaign = crate::contract::Campaign { itinerary: None, collect: None,
             id: crate::contract::CampaignId(1),
             name: "Pathfinder Series".into(),
             market_id: crate::contract::MARKET_SMALLSAT,
@@ -776,7 +782,7 @@ mod market_discovery_render_tests {
         let mut app = App::new(game);
         let mut render = |picks: Vec<bool>| {
             app.input_mode = InputMode::LaunchManifest {
-                rocket_item_id: item_id, persist: false, contract_picks: picks,
+                rocket_item_id: item_id, persist: false, contract_picks: picks.into_iter().enumerate().collect(),
                 spacecraft_picks: Vec::new(), spacecraft_item_ids: Vec::new(), cursor: 0,
             };
             let backend = TestBackend::new(120, 50);
@@ -954,7 +960,7 @@ mod market_discovery_render_tests {
         let mut game = crate::game_state::GameState::with_money("Programs Test".into(), 100_000_000.0, 7);
         // Distinctive hidden numbers: if either renders anywhere the
         // leak assertions below trip.
-        let mk = |id: u64, name: &str, status: CampaignStatus| Campaign { itinerary: None,
+        let mk = |id: u64, name: &str, status: CampaignStatus| Campaign { itinerary: None, collect: None,
             id: CampaignId(id),
             name: name.into(),
             market_id: MARKET_GEO_COMSATS,

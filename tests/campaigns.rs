@@ -555,7 +555,7 @@ fn bids_only_land_on_soliciting_campaigns() {
 /// with a chosen mission count and daily issue cadence, so clause
 /// tests can march missions out and expire them quickly.
 fn won_campaign_fixture(gs: &GameState, id: u64, missions: u32) -> rocket_tycoon::contract::Campaign {
-    rocket_tycoon::contract::Campaign { itinerary: None,
+    rocket_tycoon::contract::Campaign { itinerary: None, collect: None,
         id: rocket_tycoon::contract::CampaignId(id),
         name: "Clause Probe".into(),
         market_id: MARKET_SMALLSAT,

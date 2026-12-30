@@ -1598,8 +1598,8 @@ mod edl_bots {
             println!("   verdict {:?}", rocket_tycoon::edl::flyback_verdict(&rp.design, 0, 0));
         }
         let missions = [
-            ("foundry: LEO 45 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 45 }) }),
-            ("cargo return: LEO 60 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 60 }) }),
+            ("foundry: LEO 45 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 45 }), collect: None }),
+            ("cargo return: LEO 60 d and home", Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::parse("leo").unwrap(), dwell_days: 60 }), collect: None }),
             ("lunar surface", Mission::to("lunar_surface")),
         ];
         for (label, m) in &missions {
@@ -1792,6 +1792,162 @@ mod flyback_save {
                 let b = f.budget.unwrap();
                 println!("   {:<15} {}  fits {}  LEO {:.0} kg", mode.name(), b.summary(), b.fits, rocket_tycoon::rocket_perf::max_payload_to(&d, "earth_surface", "leo", &rocket_tycoon::balance_config::BalanceConfig::default()));
             }
+        }
+    }
+}
+
+mod sample_return {
+    //! What an asteroid sample costs to fetch (28_2_DOCKING_AND_CARGO.md
+    //! §3.3): a booster, a tug and a small lander, sized with the game's
+    //! own engines and rules and dry run as a mission, next to the lander
+    //! bot's vehicle, whose market this one shares.
+    use rocket_tycoon::cargo::{CargoKind, Collect};
+    use rocket_tycoon::engine::EngineCycle;
+    use rocket_tycoon::engine_project::PropellantPreset;
+    use rocket_tycoon::game_state::GameState;
+    use rocket_tycoon::location::LocationId;
+    use rocket_tycoon::mission::{ContractSlot, ContractSlotId, MissionScript, Role, RoleId, RoleStart, SlotStart, Step};
+    use rocket_tycoon::policy::{BasicPolicy, CompanyPolicy, LANDER};
+    use rocket_tycoon::rocket_project::RocketProject;
+    use rocket_tycoon::stage::{
+        recompute_structural_masses, DockingPort, EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind,
+        Stage, StageId,
+    };
+
+    /// Materials, line-days and labour of one unit.
+    fn cost(state: &GameState, rp: &RocketProject) -> (f64, f64, f64) {
+        let company = &state.player_company;
+        let bal = &state.balance;
+        let mut line_days = bal.work.rocket_integration_work(rp.design.stage_groups.len() as u32);
+        for s in rp.design.stage_groups.iter().flatten() {
+            line_days += bal.work.stage_build_work(s.structural_mass_kg, s.material);
+            if let Some(ep) = company.engine_projects.iter().find(|e| e.design.id == s.engine.id) {
+                line_days += bal.work.engine_build_work(ep.build_complexity(), s.engine.mass_kg, bal.propellant_handling.multiplier(ep.spec.preset))
+                    * ep.build_time_multiplier * s.engine_count as f64;
+            }
+        }
+        (company.estimated_build_cost(rp, bal), line_days, line_days * bal.costs.daily_manufacturing_salary())
+    }
+
+    fn print_cost(state: &GameState, rp: &RocketProject) -> f64 {
+        let (materials, days, labour) = cost(state, rp);
+        let wet: f64 = rp.design.total_mass_kg();
+        println!("   {:<10} {:>7.0} kg wet  materials ${:>5.1}M  {:>5.0} line-days, labour ${:>5.1}M", rp.design.name, wet, materials / 1e6, days, labour / 1e6);
+        materials + labour
+    }
+
+    /// One mission to `body` for `sample_kg`, on the smallest booster and
+    /// tug tried that leave 300 m/s for the way home.
+    fn mission(body: &str, sample_kg: f64) {
+        let mut state = GameState::with_money("Probe".into(), 1e9, 1);
+        let bal = state.balance.clone();
+        for (name, cycle, preset, scale) in [
+            ("Booster", EngineCycle::GasGenerator, PropellantPreset::Kerolox, 1.0),
+            ("Upper", EngineCycle::Expander, PropellantPreset::Hydrolox, 1.0),
+            ("Tug", EngineCycle::PressureFed, PropellantPreset::Hypergolic, 0.3),
+            ("Hopper", EngineCycle::PressureFed, PropellantPreset::Hypergolic, 0.05),
+        ] {
+            state.player_company.start_engine_project(name.into(), cycle, preset, scale, None, &bal);
+        }
+        let stage = |state: &GameState, n: usize, vacuum: bool, engines: u32, prop: f64| {
+            let ep = &state.player_company.engine_projects[n];
+            Stage {
+                id: StageId(n as u64 + 1), name: ep.design.name.clone(), engine: ep.design_variant(vacuum, &bal.nozzle), engine_count: engines,
+                propellant_mass_kg: prop, structural_mass_kg: 1.0, fairing: None,
+                material: rocket_tycoon::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
+                landing: None, heat_shield: None, legs: None, recovery: None, docking_port: None, refinements: Default::default(), landings: 0,
+            }
+        };
+        let surface = LocationId::of(&format!("{body}_surface"));
+        let orbit = LocationId::of(&format!("{body}_orbit"));
+        let port = Some(DockingPort { mass_kg: bal.docking.port_mass_kg });
+        let finish = |mut s: Stage, payload: f64| {
+            let mut g = vec![vec![s.clone()]];
+            recompute_structural_masses(&mut g);
+            s = g[0][0].clone();
+            let mut panel = s.clone();
+            panel.power_sources.clear();
+            // Twice what it needs at Earth, for the way out from the Sun.
+            let watts = 2.0 * (panel.housekeeping_w() + panel.engine.power_draw_w() * panel.engine_count as f64);
+            s.power_sources = vec![rocket_tycoon::power::PowerSource::new_solar_panel(watts), rocket_tycoon::power::PowerSource::new_battery(1.0)];
+            let prop = s.propellant_mass_kg;
+            s.propellant_mass_kg = prop * 0.1;
+            s.fit_edl(payload, &bal.edl, &bal.bodies);
+            s.propellant_mass_kg = prop;
+            s
+        };
+        let mut hopper = stage(&state, 3, true, 1, 20.0);
+        hopper.landing = Some(LandingBurn { engines: 1, on: surface, flyback: None });
+        hopper.legs = Some(Legs { mass_kg: 0.0 });
+        hopper.docking_port = port.clone();
+        let hopper = finish(hopper, sample_kg);
+        // The medium bot's booster and the lander bot's, smaller first.
+        let boosters = [(2, 90_000.0, 15_000.0), (3, 140_000.0, 25_000.0)];
+        let tries = boosters.iter().flat_map(|b| (1..60).map(move |n| (*b, n as f64 * 250.0)));
+        for ((engines, first, second), prop) in tries {
+            let mut state = GameState { player_company: state.player_company.clone(), ..GameState::with_money("Probe".into(), 1e9, 1) };
+            let mut tug = stage(&state, 2, true, 1, prop);
+            tug.heat_shield = Some(HeatShield { rating: EntryRating::AsteroidReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+            tug.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+            tug.docking_port = port.clone();
+            let tug = finish(tug, sample_kg);
+            let mut boost = vec![vec![stage(&state, 0, false, engines, first)], vec![stage(&state, 1, true, 1, second)]];
+            recompute_structural_masses(&mut boost);
+            for s in boost.iter_mut().flatten() {
+                s.power_sources = vec![rocket_tycoon::power::solar_panel_for_stage_demand(s)];
+            }
+            for (name, groups) in [("Booster", boost), ("Tug", vec![vec![tug]]), ("Hopper", vec![vec![hopper.clone()]])] {
+                state.player_company.start_rocket_project(name.into(), groups, &bal);
+            }
+            let role = |n: usize, start| {
+                let rp = &state.player_company.rocket_projects[n];
+                Role { name: rp.design.name.clone(), project: rp.project_id, start }
+            };
+            let (b, t, h, slot) = (RoleId(0), RoleId(1), RoleId(2), ContractSlotId(0));
+            let script = MissionScript {
+                name: "Sample".into(),
+                roles: vec![role(0, RoleStart::OnPad), role(1, RoleStart::CarriedBy(b)), role(2, RoleStart::CarriedBy(t))],
+                steps: vec![
+                    Step::Fly { who: b, to: LocationId::of("leo") }, Step::Release { carrier: b, who: t }, Step::Abandon { who: b },
+                    Step::Fly { who: t, to: orbit }, Step::Release { carrier: t, who: h }, Step::Fly { who: h, to: surface },
+                    Step::Load { slot, who: h }, Step::Fly { who: h, to: orbit }, Step::Dock { who: h, onto: t }, Step::Transfer { slot, to: t },
+                    Step::Release { carrier: t, who: h }, Step::Abandon { who: h },
+                    Step::Fly { who: t, to: LocationId::of("earth_surface") }, Step::Deliver { slot },
+                ],
+                contracts: vec![ContractSlot {
+                    name: "Sample".into(), start: SlotStart::Collected(Collect { kind: CargoKind::AsteroidRegolith, from: surface }), planning_kg: sample_kg,
+                }],
+            };
+            let dry = state.planning_dry_run(&script).expect("nothing is parked");
+            // Something to spare on the way home, as a player would keep.
+            let spare = dry.steps[12].dv_left.unwrap_or(0.0);
+            if !dry.closes() || spare < 300.0 {
+                continue;
+            }
+            println!("── {body}, {sample_kg:.0} kg: {} days, {spare:.0} m/s to spare", dry.total_days());
+            let total: f64 = state.player_company.rocket_projects.iter().map(|rp| print_cost(&state, rp)).sum();
+            println!("   one of each: ${:.1}M", total / 1e6);
+            return;
+        }
+        println!("── {body}, {sample_kg:.0} kg: nothing tried closes");
+    }
+
+    #[test]
+    #[ignore = "prints what a sample return costs; run with --ignored --nocapture"]
+    fn sample_return_cost() {
+        for (body, kg) in [("bennu", 20.0), ("bennu", 100.0), ("eros", 100.0)] {
+            mission(body, kg);
+        }
+        let mut policy = BasicPolicy::with_template(LANDER);
+        let mut game = GameState::new("Probe".into(), 1);
+        while game.player_company.rocket_projects.is_empty() && game.date.year < 2006 {
+            policy.act(&mut game);
+            game.advance_day();
+        }
+        println!("── the lander bot's vehicle, for the landings");
+        for rp in &game.player_company.rocket_projects {
+            let total = print_cost(&game, rp);
+            println!("   one: ${:.1}M", total / 1e6);
         }
     }
 }

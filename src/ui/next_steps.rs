@@ -99,7 +99,9 @@ fn facts(game: &GameState) -> Facts {
         design_ready,
         has_stock: !c.manufacturing.inventory.rockets.is_empty(),
         building: !c.manufacturing.orders.is_empty(),
-        active_contracts: !c.active_contracts.is_empty(),
+        // The advice they lead to is to launch one; a sample is flown
+        // as a mission.
+        active_contracts: c.active_contracts.iter().any(|k| k.collect.is_none()),
         flown: c.launch_history.len(),
         flown_contract: c.launch_history.iter().any(|r| r.contract_id.is_some()),
         pending_bid,

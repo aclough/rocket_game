@@ -163,6 +163,9 @@ pub enum ManifestError {
     /// A picked contract's cargo is already on its way, or promised to
     /// a mission.
     ContractSpokenFor { contract: String },
+    /// A picked contract's cargo is collected out there; there is
+    /// nothing to put aboard.
+    NothingToLaunch { contract: String },
 }
 
 /// Top-level game state.
@@ -852,16 +855,17 @@ impl GameState {
         &self, project: &crate::rocket_project::RocketProject,
         mission: &crate::contract::Mission, payload_kg: f64,
     ) -> bool {
-        use crate::rocket_project::RocketDesignStatus;
-        let destination = mission.destination.as_str();
-        if matches!(project.status, RocketDesignStatus::Proposed { .. } | RocketDesignStatus::InDesign { .. }) {
+        // Collecting something takes more than one vehicle: see
+        // `script_for_mission`.
+        if mission.collect.is_some() {
             return false;
         }
+        let destination = mission.destination.as_str();
         // Retiring a design says you don't intend to fly it again, so it
         // stops winning new work. Rockets of it already in inventory
         // still launch, and contracts already held can still be flown on
         // them — this only gates what the company bids for.
-        if project.retired {
+        if !project.is_flyable() {
             return false;
         }
         let cap = self.mission_capability(&project.design, "earth_surface", mission);
@@ -882,6 +886,15 @@ impl GameState {
             return false;
         }
         self.mission_survives(&project.design, "earth_surface", mission, payload_kg)
+    }
+
+    /// Whether the company could fly this mission as it stands: on one
+    /// design, or for a sample by a saved script.
+    pub fn can_fly_mission(&self, mission: &crate::contract::Mission, payload_kg: f64) -> bool {
+        match mission.collect {
+            Some(_) => self.script_for_mission(mission, payload_kg).is_some(),
+            None => self.player_company.rocket_projects.iter().any(|rp| self.mission_can_serve(rp, mission, payload_kg)),
+        }
     }
 
     /// Every project that can serve this delivery.

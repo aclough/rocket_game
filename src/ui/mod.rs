@@ -254,6 +254,7 @@ pub enum InputMode {
     /// Entering a sealed block bid (per-mission price in $M) on a
     /// soliciting campaign. Esc returns to the programs list.
     CampaignBidEntry {
+        basis: crate::game_state::BidBasis,
         campaign_id: crate::contract::CampaignId,
         selected: usize,
         buffer: String,
@@ -271,8 +272,9 @@ pub enum InputMode {
     LaunchManifest {
         rocket_item_id: crate::manufacturing::InventoryItemId,
         persist: bool,
-        /// Parallel to `player_company.active_contracts`.
-        contract_picks: Vec<bool>,
+        /// Which of `player_company.active_contracts` are on offer, by
+        /// index, and whether each is picked.
+        contract_picks: Vec<(usize, bool)>,
         /// Parallel to inventory rockets *excluding* the carrier (the
         /// rocket whose `rocket_item_id` matches the carrier's). The UI
         /// rebuilds this list to skip the carrier so the player can't pick

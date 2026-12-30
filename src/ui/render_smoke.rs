@@ -85,7 +85,7 @@ fn rich_app() -> App {
     // A campaign soliciting bids.
     let market = &game.markets[0];
     let today = game.date;
-    game.active_campaigns.push(Campaign { itinerary: None,
+    game.active_campaigns.push(Campaign { itinerary: None, collect: None,
         id: CampaignId(7_001),
         name: "Smoke Constellation".into(),
         market_id: market.id,
@@ -173,7 +173,7 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
         ("bid rules", InputMode::BidRules { selected: 0 }),
         ("award history", InputMode::AwardHistory { scroll: 0 }),
         ("campaigns", InputMode::Campaigns { selected: 0 }),
-        ("campaign bid", InputMode::CampaignBidEntry { campaign_id, selected: 0, buffer: "18".into() }),
+        ("campaign bid", InputMode::CampaignBidEntry { campaign_id, selected: 0, buffer: "18".into(), basis: app.game.campaign_bid_basis(campaign_id) }),
         ("designer", InputMode::designer(state())),
         ("power editor", InputMode::designer_with(
             state(), DesignerSubMode::PowerEditor { group_index: 0, stage_index: 0, cursor: 0 },
@@ -188,7 +188,7 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
         })),
         ("launch manifest", InputMode::LaunchManifest {
             rocket_item_id: inventory_item, persist: false,
-            contract_picks: vec![false; app.game.available_contracts.len()],
+            contract_picks: (0..company.active_contracts.len()).map(|i| (i, false)).collect(),
             spacecraft_picks: Vec::new(), spacecraft_item_ids: Vec::new(), cursor: 0,
         }),
         ("launch result", InputMode::LaunchResult { record: record.clone() }),

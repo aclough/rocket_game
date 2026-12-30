@@ -400,8 +400,7 @@ impl GameState {
             // could actually bid on. A block commitment is a decision,
             // not a ticker item.
             let mission = campaign.mission();
-            let liftable = self.player_company.rocket_projects.iter()
-                .any(|rp| self.mission_can_serve(rp, &mission, campaign.payload_kg));
+            let liftable = self.can_fly_mission(&mission, campaign.payload_kg);
             if liftable {
                 self.speed = GameSpeed::Paused;
             }

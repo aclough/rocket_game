@@ -48,7 +48,26 @@ impl MissionLaunchState {
         let contracts = script.contracts.iter().enumerate()
             .map(|(i, slot)| LaunchPick { what: ContractSlotId(i), options: game.contracts_free_for_slot(slot), chosen: None })
             .collect();
-        MissionLaunchState { script: script.clone(), parked, contracts, cursor: 0 }
+        let mut state = MissionLaunchState { script: script.clone(), parked, contracts, cursor: 0 };
+        state.choose_contracts(game);
+        state
+    }
+
+    /// Start each slot on the contract due soonest that the mission
+    /// could launch with; one that none fits starts empty.
+    fn choose_contracts(&mut self, game: &GameState) {
+        for slot in 0..self.contracts.len() {
+            let due = |id: ContractId| game.player_company.active_contracts.iter().find(|c| c.id == id).map(|c| c.deadline);
+            let mut order: Vec<usize> = (0..self.contracts[slot].options.len()).collect();
+            order.sort_by_key(|i| due(self.contracts[slot].options[*i]));
+            for i in order {
+                self.contracts[slot].chosen = Some(i);
+                if game.check_mission(&self.script, &self.parked_choices(), &self.contract_choices()).is_ok() {
+                    break;
+                }
+                self.contracts[slot].chosen = None;
+            }
+        }
     }
 
     pub fn rows(&self) -> usize {
@@ -264,8 +283,6 @@ mod tests {
     fn a_mission_from_the_tab_to_the_bank() {
         let mut app = on_missions(tug_and_comsat());
         press(&mut app, &[KeyCode::Char('l')]);
-        assert!(render(&app, 120, 40).contains("empty"), "a slot starts empty");
-        press(&mut app, &[KeyCode::Right]);
         let screen = render(&app, 120, 40);
         assert!(screen.contains("Comsat 1") && screen.contains("Ready to launch"), "{screen}");
         press(&mut app, &[KeyCode::Enter]);
@@ -296,7 +313,11 @@ mod tests {
         let (mut game, script) = tug_and_comsat();
         game.player_company.active_contracts.push(comsat(2, "leo"));
         let mut app = on_missions((game, script));
-        press(&mut app, &[KeyCode::Char('l'), KeyCode::Right, KeyCode::Right]);
+        // It starts on the one it can fly.
+        press(&mut app, &[KeyCode::Char('l')]);
+        let screen = render(&app, 120, 40);
+        assert!(screen.contains("Comsat 1") && screen.contains("Ready to launch"), "{screen}");
+        press(&mut app, &[KeyCode::Right]);
         let screen = render(&app, 120, 40);
         assert!(screen.contains("is wanted at Low Earth Orbit"), "{screen}");
         press(&mut app, &[KeyCode::Enter]);
@@ -308,6 +329,43 @@ mod tests {
         assert!(state.contract_choices().is_empty());
         press(&mut app, &[KeyCode::Esc]);
         assert!(matches!(app.input_mode, InputMode::Normal));
+    }
+
+    /// Of the contracts it could fly, the launch dialog starts on the
+    /// one due soonest.
+    #[test]
+    fn the_launch_dialog_starts_on_the_contract_due_soonest() {
+        let (mut game, script) = tug_and_comsat();
+        let mut sooner = game.player_company.active_contracts[0].clone();
+        sooner.id = ContractId(2);
+        game.player_company.active_contracts[0].deadline = sooner.deadline.add_days(30);
+        game.player_company.active_contracts.push(sooner);
+        let state = MissionLaunchState::new(&game, &script);
+        assert_eq!(state.contract_choices(), vec![(ContractSlotId(0), ContractId(2))]);
+    }
+
+    /// Cargo no step delivers can take no contract, and every place the
+    /// script is shown says so.
+    #[test]
+    fn cargo_never_delivered_is_pointed_out() {
+        let said = |app: &App, w| {
+            let screen = render(app, w, 40);
+            // Across the wrap.
+            let words: Vec<&str> = screen.split(|c: char| c.is_whitespace() || c == '│').filter(|w| !w.is_empty()).collect();
+            words.join(" ").contains("Payload is never delivered")
+        };
+        assert!(!said(&on_missions(tug_and_comsat()), 120), "delivered");
+        let (game, mut script) = tug_and_comsat();
+        script.steps.retain(|s| !matches!(s, crate::mission::Step::Deliver { .. }));
+        let mut app = on_missions((game, script));
+        for w in [80, 120] {
+            assert!(said(&app, w), "tab at {w}:\n{}", render(&app, w, 40));
+            for key in [KeyCode::Enter, KeyCode::Char('l')] {
+                press(&mut app, &[key]);
+                assert!(said(&app, w), "{key:?} at {w}:\n{}", render(&app, w, 40));
+                press(&mut app, &[KeyCode::Esc]);
+            }
+        }
     }
 
     /// A parked role is played by a spacecraft picked at launch, and

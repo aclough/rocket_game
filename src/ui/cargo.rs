@@ -201,4 +201,53 @@ mod tests {
         assert!(screen.contains("asteroid regolith for a contract (60 kg)") && screen.contains("[T]ransfer"), "{screen}");
         assert!(render(&app, 80, 24).contains("[T]ransfer"), "{}", render(&app, 80, 24));
     }
+
+    /// A sample program on screen: what it needs, the warning until a
+    /// saved mission can fly it and its cost after, the contract's
+    /// colour, and no place for it on the launch screen.
+    #[test]
+    fn a_sample_program_is_bid_on_and_its_contract_listed() {
+        use crate::game_state::tests::missions::{from_bennu, prospecting_program};
+        use crate::ui::draw::contract_colour;
+        use ratatui::style::Color;
+        let (mut game, script) = sample_return();
+        let program = prospecting_program(&mut game, from_bennu);
+        game.active_campaigns = vec![program];
+        let mut app = App::new(game);
+        app.active_tab = Tab::Contracts;
+        app.focused_pane = FocusedPane::Content;
+        press(&mut app, "p");
+        let screen = render(&app, 160, 40);
+        for text in ["kg of asteroid regolith from Bennu Surface to Earth Surface", "days for each"] {
+            assert!(screen.contains(text), "{text}:\n{screen}");
+        }
+        press(&mut app, "⏎");
+        let screen = render(&app, 80, 24);
+        assert!(screen.contains("No saved mission of yours can fly this yet.") && screen.contains("before it is due."), "{screen}");
+        assert!(screen.contains("$M per mission"), "it can be bid on all the same:\n{screen}");
+        app.exit_modal();
+        let sample = app.game.player_company.active_contracts[0].clone();
+        assert_eq!(contract_colour(&app.game, &sample), Some(Color::Red));
+
+        app.game.player_company.mission_scripts.push(script);
+        press(&mut app, "p⏎");
+        let screen = render(&app, 80, 24);
+        assert!(screen.contains("Your mission:   Bennu sample return") && screen.contains("one of each unit"), "{screen}");
+        app.exit_modal();
+        assert_eq!(contract_colour(&app.game, &sample), Some(Color::Green), "all of it is on the shelf");
+        let unit = app.game.player_company.manufacturing.inventory.rockets.pop().unwrap();
+        assert_eq!(contract_colour(&app.game, &sample), Some(Color::Yellow));
+        app.game.player_company.manufacturing.inventory.rockets.push(unit);
+
+        let mut other = sample.clone();
+        (other.id, other.name, other.collect, other.destination) = (crate::contract::ContractId(78), "Weather to LEO".into(), None, "leo".into());
+        app.game.player_company.active_contracts.push(other);
+        app.active_tab = Tab::Launches;
+        app.selected_item = 0;
+        press(&mut app, "l ");
+        let InputMode::LaunchManifest { contract_picks, .. } = &app.input_mode else { panic!() };
+        assert_eq!(contract_picks[..], [(1, true)], "the sample is not on offer, and the pick is the right one");
+        let screen = render(&app, 120, 40);
+        assert!(screen.contains("[✓] Weather to LEO") && !screen.contains("Bennu sample ("), "{screen}");
+    }
 }

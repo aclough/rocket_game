@@ -22,6 +22,17 @@ pub const MARKET_ORBITAL_FOUNDRY: MarketId = MarketId(10);
 pub const MARKET_PROSPECTOR: MarketId = MarketId(11);
 pub const MARKET_COTS_DOWNMASS: MarketId = MarketId(12);
 
+/// A sample order from an asteroid. The round trip is 380 days to Bennu
+/// and 480 to Eros.
+fn asteroid_sample(from: &str) -> Option<SampleOrder> {
+    Some(SampleOrder {
+        collect: crate::cargo::Collect { kind: crate::cargo::CargoKind::AsteroidRegolith, from: crate::location::LocationId::of(from) },
+        payload_step_kg: 5.0,
+        program_names: vec!["Regolith Return".into(), "Core Sample Series".into(), "Ore Grade Survey".into()],
+        interval_days_range: (660, 840),
+    })
+}
+
 /// Create the markets that are active at game start.
 pub fn initial_markets() -> Vec<Market> {
     vec![
@@ -35,12 +46,12 @@ pub fn initial_markets() -> Vec<Market> {
                 MarketDestination {
                     location_id: "gto".into(), display_name: "GTO".into(),
                     min_payload_kg: 2_000.0, max_payload_kg: 7_000.0,
-                    rate_per_kg: 40_000.0, weight: 0.6, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 40_000.0, weight: 0.6, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "geo".into(), display_name: "GEO".into(),
                     min_payload_kg: 2_000.0, max_payload_kg: 5_000.0,
-                    rate_per_kg: 80_000.0, weight: 0.4, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 80_000.0, weight: 0.4, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 50.0,
@@ -67,27 +78,27 @@ pub fn initial_markets() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 500.0, max_payload_kg: 5_000.0,
-                    rate_per_kg: 50_000.0, weight: 0.3, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 50_000.0, weight: 0.3, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "sso".into(), display_name: "SSO".into(),
                     min_payload_kg: 500.0, max_payload_kg: 3_000.0,
-                    rate_per_kg: 60_000.0, weight: 0.3, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 60_000.0, weight: 0.3, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "l1".into(), display_name: "L1".into(),
                     min_payload_kg: 200.0, max_payload_kg: 3_000.0,
-                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "l2".into(), display_name: "L2".into(),
                     min_payload_kg: 200.0, max_payload_kg: 3_000.0,
-                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "lunar_orbit".into(), display_name: "Lunar Orbit".into(),
                     min_payload_kg: 200.0, max_payload_kg: 2_000.0,
-                    rate_per_kg: 120_000.0, weight: 0.1, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 120_000.0, weight: 0.1, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 40.0,
@@ -117,12 +128,12 @@ pub fn initial_markets() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 50.0, max_payload_kg: 500.0,
-                    rate_per_kg: 25_000.0, weight: 0.6, min_payment: 6_000_000.0, return_via: None,
+                    rate_per_kg: 25_000.0, weight: 0.6, min_payment: 6_000_000.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "sso".into(), display_name: "SSO".into(),
                     min_payload_kg: 50.0, max_payload_kg: 300.0,
-                    rate_per_kg: 40_000.0, weight: 0.4, min_payment: 7_500_000.0, return_via: None,
+                    rate_per_kg: 40_000.0, weight: 0.4, min_payment: 7_500_000.0, return_via: None, sample: None,
                 },
             ],
             rep_target: -10.0,
@@ -154,7 +165,7 @@ pub fn initial_markets() -> Vec<Market> {
                     location_id: "lunar_surface".into(), display_name: "Lunar Surface".into(),
                     min_payload_kg: 500.0, max_payload_kg: 2_000.0,
                     rate_per_kg: 100_000.0, weight: 1.0, min_payment: 120_000_000.0,
-                    return_via: None,
+                    return_via: None, sample: None,
                 },
             ],
             rep_target: 50.0,
@@ -188,7 +199,7 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 2_000.0, max_payload_kg: 6_000.0,
-                    rate_per_kg: 40_000.0, weight: 1.0, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 40_000.0, weight: 1.0, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 60.0,
@@ -215,12 +226,12 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 500.0, max_payload_kg: 5_000.0,
-                    rate_per_kg: 15_000.0, weight: 0.6, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 15_000.0, weight: 0.6, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "sso".into(), display_name: "SSO".into(),
                     min_payload_kg: 500.0, max_payload_kg: 3_000.0,
-                    rate_per_kg: 20_000.0, weight: 0.4, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 20_000.0, weight: 0.4, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 20.0,
@@ -247,7 +258,7 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "meo".into(), display_name: "MEO".into(),
                     min_payload_kg: 500.0, max_payload_kg: 3_000.0,
-                    rate_per_kg: 25_000.0, weight: 1.0, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 25_000.0, weight: 1.0, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 30.0,
@@ -279,22 +290,22 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 1_000.0, max_payload_kg: 10_000.0,
-                    rate_per_kg: 60_000.0, weight: 0.4, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 60_000.0, weight: 0.4, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "sso".into(), display_name: "SSO".into(),
                     min_payload_kg: 1_000.0, max_payload_kg: 5_000.0,
-                    rate_per_kg: 70_000.0, weight: 0.35, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 70_000.0, weight: 0.35, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "gto".into(), display_name: "GTO".into(),
                     min_payload_kg: 2_000.0, max_payload_kg: 7_000.0,
-                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 80_000.0, weight: 0.15, min_payment: 0.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "geo".into(), display_name: "GEO".into(),
                     min_payload_kg: 2_000.0, max_payload_kg: 5_000.0,
-                    rate_per_kg: 150_000.0, weight: 0.1, min_payment: 0.0, return_via: None,
+                    rate_per_kg: 150_000.0, weight: 0.1, min_payment: 0.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 80.0,
@@ -323,12 +334,12 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "leo".into(), display_name: "LEO".into(),
                     min_payload_kg: 100.0, max_payload_kg: 1_000.0,
-                    rate_per_kg: 25_000.0, weight: 0.4, min_payment: 6_000_000.0, return_via: None,
+                    rate_per_kg: 25_000.0, weight: 0.4, min_payment: 6_000_000.0, return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "sso".into(), display_name: "SSO".into(),
                     min_payload_kg: 100.0, max_payload_kg: 800.0,
-                    rate_per_kg: 35_000.0, weight: 0.6, min_payment: 7_500_000.0, return_via: None,
+                    rate_per_kg: 35_000.0, weight: 0.6, min_payment: 7_500_000.0, return_via: None, sample: None,
                 },
             ],
             rep_target: 10.0,
@@ -360,7 +371,7 @@ pub fn event_market_templates() -> Vec<Market> {
                     location_id: "earth_surface".into(), display_name: "LEO and back".into(),
                     min_payload_kg: 200.0, max_payload_kg: 600.0,
                     rate_per_kg: 40_000.0, weight: 1.0, min_payment: 12_000_000.0,
-                    return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 60) }),
+                    return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 60) }), sample: None,
                 },
             ],
             rep_target: 40.0,
@@ -380,8 +391,9 @@ pub fn event_market_templates() -> Vec<Market> {
         Market {
             id: MARKET_PROSPECTOR,
             name: "Asteroid Prospecting".into(),
-            description: "A mining company wants its survey package on an asteroid: a long \
-                          cruise, then a landing on a body with almost no gravity".into(),
+            description: "A mining company wants its survey package on an asteroid, a long \
+                          cruise and a landing with almost no gravity, or a sample of the \
+                          asteroid brought home".into(),
             active: false,
             base_volume: 0.0,
             destinations: vec![
@@ -389,13 +401,28 @@ pub fn event_market_templates() -> Vec<Market> {
                     location_id: "bennu_surface".into(), display_name: "Bennu Surface".into(),
                     min_payload_kg: 300.0, max_payload_kg: 800.0,
                     rate_per_kg: 150_000.0, weight: 0.5, min_payment: 100_000_000.0,
-                    return_via: None,
+                    return_via: None, sample: None,
                 },
                 MarketDestination {
                     location_id: "eros_surface".into(), display_name: "Eros Surface".into(),
                     min_payload_kg: 300.0, max_payload_kg: 800.0,
                     rate_per_kg: 150_000.0, weight: 0.5, min_payment: 100_000_000.0,
-                    return_via: None,
+                    return_via: None, sample: None,
+                },
+                // Samples, light and well paid: three vehicles in place of
+                // one, about a year out and back (28_2_DOCKING_AND_CARGO.md
+                // §3.3).
+                MarketDestination {
+                    location_id: "earth_surface".into(), display_name: "Earth from Bennu".into(),
+                    min_payload_kg: 20.0, max_payload_kg: 100.0,
+                    rate_per_kg: 3_000_000.0, weight: 0.5, min_payment: 200_000_000.0,
+                    return_via: None, sample: asteroid_sample("bennu_surface"),
+                },
+                MarketDestination {
+                    location_id: "earth_surface".into(), display_name: "Earth from Eros".into(),
+                    min_payload_kg: 20.0, max_payload_kg: 100.0,
+                    rate_per_kg: 3_000_000.0, weight: 0.5, min_payment: 200_000_000.0,
+                    return_via: None, sample: asteroid_sample("eros_surface"),
                 },
             ],
             rep_target: 60.0,
@@ -424,7 +451,7 @@ pub fn event_market_templates() -> Vec<Market> {
                     location_id: "earth_surface".into(), display_name: "ISS and back".into(),
                     min_payload_kg: 500.0, max_payload_kg: 1_500.0,
                     rate_per_kg: 100_000.0, weight: 1.0, min_payment: 50_000_000.0,
-                    return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 90) }),
+                    return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 90) }), sample: None,
                 },
             ],
             rep_target: 60.0,

@@ -100,6 +100,14 @@ fn slot_words(script: &MissionScript, slot: &ContractSlot) -> String {
     }
 }
 
+/// A warning for each slot whose cargo no step delivers.
+fn undelivered_lines(script: &MissionScript, width: u16) -> Vec<Line<'static>> {
+    script.undelivered()
+        .flat_map(|s| wrap_words(&format!("! {} is never delivered, so it cannot fly a contract", s.name), width.saturating_sub(6) as usize))
+        .map(|l| Line::from(Span::styled(format!("  {l}"), Style::default().fg(Color::Yellow))))
+        .collect()
+}
+
 /// A saved script: roles, slots, hardware, steps with margins.
 fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Line<'static>> {
     let (dry, missing) = match game.planning_dry_run(script) {
@@ -126,6 +134,7 @@ fn script_lines(game: &GameState, script: &MissionScript, width: u16) -> Vec<Lin
         lines.push(Line::from(format!("  {} ({}, planned at {})", slot.name, slot_words(script, slot), format_mass(slot.planning_kg))));
     }
     lines.extend(hardware_lines(game, script, width));
+    lines.extend(undelivered_lines(script, width));
     lines.push(Line::from(""));
     if let Some(role) = missing {
         let name = script.role(role).map_or("?", |r| r.name.as_str());
@@ -294,6 +303,7 @@ pub(super) fn draw_mission_launch_modal(frame: &mut Frame, app: &App, state: &Mi
             ));
         pick(&mut lines, &script.contracts[p.what.0].name, choice);
     }
+    lines.extend(undelivered_lines(script, area.width));
     if state.rows() > 0 {
         lines.push(Line::from(""));
     }
@@ -386,6 +396,10 @@ pub(super) fn draw_script_editor(frame: &mut Frame, app: &App, state: &ScriptEdi
     let problems = script.validate();
     if !script.roles.is_empty() {
         lines.extend(problems.iter().map(|p| Line::from(Span::styled(format!("  ✗ {p}"), Style::default().fg(Color::Red)))));
+    }
+    // Not while there is nothing to deliver it with yet.
+    if !script.steps.is_empty() {
+        lines.extend(undelivered_lines(script, panes[1].width));
     }
     lines.push(hint_line(format!("{:STEP_WIDTH$} {:>7} {:>5}", "", "Δv left", "days")));
     let head = lines.len();

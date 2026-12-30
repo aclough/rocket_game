@@ -876,7 +876,7 @@ mod tests {
         assert!(matches!(app.input_mode, InputMode::Normal));
         assert_eq!(app.game.player_company.mission_scripts, vec![wanted]);
 
-        type_keys(&mut app, "l→⏎");
+        type_keys(&mut app, "l⏎");
         for _ in 0..40 {
             app.game.advance_day();
         }

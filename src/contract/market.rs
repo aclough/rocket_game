@@ -49,6 +49,24 @@ pub struct MarketDestination {
     /// then the surface the customer wants its cargo on.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub return_via: Option<ReturnLeg>,
+    /// Cargo to be collected and brought to `location_id`
+    /// (28_2_DOCKING_AND_CARGO.md §3.3). `None` for the usual sort,
+    /// handed over on the ground.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sample: Option<SampleOrder>,
+}
+
+/// What a customer for samples asks for, where it differs from the other
+/// programs of its market.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SampleOrder {
+    pub collect: crate::cargo::Collect,
+    /// Sample masses are rounded to this, kg.
+    pub payload_step_kg: f64,
+    pub program_names: Vec<String>,
+    /// Days between missions, and so the time each has: longer than the
+    /// round trip, with room to build and to wait for a slip.
+    pub interval_days_range: (u32, u32),
 }
 
 /// The stop of a return mission and how long it holds there.
@@ -58,7 +76,16 @@ pub struct ReturnLeg {
     pub dwell_days_range: (u32, u32),
 }
 
+/// What payloads are rounded to, kg, unless the destination says.
+const PAYLOAD_STEP_KG: f64 = 100.0;
+
 impl MarketDestination {
+    /// A drawn payload in round numbers, and never under the least here.
+    pub fn round_payload(&self, kg: f64) -> f64 {
+        let step = self.sample.as_ref().map_or(PAYLOAD_STEP_KG, |s| s.payload_step_kg);
+        ((kg / step).round() * step).max(self.min_payload_kg)
+    }
+
     /// The itinerary of a contract here: `None` for a delivery, else the
     /// stop with a dwell drawn for this mission.
     pub fn draw_itinerary(&self, rng: &mut StdRng) -> Option<Itinerary> {
@@ -420,8 +447,7 @@ fn generate_single_contract(
     let dest = pick_destination(market, rng)?;
 
     let payload_kg = rng.gen_range(dest.min_payload_kg..=dest.max_payload_kg);
-    let payload_kg = (payload_kg / 100.0).round() * 100.0;
-    let payload_kg = payload_kg.max(dest.min_payload_kg);
+    let payload_kg = dest.round_payload(payload_kg);
 
     let base_payment = (payload_kg * dest.rate_per_kg).max(dest.min_payment);
     let variance = rng.gen_range(markets_cfg.payment_variance_min..=markets_cfg.payment_variance_max);
@@ -450,7 +476,7 @@ fn generate_single_contract(
         campaign_id: None,
         bid_deadline: Some(current_date.add_days(markets_cfg.bid_window_days)),
         budget_ceiling: payment * market.budget_tolerance,
-        player_bid: None, itinerary, collect: None,
+        player_bid: None, itinerary, collect: dest.sample.as_ref().map(|s| s.collect),
     })
 }
 

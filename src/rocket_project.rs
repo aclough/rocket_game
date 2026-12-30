@@ -180,6 +180,12 @@ impl Designable for RocketDesign {
 }
 
 impl RocketProject {
+    /// Whether new work can be taken on with it: finished, and not
+    /// retired.
+    pub fn is_flyable(&self) -> bool {
+        !self.retired && !matches!(self.status, RocketDesignStatus::Proposed { .. } | RocketDesignStatus::InDesign { .. })
+    }
+
     /// Create a new rocket project from a completed rocket design.
     pub fn new(
         project_id: RocketProjectId,

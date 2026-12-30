@@ -64,6 +64,9 @@ impl GameState {
         let mission = mission.unwrap_or_else(|| Mission::to("leo"));
         let destination = mission.destination.clone();
 
+        if let Some(c) = contract_indices.iter().map(|&i| &self.player_company.active_contracts[i]).find(|c| c.collect.is_some()) {
+            return Err(ManifestError::NothingToLaunch { contract: c.name.clone() });
+        }
         let spoken_for = self.contracts_spoken_for();
         if let Some(c) = contract_indices.iter().map(|&i| &self.player_company.active_contracts[i]).find(|c| spoken_for.contains(&c.id)) {
             return Err(ManifestError::ContractSpokenFor { contract: c.name.clone() });

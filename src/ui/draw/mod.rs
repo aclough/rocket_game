@@ -12,6 +12,8 @@ mod tabs;
 mod widgets;
 
 use contracts::*;
+#[cfg(test)]
+pub(crate) use contracts::contract_colour;
 use designer::*;
 use editors::*;
 use format::*;

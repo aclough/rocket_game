@@ -160,16 +160,15 @@ fn refresh_market_pricing(state: &mut GameState) {
         let same_places = market.destinations.len() == fresh.destinations.len()
             && market.destinations.iter().zip(&fresh.destinations).all(|(a, b)| a.location_id == b.location_id);
         if same_places {
-            for dest in &mut market.destinations {
-                if let Some(f) = fresh.destinations.iter().find(|d| d.location_id == dest.location_id) {
-                    dest.rate_per_kg = f.rate_per_kg;
-                    dest.min_payment = f.min_payment;
-                }
+            // In step, not by location: two orders can end at one place.
+            for (dest, f) in market.destinations.iter_mut().zip(&fresh.destinations) {
+                dest.rate_per_kg = f.rate_per_kg;
+                dest.min_payment = f.min_payment;
             }
         } else {
             // The market's destinations were redrawn (Asteroid Prospecting
-            // became a landing instead of a return); live programs keep
-            // their own copy, so the market can take the fresh set whole.
+            // became a landing instead of a return, then gained samples);
+            // live programs keep their own copy, so the market can take the fresh set whole.
             market.destinations = fresh.destinations.clone();
         }
     }

@@ -701,7 +701,7 @@ mod tests {
         let (_, dv) = DELTA_V_MAP.shortest_path_for_rocket("earth_surface", "leo", &design, 100.0).unwrap();
         assert_eq!(delivery.planner_dv, dv, "a delivery is the planner's own figure");
 
-        let foundry = Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::of("leo"), dwell_days: 30 }) };
+        let foundry = Mission { destination: "earth_surface".into(), itinerary: Some(Itinerary { via: LocationId::of("leo"), dwell_days: 30 }), collect: None };
         assert!(plan_mission_route(&design, 100.0, "earth_surface", &foundry).is_none(), "no shield: the way home is 7 800 m/s it cannot pay");
         design.stage_groups[1][0].heat_shield = Some(HeatShield {
             rating: EntryRating::LeoReturn, areal_density_kg_m2: 30.0, mass_kg: 150.0, rated_heat_j_m2: 1.0e8,

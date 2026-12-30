@@ -293,3 +293,29 @@ on the way:
 - Your own cargo is gone when it lands on Earth. A `Deliver` of it
   anywhere else puts it off there.
 - Saves are version 12.
+
+**Step 4 (the sample contract)** done. Asteroid Prospecting orders samples
+from Bennu and Eros about as often as landings: 20–100 kg, 1–2 missions,
+2–3 years' lead, bid on as a program like the rest. Decisions on the way:
+
+- The round trip is about 380 days to Bennu and 480 to Eros, longer than
+  the shortest time a landing contract gives, so samples have a range of
+  their own: 660–840 days each.
+- **What one costs** (`sample_return_cost` in `tests/probes.rs`): $36M in
+  materials and labour, $31M of it the booster, for 20 or 100 kg. The
+  lander bot's vehicle is $33M against a $100M floor. The floor here is
+  $200M, about five and a half times cost: down from the $250M of Q6, but
+  not to the lander's ratio, since getting there can take technology
+  development out of the player's way.
+- A sample can be flown if a saved mission closes with it on finished
+  designs that are not retired. The contract is red without one, yellow
+  until every unit is on the shelf, then white or green.
+- The block bid now shows what one mission costs, for every program and
+  not only samples, and warns when nothing can fly it.
+- Rivals do not bid on samples, so the only price to beat is the
+  customer's budget.
+- Cargo no step delivers is pointed out in the Missions tab, the editor
+  and the launch dialog, since such a mission can take no contract. It is
+  a warning and not a fault: the cargo may be the player's own.
+- The launch dialog starts each slot on the contract due soonest that the
+  mission can fly, where it used to start empty (28.1).
