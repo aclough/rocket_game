@@ -564,4 +564,8 @@ tick. Decisions made on the way:
 Found on the way, not fixed: on the **manual** launch screen a pad
 abort drops the spacecraft packed as payloads (`build_launch_payloads`
 has already taken them from inventory and the scrub path lets the
-manifest go). The script path does not have this.
+manifest go). The script path does not have this. Fixed since (e5dddfe).
+
+**Step 3 (the Missions tab)** became 28.1
+(`docs/plans/28_1_MISSIONS_TAB.md`): done, except that the Δv planner is
+still there. **Steps 4 to 6** are planned in 28_2_DOCKING_AND_CARGO.md.

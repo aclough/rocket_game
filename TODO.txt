@@ -2,5 +2,7 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
 - Double check realism on solar panel mass for spacecraft.
 
-- I think I'm seeing landing burn errors from further EDL stages show up when an
-  earlier stage of landing fails, making reusable rockets too hard?
+- Reuse is too easy to get working. Ground tests find descent and landing
+  flaws at the full rate, before a booster has ever flown
+  (edl_discovery_penalty is 0): measure it on the reuse bot. The events log
+  also doesn't say when a flaw bites, or whether a flight or a test found it.

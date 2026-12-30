@@ -130,6 +130,10 @@ against player feedback.
   carried it, side boosters. Pinned with the above during 25_2.
 - Animations for launch and landing.
 - Rework technilogical unlocks.
+- **Competitor depth** — more rivals; competitors with real
+  R&D/manufacturing simulation, tech-copying visibility, reputation
+  races. Also COTS-style sources that deliberately split awards across
+  more than one company.
 - **Propellant depot loop** — depot module, fuel-delivery contracts,
   refuel in orbit. Smallest in-space-economy step; reuses flight
   system nearly as-is.
@@ -141,18 +145,13 @@ against player feedback.
 - **Probe & survey loop** — probes + seed-determined resource maps and
   conditions. Extends the discovery pillar beyond markets; feeds
   mining later.
-- **Competitor depth** — more rivals; competitors with real
-  R&D/manufacturing simulation, tech-copying visibility, reputation
-  races. Also COTS-style sources that deliberately split awards across
-  more than one company.
 - **Stations & outposts** — modular construction, labs, in-space
   manufacturing, mining (each of these is its own sub-loop; do not
   attempt as one milestone).
 - **Routes automation** — standing missions instead of one-off
   planning.
 - **Flight-model depth** — propellant boiloff; mid-route payload
-  detach; principled
-  acceleration/gravity landing rules (all currently on TODO).
+  detach; principled acceleration/gravity landing rules.
 - **Part wear & reusability**, **expanded solar system**, **rare
   seeded discoveries**, **laser power**, **loans/financing**, **Earth
   macro-simulation** (GDP, wars, disasters).
