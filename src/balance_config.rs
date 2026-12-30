@@ -236,11 +236,14 @@ pub struct DockingConfig {
     /// What a docking port weighs, kg: one kind for every vehicle,
     /// about right for a robotic craft and light for a crewed one.
     pub port_mass_kg: f64,
+    /// The complexity a port's own count of rendezvous flaws is drawn
+    /// from (§2).
+    pub port_flaw_complexity: u32,
 }
 
 impl Default for DockingConfig {
     fn default() -> Self {
-        DockingConfig { port_mass_kg: 50.0 }
+        DockingConfig { port_mass_kg: 50.0, port_flaw_complexity: 2 }
     }
 }
 
@@ -1044,6 +1047,9 @@ pub struct FlawsConfig {
     /// A power-draw flaw adds a bus load drawn uniformly from
     /// `[min, max]` watts to the flying vehicle.
     pub power_draw_w: [f64; 2],
+    /// A rendezvous flaw costs the docking craft a delta-v drawn
+    /// uniformly from `[min, max]` m/s (28_2_DOCKING_AND_CARGO.md §2).
+    pub rendezvous_extra_dv_m_s: [f64; 2],
     /// Minimum performance-degradation fraction.
     pub degradation_min: f64,
     /// Maximum performance-degradation fraction.
@@ -1208,6 +1214,7 @@ impl Default for FlawsConfig {
             reactor_consequence_weights: [0.50, 0.33, 0.12, 0.0, 0.0, 0.05],
             pad_abort_delay_days: [3, 14],
             power_draw_w: [100.0, 1000.0],
+            rendezvous_extra_dv_m_s: [20.0, 150.0],
             degradation_min: 0.03,
             degradation_max: 0.15,
             rocket_endurance_fraction: 0.30,

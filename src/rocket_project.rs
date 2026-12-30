@@ -142,6 +142,10 @@ impl Designable for RocketDesign {
         crate::edl::booster_complexity(self, &balance_cfg.edl)
     }
 
+    fn rendezvous_flaw_complexity(&self, balance_cfg: &BalanceConfig) -> u32 {
+        if self.has_docking_port() { balance_cfg.docking.port_flaw_complexity } else { 0 }
+    }
+
     fn improvement_chance(cfg: &FlawsConfig) -> Option<f64> {
         Some(cfg.rocket_improvement_discovery_chance)
     }

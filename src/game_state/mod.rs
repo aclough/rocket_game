@@ -309,6 +309,14 @@ pub(crate) fn realize_world_markets(
 /// power) and the words its flaw, if it rolls one, is drawn from.
 type Change = (usize, f64, crate::flaw::Words);
 
+/// Whether the docking port on `new` is the one `old` had. One fitted,
+/// or moved up with a new top stage, is new hardware and draws its own
+/// flaws in full, however little else changed.
+fn port_kept(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>]) -> bool {
+    let has = |groups: &[Vec<crate::stage::Stage>]| groups.last().is_some_and(|g| g.iter().any(|s| s.docking_port.is_some()));
+    old.len() == new.len() && has(old) && has(new)
+}
+
 /// What a modification changed, one entry per change.
 fn modification_changes(
     old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
@@ -527,7 +535,11 @@ impl GameState {
         let work_required = self.balance.work.rocket_design_work_required(project.complexity)
             * self.balance.work.rocket_modification_work_fraction;
         let changes = modification_changes(&project.design.stage_groups, &new_stage_groups);
+        let port_kept = port_kept(&project.design.stage_groups, &new_stage_groups);
         project.design.stage_groups = new_stage_groups;
+        let port_complexity = crate::project::Designable::rendezvous_flaw_complexity(&project.design, &self.balance);
+        // One still on the drawing board draws every flaw when it is done.
+        let draw_port = project.flaws_drawn && !port_kept;
         let stage_groups = project.design.stage_groups.len();
         let features = crate::flaw::rocket_features(&project.design);
         project.status = RocketDesignStatus::InDesign {
@@ -543,6 +555,13 @@ impl GameState {
         let project = self.player_company.rocket_projects.iter_mut()
             .find(|p| p.project_id == project_id)?;
         project.flaws.extend(new);
+        if draw_port {
+            project.flaws.retain(|f| f.phase != crate::flaw::FlawPhase::Rendezvous);
+            project.flaws.extend(crate::flaw::generate_rendezvous_flaws(
+                crate::flaw::FlawDomain::Rocket, port_complexity, stage_groups, &features,
+                &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
+            ));
+        }
         Some(GameEvent::project(
             crate::project::ProjectKind::Rocket, project.design.name.clone(),
             crate::event::ProjectEvent::DesignModified { new_flaw },
@@ -593,7 +612,7 @@ impl GameState {
         name: String,
         stage_groups: Vec<Vec<crate::stage::Stage>>,
     ) -> Option<GameEvent> {
-        use crate::project::DesignStatus;
+        use crate::project::{DesignStatus, Designable};
         let parent = self.player_company.rocket_projects.iter().find(|p| p.project_id == parent_id)?;
         if !parent.flaws_drawn {
             return None;
@@ -608,6 +627,7 @@ impl GameState {
         let parent_improvements: Vec<_> = parent.improvements.iter().filter(|i| i.actualized).cloned().collect();
 
         let changes = modification_changes(&parent_groups, &stage_groups);
+        let port_kept = port_kept(&parent_groups, &stage_groups);
         // A group is new hardware when a stage in it changed engine or
         // count, or it was added; one past the parent's groups is new.
         let fresh: Vec<bool> = (0..stage_groups.len()).map(|gi| {
@@ -634,20 +654,17 @@ impl GameState {
         let complexity = project.complexity;
 
         // The new design's own draw, kept for the groups that are new.
-        use crate::project::Designable;
-        let bal = &self.balance;
-        let mut drawn = crate::flaw::generate_flaws(
-            crate::flaw::FlawDomain::Rocket, design.flaw_complexity(&crate::project::NoSpec {}, complexity, bal),
-            design.edl_flaw_complexity(bal), groups, &features,
-            &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &bal.flaws,
+        let drawn = crate::project::draw_flaws(
+            &design, &crate::project::NoSpec {}, complexity,
+            &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance,
         );
-        drawn.extend(crate::flaw::generate_booster_flaws(
-            crate::flaw::FlawDomain::Rocket, design.booster_flaw_complexity(bal), groups, &features,
-            &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &bal.flaws,
-        ));
-        let mut flaws: Vec<crate::flaw::Flaw> = drawn.into_iter().filter(|f| is_fresh(f.stage_group)).collect();
+        let is_port = |f: &crate::flaw::Flaw| f.phase == crate::flaw::FlawPhase::Rendezvous;
+        let mut flaws: Vec<crate::flaw::Flaw> = drawn.into_iter()
+            .filter(|f| if is_port(f) { !port_kept } else { is_fresh(f.stage_group) })
+            .collect();
         // The parent's, for the hardware that is the same.
         flaws.extend(parent_flaws.into_iter().filter(|f| match f.stage_group {
+            _ if is_port(f) => port_kept,
             None => true,
             Some(gi) => gi < groups && !fresh[gi],
         }));

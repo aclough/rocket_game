@@ -496,3 +496,42 @@ fn modification_flaw_rolls_scale_with_the_changes_made() {
     assert_eq!(super::super::modification_changes(&old, &dropped), vec![(2, 1.0, Words::Any)]);
 }
 
+
+/// A port fitted to a finished design is new hardware: it draws its own
+/// flaws in full, once, and takes them away with it. One that was there
+/// already keeps what it has, in a modification and in a variant.
+#[test]
+fn a_port_fitted_later_draws_its_own_flaws() {
+    use crate::flaw::{Flaw, FlawPhase};
+    let mut gs = GameState::with_money("T".into(), 1.0e9, 3);
+    gs.balance.docking.port_flaw_complexity = 20;
+    gs.balance.flaws.modification_flaw_prob_per_change = 0.0;
+    let (design, _) = make_three_stage_design();
+    let id = RocketProjectId(77);
+    let mut rp = RocketProject::new(id, design.clone(), &gs.balance);
+    rp.flaws_drawn = true;
+    rp.status = crate::rocket_project::RocketDesignStatus::Testing { work_completed: 0.0 };
+    gs.player_company.rocket_projects.push(rp);
+    let port_flaws = |rp: &RocketProject| -> Vec<crate::flaw::FlawId> {
+        rp.flaws.iter().filter(|f: &&Flaw| f.phase == FlawPhase::Rendezvous).map(|f| f.id).collect()
+    };
+
+    let mut ported = design.stage_groups.clone();
+    ported[2][0].docking_port = Some(crate::stage::DockingPort { mass_kg: 50.0 });
+    gs.apply_rocket_modification(id, ported.clone()).unwrap();
+    let first = port_flaws(&gs.player_company.rocket_projects[0]);
+    assert!(first.len() > 10, "{}", first.len());
+
+    let mut resized = ported.clone();
+    resized[0][0].propellant_mass_kg *= 1.1;
+    gs.apply_rocket_modification(id, resized.clone()).unwrap();
+    assert_eq!(port_flaws(&gs.player_company.rocket_projects[0]), first, "the same port");
+
+    gs.start_rocket_variant(id, "Twin".into(), resized).unwrap();
+    assert_eq!(port_flaws(gs.player_company.rocket_projects.last().unwrap()), first, "and on a variant");
+
+    gs.apply_rocket_modification(id, design.stage_groups.clone()).unwrap();
+    assert!(port_flaws(&gs.player_company.rocket_projects[0]).is_empty(), "gone with the port");
+    gs.start_rocket_variant(id, "Docker".into(), ported).unwrap();
+    assert!(port_flaws(gs.player_company.rocket_projects.last().unwrap()).len() > 10, "a variant that adds one draws them");
+}

@@ -264,3 +264,14 @@ editor (`[E]` in the designer), above Flyback. Decisions on the way:
   left out shields, legs and canopies, so fitting one could show the
   route worked out before it. It now takes the whole dry mass.
 - Saves are version 11.
+
+**Step 2 (the rendezvous flaw)** done. A port draws two flaws on average,
+each costing 20–150 m/s when it bites, found on the ground or in flight
+like any other. Decisions on the way:
+
+- Either side's port can bite: the target's flaws roll too, and the craft
+  doing the docking burns the total.
+- A port fitted to a design that is already finished draws its flaws in
+  full, not the one-in-ten chance other modifications have. Otherwise
+  every design from before ports would have had a nearly perfect one.
+  Taking the port off takes its flaws with it.

@@ -711,3 +711,78 @@ fn cargo_of_a_stopped_mission_is_the_players_to_deliver() {
     assert!(matches!(&gs.mission_runs[0].state, RunState::Stopped { .. }));
     assert_eq!(paid(&gs), vec![PAY], "it was where it was wanted");
 }
+
+/// A ship and the tug it docks with, parked together in LEO, `flaws` on
+/// each and a flawless project behind them that shares the flaw.
+fn ship_and_tug(ship_dv: Option<f64>, tug_dv: Option<f64>) -> GameState {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let mut gs = GameState::new("Test".into(), 1);
+    for (n, project, design, dv) in [(700, LEM, lem(), ship_dv), (701, CSM, csm(), tug_dv)] {
+        shelve(&mut gs, project, design.clone(), 0);
+        let flaws: Vec<_> = dv.map(|dv| certain_flaw(FlawPhase::Rendezvous, FlawConsequence::ExtraDeltaV(dv))).into_iter().collect();
+        gs.player_company.rocket_projects.last_mut().unwrap().flaws = flaws.clone();
+        gs.spacecraft.push(Spacecraft {
+            id: SpacecraftId(n), name: design.name.clone(), rocket: design.instantiate(crate::rocket::RocketId(n), 0.0), design,
+            location: loc("leo"), rocket_project_id: project, payloads: Vec::new(), rocket_flaws: flaws, stage_engine_flaws: Vec::new(),
+        });
+    }
+    gs
+}
+
+/// What the docked ship has left, m/s, and whether it is still whole.
+fn docked_ship(gs: &GameState) -> (f64, bool) {
+    let Payload::Spacecraft { design, rocket, .. } = &gs.spacecraft[0].payloads[0] else { panic!() };
+    (rocket.remaining_delta_v(design), rocket.stage_states[0][0].attached)
+}
+
+/// A rendezvous flaw on either side costs the craft doing the docking
+/// that much delta-v, is found, and never stops the dock
+/// (28_2_DOCKING_AND_CARGO.md §2).
+#[test]
+fn a_rendezvous_flaw_costs_the_docking_craft_delta_v() {
+    let left = |ship, tug| {
+        let mut gs = ship_and_tug(ship, tug);
+        let tug_fuel = gs.spacecraft[1].rocket.stage_states[0][0].propellant_remaining_kg;
+        gs.dock_spacecraft(0, 1).unwrap();
+        assert_eq!(gs.spacecraft[0].rocket.stage_states[0][0].propellant_remaining_kg, tug_fuel, "the one waiting burns nothing");
+        for (project, flawed) in [(LEM, ship.is_some()), (CSM, tug.is_some())] {
+            let rp = gs.player_company.rocket_projects.iter().find(|rp| rp.project_id == project).unwrap();
+            assert_eq!(rp.flaws.iter().filter(|f| f.discovered).count(), usize::from(flawed));
+            assert!(rp.flight_review.as_ref().unwrap().exercised.contains(&(crate::flaw::FlawPhase::Rendezvous, 0)));
+        }
+        let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
+        assert_eq!(log.iter().any(|l| l.contains("m/s more to dock")), ship.is_some() || tug.is_some(), "{log:#?}");
+        docked_ship(&gs).0
+    };
+    let clean = left(None, None);
+    assert!((clean - left(Some(80.0), None) - 80.0).abs() < 1e-3);
+    assert!((clean - left(None, Some(60.0)) - 60.0).abs() < 1e-3);
+    assert!((clean - left(Some(80.0), Some(60.0)) - 140.0).abs() < 1e-3);
+}
+
+/// With less than that in its tanks it docks on what it has.
+#[test]
+fn a_rendezvous_flaw_never_loses_the_craft() {
+    for fuel in [0.0, 10.0] {
+        let mut gs = ship_and_tug(Some(5_000.0), None);
+        gs.spacecraft[0].rocket.stage_states[0][0].propellant_remaining_kg = fuel;
+        gs.dock_spacecraft(0, 1).unwrap();
+        let (dv, whole) = docked_ship(&gs);
+        assert!(whole && dv < 1.5, "{fuel} kg: {dv}");
+    }
+}
+
+/// In a mission the same dock costs the lander the same, and the
+/// mission goes on.
+#[test]
+fn a_mission_docks_through_a_rendezvous_flaw() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    let (mut gs, script) = apollo();
+    gs.player_company.manufacturing.inventory.rockets.iter_mut().find(|r| r.rocket_project_id == LEM).unwrap()
+        .rocket_flaws = vec![certain_flaw(FlawPhase::Rendezvous, FlawConsequence::ExtraDeltaV(40.0))];
+    gs.start_mission(&script, &[], &[]).unwrap();
+    run_out(&mut gs, 60);
+    assert_eq!(gs.mission_runs[0].state, RunState::Done);
+    let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(log.iter().filter(|l| l.contains("40 m/s more to dock")).count(), 1, "{log:#?}");
+}

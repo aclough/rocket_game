@@ -52,6 +52,9 @@ pub enum FlawPhase {
     Descent,
     /// Touchdown: legs, splashdown, the final burn.
     Landing,
+    /// Docking with another craft: finding it, closing and latching on
+    /// (28_2_DOCKING_AND_CARGO.md §2).
+    Rendezvous,
     /// Wear: the daily `PerDay` roll.
     Endurance,
 }
@@ -72,6 +75,7 @@ impl FlawPhase {
             FlawPhase::Entry => "entry",
             FlawPhase::Descent => "descent",
             FlawPhase::Landing => "landing",
+            FlawPhase::Rendezvous => "rendezvous",
             FlawPhase::Endurance => "endurance",
         }
     }
@@ -149,6 +153,9 @@ pub enum FlawConsequence {
     /// The part draws this much more bus power, in watts, for the rest
     /// of the flight.
     PowerDraw(f64),
+    /// Docking takes this much more delta-v, m/s, from the craft doing
+    /// it, or whatever it has left. The dock succeeds all the same.
+    ExtraDeltaV(f64),
 }
 
 impl FlawConsequence {
@@ -162,6 +169,7 @@ impl FlawConsequence {
             FlawConsequence::PadAbort { delay_days } => format!("pad abort, {delay_days}-day stand-down"),
             FlawConsequence::PayloadLoss => "payload lost".to_string(),
             FlawConsequence::PowerDraw(w) => format!("+{w:.0} W draw"),
+            FlawConsequence::ExtraDeltaV(dv) => format!("+{dv:.0} m/s to dock"),
         }
     }
 
@@ -188,6 +196,7 @@ impl std::fmt::Display for FlawConsequence {
             FlawConsequence::PadAbort { delay_days } => write!(f, "pad abort, {delay_days}-day stand-down"),
             FlawConsequence::PayloadLoss => write!(f, "payload lost"),
             FlawConsequence::PowerDraw(w) => write!(f, "+{w:.0} W power draw"),
+            FlawConsequence::ExtraDeltaV(dv) => write!(f, "{dv:.0} m/s more to dock"),
         }
     }
 }
@@ -294,13 +303,13 @@ impl Flaw {
 }
 
 /// The stage group a rocket flaw of `phase` lives on: max-Q is the
-/// first stage's, payload deploy and the landing the last's, the rest
+/// first stage's, payload deploy, the landing and docking the last's, the rest
 /// anywhere.
 fn stage_group_for(phase: FlawPhase, stage_groups: usize, rng: &mut StdRng) -> usize {
     let groups = stage_groups.max(1);
     match phase {
         FlawPhase::MaxQ => 0,
-        FlawPhase::PayloadDeploy | FlawPhase::Entry | FlawPhase::Descent | FlawPhase::Landing => groups - 1,
+        FlawPhase::PayloadDeploy | FlawPhase::Entry | FlawPhase::Descent | FlawPhase::Landing | FlawPhase::Rendezvous => groups - 1,
         _ => rng.gen_range(0..groups),
     }
 }
@@ -309,7 +318,8 @@ fn stage_group_for(phase: FlawPhase, stage_groups: usize, rng: &mut StdRng) -> u
 fn entry_for_description(text: &str) -> Option<&'static FlawEntry> {
     ALL_POOLS.iter()
         .flat_map(|pool| pool.degradation.iter().chain(pool.part_loss.iter()).chain(pool.stage_loss.iter())
-            .chain(pool.pad_abort.iter()).chain(pool.payload_loss.iter()).chain(pool.power_draw.iter()))
+            .chain(pool.pad_abort.iter()).chain(pool.payload_loss.iter()).chain(pool.power_draw.iter())
+            .chain(pool.extra_dv.iter()))
         .find(|e| e.text == text)
 }
 
@@ -367,6 +377,9 @@ pub enum Words {
     /// A flyback booster's words (25_3_REUSE.md §2.7): EDL entries that
     /// need `Feature::BoostBack`, which live on the first group.
     Booster,
+    /// A docking port's words (28_2_DOCKING_AND_CARGO.md §2), every one
+    /// of them an `ExtraDeltaV`; `Any` never draws that consequence.
+    Rendezvous,
 }
 
 impl Words {
@@ -375,6 +388,7 @@ impl Words {
             Words::Any => true,
             Words::Edl => entry.phase.is_edl() && !entry.is_booster(),
             Words::Booster => entry.is_booster(),
+            Words::Rendezvous => entry.phase == FlawPhase::Rendezvous,
         }
     }
 }
@@ -386,13 +400,32 @@ pub fn generate_booster_flaws(
     domain: FlawDomain, booster_complexity: u32, stage_groups: usize, features: &[Feature],
     rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
 ) -> Vec<Flaw> {
-    if booster_complexity == 0 {
+    generate_flaws_from(domain, booster_complexity, stage_groups, features, Words::Booster, rng, next_flaw_id, cfg)
+}
+
+/// A docking port's own count (28_2_DOCKING_AND_CARGO.md §2):
+/// `port_complexity` flaws in docking with it, on the top group.
+pub fn generate_rendezvous_flaws(
+    domain: FlawDomain, port_complexity: u32, stage_groups: usize, features: &[Feature],
+    rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
+) -> Vec<Flaw> {
+    generate_flaws_from(domain, port_complexity, stage_groups, features, Words::Rendezvous, rng, next_flaw_id, cfg)
+}
+
+/// A count of its own, centred on `complexity` and worded from `words`,
+/// all per flight. Nothing is drawn, dice included, at zero.
+#[allow(clippy::too_many_arguments)]
+fn generate_flaws_from(
+    domain: FlawDomain, complexity: u32, stage_groups: usize, features: &[Feature], words: Words,
+    rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
+) -> Vec<Flaw> {
+    if complexity == 0 {
         return Vec::new();
     }
-    let count = gaussian_sample(booster_complexity as f64, cfg.count_stddev, rng).round().max(0.0) as u32;
+    let count = gaussian_sample(complexity as f64, cfg.count_stddev, rng).round().max(0.0) as u32;
     (0..count).map(|_| {
         let id = next_flaw_id.mint();
-        generate_single_flaw_from(domain, id, FlawTrigger::PerFlight, stage_groups, features, Words::Booster, rng, cfg)
+        generate_single_flaw_from(domain, id, FlawTrigger::PerFlight, stage_groups, features, words, rng, cfg)
     }).collect()
 }
 
@@ -496,6 +529,10 @@ pub fn generate_single_flaw_from(
 fn draw_consequence(
     domain: FlawDomain, pool: &FlawPool, words: Words, features: &[Feature], rng: &mut StdRng, cfg: &FlawsConfig,
 ) -> FlawConsequence {
+    if words == Words::Rendezvous {
+        let [least, most] = cfg.rendezvous_extra_dv_m_s;
+        return FlawConsequence::ExtraDeltaV(rng.gen_range(least..most.max(least + 1.0)));
+    }
     let mut weights = cfg.consequence_weights(domain);
     let shape = |k: usize, rng: &mut StdRng| match k {
         0 => FlawConsequence::PerformanceDegradation(rng.gen_range(cfg.degradation_min..cfg.degradation_max)),
@@ -514,7 +551,7 @@ fn draw_consequence(
             4 => FlawConsequence::PayloadLoss, _ => FlawConsequence::PowerDraw(0.0) };
         let has_words = match words {
             Words::Any => !pool.entries(&probe).is_empty(),
-            Words::Edl | Words::Booster => pool.entries(&probe).iter().any(|e| words.admits(e) && e.fits(features)),
+            Words::Edl | Words::Booster | Words::Rendezvous => pool.entries(&probe).iter().any(|e| words.admits(e) && e.fits(features)),
         };
         if !has_words {
             *w = 0.0;
@@ -606,6 +643,9 @@ pub struct FlawPool {
     /// `PowerDraw`: the part draws more bus power. Engine and reactor
     /// pools.
     pub power_draw: &'static [FlawEntry],
+    /// `ExtraDeltaV`: docking costs more. Rocket pool only; always
+    /// `Rendezvous`, the top stage.
+    pub extra_dv: &'static [FlawEntry],
 }
 
 /// What a flaw's words assume the design has (22_FLAWS.md §3.4). A
@@ -639,6 +679,8 @@ pub enum Feature {
     /// A first stage flies back after separation (25_3_REUSE.md §2.7):
     /// the flip, the entry burn, the relight at speed, the deck.
     BoostBack,
+    /// The top stage carries a docking port (28_2_DOCKING_AND_CARGO.md §2).
+    DockingPort,
 }
 
 /// What an engine of `cycle` burning `propellants` has for its flaws to
@@ -690,6 +732,7 @@ pub fn rocket_features(design: &crate::rocket::RocketDesign) -> Vec<Feature> {
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.recovery.is_some())) { f.push(Feature::Parachute); }
     if design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.landing.is_some())) { f.push(Feature::LandingBurn); }
     if design.stage_groups.first().is_some_and(|g| g.iter().any(|s| s.flyback().is_some())) { f.push(Feature::BoostBack); }
+    if design.has_docking_port() { f.push(Feature::DockingPort); }
     f
 }
 
@@ -739,6 +782,7 @@ impl FlawPool {
             FlawConsequence::PadAbort { .. } => self.pad_abort,
             FlawConsequence::PayloadLoss => self.payload_loss,
             FlawConsequence::PowerDraw(_) => self.power_draw,
+            FlawConsequence::ExtraDeltaV(_) => self.extra_dv,
         }
     }
 
@@ -841,6 +885,7 @@ pub const ENGINE_FLAWS: FlawPool = FlawPool {
         e("Engine controller heaters never cycle off", FlawPhase::Burn, FlawExposure::Bench, &[]),
         e("Gimbal hydraulics run continuously", FlawPhase::Burn, FlawExposure::Integrated, &[]),
     ],
+    extra_dv: &[],
 };
 
 /// Engines and their plumbing over a long mission.
@@ -872,6 +917,7 @@ pub const ENGINE_ENDURANCE_FLAWS: FlawPool = FlawPool {
     pad_abort: &[],
     payload_loss: &[],
     power_draw: &[],
+    extra_dv: &[],
 };
 
 /// Ion and Hall thrusters: grids, cathodes, xenon feed, the PPU.
@@ -907,6 +953,7 @@ pub const ELECTRIC_FLAWS: FlawPool = FlawPool {
         e("Cathode heater never drops to keep-alive", FlawPhase::Burn, FlawExposure::Bench, &[]),
         e("Xenon flow controller heaters stay on", FlawPhase::Burn, FlawExposure::Integrated, &[]),
     ],
+    extra_dv: &[],
 };
 
 /// Nuclear-thermal engines: fuel elements, drums, hydrogen everywhere.
@@ -941,6 +988,7 @@ pub const NUCLEAR_FLAWS: FlawPool = FlawPool {
         e("Control drum actuators hold current continuously", FlawPhase::Burn, FlawExposure::Bench, &[]),
         e("Instrumentation heaters never cycle off", FlawPhase::Burn, FlawExposure::Integrated, &[]),
     ],
+    extra_dv: &[],
 };
 
 /// Solar sails: film, booms, deployment.
@@ -972,6 +1020,7 @@ pub const SOLAR_SAIL_FLAWS: FlawPool = FlawPool {
     pad_abort: &[],
     payload_loss: &[],
     power_draw: &[],
+    extra_dv: &[],
 };
 
 /// The vehicle rather than its engines: tankage, structure, separation,
@@ -1083,6 +1132,14 @@ pub const ROCKET_FLAWS: FlawPool = FlawPool {
         e("Capsule floods after splashdown, cargo ruined", FlawPhase::Landing, FlawExposure::Analysis, &[Feature::Parachute]),
     ],
     power_draw: &[],
+    extra_dv: &[
+        e("Docking camera washes out in direct sun", FlawPhase::Rendezvous, FlawExposure::Bench, &[Feature::DockingPort]),
+        e("Capture ring rebounds instead of latching", FlawPhase::Rendezvous, FlawExposure::Bench, &[Feature::DockingPort]),
+        e("Docking radar loses lock at close range", FlawPhase::Rendezvous, FlawExposure::Integrated, &[Feature::DockingPort]),
+        e("Attitude hold hunts during the final approach", FlawPhase::Rendezvous, FlawExposure::Integrated, &[Feature::DockingPort]),
+        e("Relative navigation drifts on a long approach", FlawPhase::Rendezvous, FlawExposure::Analysis, &[Feature::DockingPort]),
+        e("Braking plumes push the other craft away", FlawPhase::Rendezvous, FlawExposure::Analysis, &[Feature::DockingPort]),
+    ],
 };
 
 /// The airframe and its systems wearing and drifting in transit —
@@ -1115,6 +1172,7 @@ pub const ROCKET_ENDURANCE_FLAWS: FlawPool = FlawPool {
     pad_abort: &[],
     payload_loss: &[],
     power_draw: &[],
+    extra_dv: &[],
 };
 
 /// Reactors at power. Degradation reads as lost output; part loss as a
@@ -1151,6 +1209,7 @@ pub const REACTOR_FLAWS: FlawPool = FlawPool {
         e("Control drum actuators hold current continuously", FlawPhase::Burn, FlawExposure::Integrated, &[]),
         e("Shield heater never cycles off", FlawPhase::Burn, FlawExposure::Bench, &[]),
     ],
+    extra_dv: &[],
 };
 
 /// Reactors over a long mission: burnup, fouling, embrittlement, creep.
@@ -1182,6 +1241,7 @@ pub const REACTOR_ENDURANCE_FLAWS: FlawPool = FlawPool {
     pad_abort: &[],
     payload_loss: &[],
     power_draw: &[],
+    extra_dv: &[],
 };
 
 /// What a flight exercised, granted to the projects whose hardware flew
@@ -1886,6 +1946,36 @@ mod description_pool_tests {
             let f = generate_single_flaw(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &launcher, &mut rng, &cfg);
             assert!(entry_for_description(&f.description).is_some_and(|e| !e.is_booster()), "{}", f.description);
         }
+    }
+
+    /// A docking port's words (28_2_DOCKING_AND_CARGO.md §2) come from
+    /// its own count alone, cost delta-v and nothing worse, and live on
+    /// the top group; a design without a port rolls no dice for one.
+    #[test]
+    fn rendezvous_words_come_from_the_ports_own_count() {
+        use rand::RngCore;
+        let cfg = cfg();
+        let mut all: Vec<Feature> = ALL_ROCKET_FEATURES.to_vec();
+        all.push(Feature::DockingPort);
+        let mut rng = StdRng::seed_from_u64(5);
+        let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(1);
+        let port = generate_rendezvous_flaws(FlawDomain::Rocket, 60, 3, &all, &mut rng, &mut ids, &cfg);
+        assert!(port.len() > 50, "{}", port.len());
+        let [least, most] = cfg.rendezvous_extra_dv_m_s;
+        for f in &port {
+            assert_eq!((f.phase, f.stage_group, f.trigger), (FlawPhase::Rendezvous, Some(2), FlawTrigger::PerFlight));
+            assert!(matches!(f.consequence, FlawConsequence::ExtraDeltaV(dv) if (least..most).contains(&dv)), "{:?}", f.consequence);
+        }
+        for exposure in FlawExposure::ALL {
+            assert!(port.iter().any(|f| f.exposure == exposure), "{exposure:?}");
+        }
+        for i in 0..1500u64 {
+            let f = generate_single_flaw(FlawDomain::Rocket, FlawId(i), FlawTrigger::PerFlight, 3, &all, &mut rng, &cfg);
+            assert_ne!(f.phase, FlawPhase::Rendezvous, "the vehicle's own count never draws {}", f.description);
+        }
+        let mut untouched = rng.clone();
+        assert!(generate_rendezvous_flaws(FlawDomain::Rocket, 0, 3, &all, &mut rng, &mut ids, &cfg).is_empty());
+        assert_eq!(rng.next_u64(), untouched.next_u64());
     }
 
     /// Hoverslam words are landing-burn words with an arming threshold:

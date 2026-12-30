@@ -261,6 +261,15 @@ impl Rocket {
         BurnResult { dv_achieved, groups_burned, groups_jettisoned, stages_jettisoned }
     }
 
+    /// Burn `dv` in space, or all but the last of what there is: stages
+    /// under the top one drop as they empty, but the vehicle is still
+    /// there afterwards. Returns the delta-v spent.
+    pub fn burn_at_most(&mut self, design: &RocketDesign, dv: f64, from: &str) -> f64 {
+        const LEFT_M_S: f64 = 1.0;
+        let dv = dv.min(self.remaining_delta_v(design) - LEFT_M_S);
+        if dv <= 0.0 { 0.0 } else { self.burn_sequential(design, dv, from).dv_achieved }
+    }
+
     /// Compute remaining delta-v for a single group given current propellant state.
     pub fn group_remaining_delta_v(&self, design: &RocketDesign, gi: usize) -> f64 {
         // Solar sail: infinite dv

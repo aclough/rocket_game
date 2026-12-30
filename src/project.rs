@@ -249,6 +249,12 @@ pub trait Designable: Clone + fmt::Debug {
         0
     }
 
+    /// The complexity a docking port's flaws are drawn from
+    /// (28_2_DOCKING_AND_CARGO.md §2); nothing for a design without one.
+    fn rendezvous_flaw_complexity(&self, _balance_cfg: &BalanceConfig) -> u32 {
+        0
+    }
+
     /// Per-testing-cycle chance of finding an improvement, before the
     /// decay for improvements already found. `None` = this kind has no
     /// improvements and draws no roll.
@@ -304,6 +310,27 @@ where
         Either::Many(ids) => ids,
         Either::One(id) => id.into_iter().collect(),
     })
+}
+
+/// Every flaw of a newly completed design: its own count, then one for
+/// each thing it has that brings flaws of its own.
+pub fn draw_flaws<D: Designable>(
+    design: &D, spec: &D::Spec, project_complexity: u32,
+    rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<flaw::FlawId>, balance_cfg: &BalanceConfig,
+) -> Vec<Flaw> {
+    let (domain, groups, features) = (design.flaw_domain(), design.flaw_stage_groups(), design.flaw_features());
+    let cfg = &balance_cfg.flaws;
+    let mut flaws = flaw::generate_flaws(
+        domain, design.flaw_complexity(spec, project_complexity, balance_cfg), design.edl_flaw_complexity(balance_cfg),
+        groups, &features, rng, next_flaw_id, cfg,
+    );
+    flaws.extend(flaw::generate_booster_flaws(
+        domain, design.booster_flaw_complexity(balance_cfg), groups, &features, rng, next_flaw_id, cfg,
+    ));
+    flaws.extend(flaw::generate_rendezvous_flaws(
+        domain, design.rendezvous_flaw_complexity(balance_cfg), groups, &features, rng, next_flaw_id, cfg,
+    ));
+    flaws
 }
 
 /// A design and its workflow state.
@@ -514,17 +541,7 @@ impl<D: Designable> DesignProject<D> {
                     // A rework after a modification keeps what it has: the
                     // modification rolled its own flaws, per change.
                     if !self.flaws_drawn {
-                        let complexity = self.design.flaw_complexity(&self.spec, self.complexity, balance_cfg);
-                        let edl_complexity = self.design.edl_flaw_complexity(balance_cfg);
-                        self.flaws = flaw::generate_flaws(
-                            self.design.flaw_domain(), complexity, edl_complexity, self.design.flaw_stage_groups(),
-                            &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
-                        );
-                        let booster = self.design.booster_flaw_complexity(balance_cfg);
-                        self.flaws.extend(flaw::generate_booster_flaws(
-                            self.design.flaw_domain(), booster, self.design.flaw_stage_groups(),
-                            &self.design.flaw_features(), rng, next_flaw_id, &balance_cfg.flaws,
-                        ));
+                        self.flaws = draw_flaws(&self.design, &self.spec, self.complexity, rng, next_flaw_id, balance_cfg);
                         self.flaws_drawn = true;
                     }
                     self.status = DesignStatus::Testing { work_completed: 0.0 };
@@ -749,6 +766,15 @@ impl<D: Designable> DesignProject<D> {
         self.flight_review = Some(flaw::FlightReview {
             cycles_left: cfg.flight_review_cycles, exercised, endurance,
         });
+    }
+
+    /// One more thing a craft already out there showed: added to the
+    /// review its flight opened, or a review of its own.
+    pub fn add_to_flight_review(&mut self, exercised: (flaw::FlawPhase, usize), cfg: &FlawsConfig) {
+        match &mut self.flight_review {
+            Some(review) => review.exercised.push(exercised),
+            None => self.open_flight_review(vec![exercised], false, cfg),
+        }
     }
 
     /// Number of discovered flaws.

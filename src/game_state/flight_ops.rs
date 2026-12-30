@@ -817,10 +817,8 @@ impl GameState {
         // The flight that brought it here has its review open already;
         // the deploy is one more thing that flight showed.
         let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
-        if let Some(review) = self.player_company.rocket_projects.iter_mut()
-            .find(|rp| rp.project_id == project).and_then(|rp| rp.flight_review.as_mut())
-        {
-            review.exercised.push(exercised);
+        if let Some(rp) = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
+            rp.add_to_flight_review(exercised, &self.balance.flaws);
         }
         let mut discoveries = FlawDiscoveries::default();
         discoveries.record(&roll);
@@ -940,8 +938,9 @@ impl GameState {
     /// same location and refer to different spacecraft. The smaller is
     /// removed from `game.spacecraft` and re-wrapped as a
     /// `Payload::Spacecraft` (with `deploy_at = None`, meaning manual
-    /// undock only) on the larger. Both need a docking port. `Err` says
-    /// why they do not dock.
+    /// undock only) on the larger. Both need a docking port, and the
+    /// smaller pays for what is wrong with either's
+    /// (`roll_rendezvous`). `Err` says why they do not dock.
     pub fn dock_spacecraft(&mut self, small_idx: usize, large_idx: usize) -> Result<(), String> {
         let (Some(small), Some(large)) = (self.spacecraft.get(small_idx), self.spacecraft.get(large_idx)) else {
             return Err("No such spacecraft".into());
@@ -955,6 +954,7 @@ impl GameState {
         if let Some(sc) = [small, large].into_iter().find(|sc| !sc.design.has_docking_port()) {
             return Err(crate::mission::no_port_words(&sc.name));
         }
+        self.roll_rendezvous(small_idx, large_idx);
         // Remove the smaller first; if its index was below the larger's,
         // the larger's index has shifted down by one.
         let small = self.spacecraft.remove(small_idx);
@@ -982,6 +982,36 @@ impl GameState {
         };
         self.log(evt);
         Ok(())
+    }
+
+    /// The rendezvous flaws of a docking pair (28_2_DOCKING_AND_CARGO.md
+    /// §2): each side's port can make it harder, and the one doing the
+    /// docking burns the difference, or whatever it has left.
+    fn roll_rendezvous(&mut self, docking: usize, target: usize) {
+        let event = launch::FlightEvent::Rendezvous;
+        let mut news = Vec::new();
+        let mut discoveries = FlawDiscoveries::default();
+        let mut extra_dv = 0.0;
+        for i in [docking, target] {
+            let sc = &mut self.spacecraft[i];
+            let rockets = launch::rocket_flaw_table(sc.rocket_project_id, &sc.rocket_flaws);
+            let engines = launch::engine_flaw_table_from(&sc.stage_engine_flaws);
+            let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
+            push_activation_events(&mut news, &sc.name, &roll);
+            discoveries.record(&roll);
+            extra_dv += roll.extra_dv_m_s;
+            let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
+            if let Some(rp) = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
+                rp.add_to_flight_review(exercised, &self.balance.flaws);
+            }
+        }
+        let sc = &mut self.spacecraft[docking];
+        sc.rocket.payload_mass_kg = sc.payloads.iter().map(|p| p.mass_kg()).sum();
+        sc.rocket.burn_at_most(&sc.design, extra_dv, sc.location.name());
+        self.apply_flaw_discoveries(discoveries, &mut news);
+        for event in news {
+            self.log(event);
+        }
     }
 
     /// Undock the `payload_idx`-th payload of `carrier_idx` and add it to

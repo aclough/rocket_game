@@ -188,6 +188,8 @@ pub struct FlawRoll {
     pub scrub: Option<(String, u32)>,
     /// Extra bus draw the roll put on the vehicle (`PowerDraw`), watts.
     pub extra_draw_w: f64,
+    /// Delta-v the roll costs a docking (`ExtraDeltaV`), m/s.
+    pub extra_dv_m_s: f64,
 }
 
 /// A moment in a flight at which flaws roll, in the order
@@ -213,6 +215,9 @@ pub enum FlightEvent {
     BoosterEntry,
     BoosterDescent,
     BoosterLanding,
+    /// Docking with another craft (28_2_DOCKING_AND_CARGO.md §2). Not
+    /// part of a flight: it rolls when the two meet.
+    Rendezvous,
 }
 
 impl FlightEvent {
@@ -227,6 +232,7 @@ impl FlightEvent {
             FlightEvent::Entry | FlightEvent::BoosterEntry => FlawPhase::Entry,
             FlightEvent::Descent | FlightEvent::BoosterDescent => FlawPhase::Descent,
             FlightEvent::Landing | FlightEvent::BoosterLanding => FlawPhase::Landing,
+            FlightEvent::Rendezvous => FlawPhase::Rendezvous,
         }
     }
 
@@ -236,7 +242,7 @@ impl FlightEvent {
         match self {
             FlightEvent::Ignition { group } | FlightEvent::Burn { group } | FlightEvent::Separation { group } => group,
             FlightEvent::MaxQ | FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding => 0,
-            FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing =>
+            FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing | FlightEvent::Rendezvous =>
                 design.stage_groups.len().saturating_sub(1),
         }
     }
@@ -246,7 +252,7 @@ impl FlightEvent {
     pub fn word(self) -> String {
         match self {
             FlightEvent::MaxQ => "max-Q".to_string(),
-            FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing =>
+            FlightEvent::PayloadDeploy | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing | FlightEvent::Rendezvous =>
                 self.phase().word().to_string(),
             FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding =>
                 format!("booster {}", self.phase().word()),
@@ -259,7 +265,8 @@ impl FlightEvent {
             FlightEvent::Ignition { group } | FlightEvent::Burn { group } | FlightEvent::Separation { group } => group,
             FlightEvent::MaxQ | FlightEvent::PayloadDeploy
             | FlightEvent::Entry | FlightEvent::Descent | FlightEvent::Landing
-            | FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding => 0,
+            | FlightEvent::BoosterEntry | FlightEvent::BoosterDescent | FlightEvent::BoosterLanding
+            | FlightEvent::Rendezvous => 0,
         }
     }
 
@@ -454,6 +461,10 @@ impl FlawRoll {
             }
             FlawConsequence::PowerDraw(w) => {
                 self.extra_draw_w += w;
+                false
+            }
+            FlawConsequence::ExtraDeltaV(dv) => {
+                self.extra_dv_m_s += dv;
                 false
             }
             other => {
@@ -958,7 +969,8 @@ fn severity(activation: &FlawActivation) -> f64 {
         FlawConsequence::StageLoss => f64::INFINITY,
         FlawConsequence::EngineLoss => 1.0e6,
         FlawConsequence::PerformanceDegradation(frac) => frac,
-        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_) => 0.0,
+        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_)
+        | FlawConsequence::ExtraDeltaV(_) => 0.0,
     }
 }
 
@@ -1024,9 +1036,10 @@ pub fn apply_consequence_to_stage(
         }
         FlawConsequence::StageLoss => group[stage_index].disable(),
         // Not the stage's problem: a scrub keeps the vehicle whole, a
-        // lost payload is the payload's, and extra draw goes on the
-        // flying vehicle (`FlawRoll::extra_draw_w`).
-        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_) => {}
+        // lost payload is the payload's, and extra draw and delta-v go on
+        // the flying vehicle (`FlawRoll::extra_draw_w`, `extra_dv_m_s`).
+        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_)
+        | FlawConsequence::ExtraDeltaV(_) => {}
     }
 }
 
@@ -1075,7 +1088,8 @@ pub fn apply_reactor_consequence_to_stage(
             }
         }
         FlawConsequence::StageLoss => stage.disable(),
-        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_) => {}
+        FlawConsequence::PadAbort { .. } | FlawConsequence::PayloadLoss | FlawConsequence::PowerDraw(_)
+        | FlawConsequence::ExtraDeltaV(_) => {}
     }
 }
 
