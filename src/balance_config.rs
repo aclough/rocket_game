@@ -229,6 +229,21 @@ impl Default for EdlConfig {
     }
 }
 
+/// Docking (28_2_DOCKING_AND_CARGO.md §1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockingConfig {
+    /// What a docking port weighs, kg: one kind for every vehicle,
+    /// about right for a robotic craft and light for a crewed one.
+    pub port_mass_kg: f64,
+}
+
+impl Default for DockingConfig {
+    fn default() -> Self {
+        DockingConfig { port_mass_kg: 50.0 }
+    }
+}
+
 /// All tunable balance parameters. Lives on `GameState` (serialized
 /// into saves, so a save remembers the balance it was played under).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -252,6 +267,7 @@ pub struct BalanceConfig {
     pub bodies: BodiesConfig,
     pub edl: EdlConfig,
     pub flyback: FlybackConfig,
+    pub docking: DockingConfig,
 }
 
 impl BalanceConfig {

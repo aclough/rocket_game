@@ -191,6 +191,12 @@ impl Rocket {
 }
 
 impl RocketDesign {
+    /// Whether it can dock: a port on the top stage, the one still there
+    /// when the others are dropped (28_2_DOCKING_AND_CARGO.md §1).
+    pub fn has_docking_port(&self) -> bool {
+        self.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.docking_port.is_some()))
+    }
+
     /// Acceleration off the pad: group 0 firing, every stage attached
     /// and full, electric engines derated by the power budget at
     /// `sun_au`, lifting the vehicle plus `payload_kg`.
@@ -342,7 +348,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
 
         let design = RocketDesign {

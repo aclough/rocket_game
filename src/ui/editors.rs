@@ -592,7 +592,7 @@ impl App {
 
 impl App {
     /// The landing editor's keys (25_2_EDL_CORE.md §5.2): `↑ ↓` pick the
-    /// row, `← →`, `Enter` or `Space` cycle it (legs toggle), `M` picks a
+    /// row, `← →`, `Enter` or `Space` cycle it (legs and the port toggle), `M` picks a
     /// landing site from the surfaces alone, `Esc` returns. Every change
     /// refits the stage.
     pub(super) fn handle_landing_editor_key(
@@ -603,8 +603,8 @@ impl App {
         stage_index: usize,
         mut cursor: usize,
     ) {
-        use crate::stage::{EntryRating, Flyback, FlybackMode, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
-        const ROWS: usize = 6;
+        use crate::stage::{EntryRating, DockingPort, Flyback, FlybackMode, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
+        const ROWS: usize = 7;
         if state.stage_groups.get(group_index).and_then(|g| g.get(stage_index)).is_none() {
             self.input_mode = InputMode::designer(state);
             return;
@@ -640,6 +640,7 @@ impl App {
             }
             _ if forward || backward => {
                 let on = super::designer::landing_body_for(state.destination);
+                let is_top = group_index + 1 == state.stage_groups.len();
                 let stage = &mut state.stage_groups[group_index][stage_index];
                 let message = match cursor {
                     0 => {
@@ -700,6 +701,18 @@ impl App {
                             Some(_) => None,
                         };
                         if stage.legs.is_some() { "Landing legs fitted".to_string() } else { "No landing legs".to_string() }
+                    }
+                    5 => {
+                        // The port (28_2_DOCKING_AND_CARGO.md §1). One left
+                        // under a stage added since can still come off.
+                        if stage.docking_port.take().is_some() {
+                            "No docking port".to_string()
+                        } else if !is_top {
+                            "Only the top stage docks".to_string()
+                        } else {
+                            stage.docking_port = Some(DockingPort { mass_kg: self.game.balance.docking.port_mass_kg });
+                            "Docking port fitted".to_string()
+                        }
                     }
                     _ => {
                         // Flyback (25_3_REUSE.md §2.1): none → downrange →

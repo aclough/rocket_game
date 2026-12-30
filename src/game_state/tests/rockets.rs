@@ -255,7 +255,7 @@ fn test_hybrid_ion_chemical_to_asteroid_surface() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
     let stage2 = Stage {
         id: StageId(2), name: "S2".into(),
@@ -265,7 +265,7 @@ fn test_hybrid_ion_chemical_to_asteroid_surface() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
 
     // Stage 3: ion engine for transit (very high Isp, very low thrust)
@@ -289,7 +289,7 @@ fn test_hybrid_ion_chemical_to_asteroid_surface() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
 
     // Stage 4: small hypergolic thruster for asteroid landing
@@ -314,7 +314,7 @@ fn test_hybrid_ion_chemical_to_asteroid_surface() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
 
     let design = RocketDesign {

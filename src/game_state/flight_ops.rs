@@ -940,13 +940,20 @@ impl GameState {
     /// same location and refer to different spacecraft. The smaller is
     /// removed from `game.spacecraft` and re-wrapped as a
     /// `Payload::Spacecraft` (with `deploy_at = None`, meaning manual
-    /// undock only) on the larger. Returns true on success.
-    pub fn dock_spacecraft(&mut self, small_idx: usize, large_idx: usize) -> bool {
-        if small_idx == large_idx { return false; }
-        let n = self.spacecraft.len();
-        if small_idx >= n || large_idx >= n { return false; }
-        if self.spacecraft[small_idx].location != self.spacecraft[large_idx].location {
-            return false;
+    /// undock only) on the larger. Both need a docking port. `Err` says
+    /// why they do not dock.
+    pub fn dock_spacecraft(&mut self, small_idx: usize, large_idx: usize) -> Result<(), String> {
+        let (Some(small), Some(large)) = (self.spacecraft.get(small_idx), self.spacecraft.get(large_idx)) else {
+            return Err("No such spacecraft".into());
+        };
+        if small_idx == large_idx {
+            return Err(format!("{} cannot dock with itself", small.name));
+        }
+        if small.location != large.location {
+            return Err(format!("{} and {} are not in the same place", small.name, large.name));
+        }
+        if let Some(sc) = [small, large].into_iter().find(|sc| !sc.design.has_docking_port()) {
+            return Err(crate::mission::no_port_words(&sc.name));
         }
         // Remove the smaller first; if its index was below the larger's,
         // the larger's index has shifted down by one.
@@ -974,7 +981,7 @@ impl GameState {
             location: crate::contract::destination_display_name(location.name()).to_string(),
         };
         self.log(evt);
-        true
+        Ok(())
     }
 
     /// Undock the `payload_idx`-th payload of `carrier_idx` and add it to

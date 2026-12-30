@@ -190,6 +190,14 @@ pub struct Legs {
     pub mass_kg: f64,
 }
 
+/// What a vehicle docks with (28_2_DOCKING_AND_CARGO.md §1), as fitted:
+/// wanted on both sides of a dock, and only good on the top stage. A
+/// port of 0 kg belongs to a craft that was in space before ports were.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockingPort {
+    pub mass_kg: f64,
+}
+
 /// The two ways down through air (25_2_EDL_CORE.md §2.2), named by what
 /// they do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +293,9 @@ pub struct Stage {
     /// Comes down through air under this (§2.2).
     #[serde(default)]
     pub recovery: Option<Recovery>,
+    /// Docks with this (28_2_DOCKING_AND_CARGO.md §1).
+    #[serde(default)]
+    pub docking_port: Option<DockingPort>,
     /// What testing has taken off this stage (27_ROCKET_IMPROVEMENTS.md
     /// §2.2): multipliers the model honours. 1.0 until an improvement
     /// lands.
@@ -366,8 +377,8 @@ impl Stage {
         }
     }
 
-    /// Dry mass: structural mass, all engines, the fairing if present, and
-    /// the power sources.
+    /// Dry mass: structural mass, all engines, the fairing if present, the
+    /// power sources, the docking port and the EDL hardware.
     ///
     /// The default battery counts toward this — it is real kit, so it shows
     /// up in delta-v and thrust-to-weight like anything else bolted on.
@@ -381,7 +392,8 @@ impl Stage {
         let engine_mass = self.engine.mass_kg * self.engine_count as f64;
         let fairing_mass = self.fairing.as_ref().map_or(0.0, |f| f.mass_kg);
         let power_mass: f64 = self.effective_power_sources().iter().map(|p| p.mass_kg).sum();
-        self.structural_mass_kg + engine_mass + fairing_mass + power_mass
+        let port_mass = self.docking_port.as_ref().map_or(0.0, |p| p.mass_kg);
+        self.structural_mass_kg + engine_mass + fairing_mass + power_mass + port_mass
     }
 
     /// Heat shield, legs and canopy, kg.
@@ -868,7 +880,7 @@ mod tests {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 1,
             propellant_mass_kg: 1_000.0, structural_mass_kg: 100.0, fairing: None,
             material: crate::structure::StructuralMaterial::Composite, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         let mut json: serde_json::Value = serde_json::to_value(&s).unwrap();
         json.as_object_mut().unwrap().remove("material");
@@ -894,7 +906,7 @@ mod tests {
             propellant_mass_kg: 300.0, structural_mass_kg: 1_500.0, fairing: None,
             material: crate::structure::StructuralMaterial::Steel, power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         let bare = capsule.dry_mass_kg();
         let slim = capsule.body_diameter_m(&bodies);
@@ -924,7 +936,7 @@ mod tests {
         let mut s = Stage {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 9,
             propellant_mass_kg: 411_000.0, structural_mass_kg: 0.0, fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         let d = s.diameter_m(10.0);
         assert!((d - 3.7).abs() < 0.15, "F9 S1 {d}");
@@ -966,7 +978,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         }
     }
 

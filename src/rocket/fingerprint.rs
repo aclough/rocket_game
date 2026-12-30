@@ -51,6 +51,8 @@ impl RocketDesign {
                 stage.engine_count.hash(&mut h);
                 stage.propellant_mass_kg.to_bits().hash(&mut h);
                 stage.structural_mass_kg.to_bits().hash(&mut h);
+                // Everything else bolted on: shield, legs, canopy, port.
+                stage.dry_mass_kg().to_bits().hash(&mut h);
                 // The way back is part of the identity: its reserve moves
                 // every figure above it (25_3_REUSE.md §2.2).
                 if let Some(f) = stage.flyback() {

@@ -972,7 +972,7 @@ fn a_flown_stage_is_refurbished_and_comes_back_ready() {
     let parts = bal.flyback.refurbish_material_fraction
         * (crate::resources::tank_material_cost(s1.structural_mass_kg, s1.material, &bal.costs.resource_prices)
             + crate::resources::stage_assembly_cost(s1.material.geometry_mass_kg(s1.structural_mass_kg), &bal.costs)
-            + crate::resources::edl_hardware_cost(s1, &bal.costs.resource_prices));
+            + crate::resources::fitted_hardware_cost(s1, &bal.costs.resource_prices));
     assert!(gs.player_company.order_refurbish_stage(crate::manufacturing::InventoryItemId(999), &bal).is_none(), "nothing there");
 
     let money = gs.player_company.money;

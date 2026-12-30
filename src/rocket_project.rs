@@ -242,7 +242,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         let s2 = Stage {
             id: StageId(2), name: "S2".into(),
@@ -252,7 +252,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         RocketDesign {
             id: crate::rocket::RocketDesignId(1),
@@ -396,6 +396,10 @@ mod tests {
         let mut staged = simple_two_stage_design();
         staged.stage_groups.pop();
         assert_ne!(staged.fingerprint(), f, "dropping a stage changes the vehicle");
+
+        let mut fitted = base.clone();
+        fitted.stage_groups[1][0].legs = Some(crate::stage::Legs { mass_kg: 40.0 });
+        assert_ne!(fitted.fingerprint(), f, "fitted hardware is weight like any other");
     }
 
     /// 27_ROCKET_IMPROVEMENTS.md step 2: each vein lands on the stage it

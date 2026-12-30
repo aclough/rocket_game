@@ -229,12 +229,25 @@ pub fn canopy_bom() -> BillOfMaterials {
     }
 }
 
-/// What a stage's EDL hardware — shield, legs and canopy, as fitted —
-/// costs in materials (25_2_EDL_CORE.md §2.2).
-pub fn edl_hardware_cost(stage: &crate::stage::Stage, prices: &ResourcePrices) -> f64 {
+/// A docking port: the ring, its latches, and the sensors to find it by.
+pub fn docking_port_bom() -> BillOfMaterials {
+    BillOfMaterials {
+        fractions: vec![
+            (Resource::Aluminium, 0.55),
+            (Resource::Steel, 0.25),
+            (Resource::Electronics, 0.10),
+            (Resource::Wiring, 0.10),
+        ],
+    }
+}
+
+/// What a stage's fitted hardware — shield, legs, canopy
+/// (25_2_EDL_CORE.md §2.2) and docking port — costs in materials.
+pub fn fitted_hardware_cost(stage: &crate::stage::Stage, prices: &ResourcePrices) -> f64 {
     stage.heat_shield.as_ref().map_or(0.0, |h| heat_shield_bom().material_cost(h.mass_kg, prices))
         + stage.legs.as_ref().map_or(0.0, |l| legs_bom().material_cost(l.mass_kg, prices))
         + stage.recovery.as_ref().map_or(0.0, |r| canopy_bom().material_cost(r.mass_kg, prices))
+        + stage.docking_port.as_ref().map_or(0.0, |p| docking_port_bom().material_cost(p.mass_kg, prices))
 }
 
 pub fn stage_assembly_bom() -> BillOfMaterials {

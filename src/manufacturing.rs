@@ -280,7 +280,7 @@ impl ManufacturingOrder {
         stage_name: String,
         structural_mass_kg: f64,
         material: crate::structure::StructuralMaterial,
-        edl_material_cost: f64,
+        fitted_material_cost: f64,
         prior_builds: u32,
         build_multiplier: f64,
         balance_cfg: &crate::balance_config::BalanceConfig,
@@ -291,10 +291,10 @@ impl ManufacturingOrder {
         let base_work = balance_cfg.work.stage_build_work(stage_total_mass, material) * build_multiplier;
         let learning = balance_cfg.work.learning_curve_multiplier(prior_builds);
         // Assembly hardware follows the geometry, like the fittings; the
-        // shield and legs are priced as fitted (`edl_hardware_cost`).
+        // shield, legs and docking port are priced as fitted (`fitted_hardware_cost`).
         let material_cost = (resources::tank_material_cost(structural_mass_kg, material, &balance_cfg.costs.resource_prices)
             + resources::stage_assembly_cost(material.geometry_mass_kg(structural_mass_kg), &balance_cfg.costs)
-            + edl_material_cost) * learning;
+            + fitted_material_cost) * learning;
 
         ManufacturingOrder {
             id,

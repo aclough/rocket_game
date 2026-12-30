@@ -397,7 +397,12 @@ impl ScriptEditorState {
                 };
                 let wanted = if docking { Whereabouts::At(at) } else { Whereabouts::Aboard(a) };
                 if stand.whereabouts(b) == wanted {
-                    rows.push(PickRow::new(label, format!("at {}", at.location().display_name), PickAction::Step(step)));
+                    let portless = docking.then(|| stand.portless(a, b)).flatten();
+                    let note = match portless {
+                        Some(role) => StepProblem::NoPort { role }.describe(&self.script),
+                        None => format!("at {}", at.location().display_name),
+                    };
+                    rows.push(PickRow { label, note, ok: portless.is_none(), action: PickAction::Step(step) });
                 }
             }
         }
@@ -889,6 +894,22 @@ mod tests {
         choose(&mut app, "LEM onto CSM");
         assert_eq!(state(&app).script.steps[8], Step::Dock { who: RoleId(2), onto: RoleId(1) });
         assert!(render(&app, 120, 40).contains("does not close"));
+    }
+
+    /// A dock that wants a port is offered, marked, and says whose.
+    #[test]
+    fn a_dock_without_a_port_says_so() {
+        let (mut game, script) = apollo();
+        game.player_company.rocket_projects[1].design.stage_groups[0][0].docking_port = None;
+        game.player_company.mission_scripts.push(script);
+        let mut app = app(game);
+        type_keys(&mut app, "⏎↓↓↓↓↓↓↓↓x"); // the dock
+        type_keys(&mut app, "↑ad");
+        let EditorSub::Pick { rows, .. } = &state(&app).sub else { panic!("{:?}", state(&app).sub) };
+        let row = rows.iter().find(|r| r.label == "LEM onto CSM").unwrap();
+        assert!(!row.ok && row.note == "CSM has no docking port", "{row:?}");
+        choose(&mut app, "LEM onto CSM");
+        assert!(render(&app, 120, 40).contains("CSM has no docking port"));
     }
 
     #[test]

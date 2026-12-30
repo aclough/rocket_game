@@ -58,7 +58,10 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v5: kerosene and hypergolic expanders no longer exist; projects of
 /// those families become gas generators (21_2_ENGINE_CYCLES.md step 4).
-pub const SAVE_VERSION: u32 = 10;
+///
+/// v11: docking takes a port; everything already in space has one
+/// (28_2_DOCKING_AND_CARGO.md §1).
+pub const SAVE_VERSION: u32 = 11;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -488,6 +491,19 @@ fn migrate_project_to_v2(project: &mut serde_json::Value) {
 /// Version-gated migrations that need the typed state; shape changes
 /// belong in `migrate_json`. `from` is the version the file was written at.
 fn migrate(state: &mut GameState, from: u32) {
+    if from < 11 {
+        // v10 -> v11: docking takes a port. What is already off the
+        // ground could dock when it left, so it keeps that, for nothing;
+        // designs and what is in inventory have to be fitted.
+        for sc in &mut state.spacecraft {
+            give_port(&mut sc.design);
+            give_ports_aboard(&mut sc.payloads);
+        }
+        for flight in &mut state.active_flights {
+            give_port(&mut flight.design);
+            give_ports_aboard(&mut flight.payloads);
+        }
+    }
     if from < 10 {
         // v9 -> v10: a project past its design work has drawn its flaws
         // (`DesignProject::flaws_drawn`), so a later rework keeps them.
@@ -528,6 +544,21 @@ fn migrate(state: &mut GameState, from: u32) {
             for project in &mut company.engine_projects {
                 project.migrate_removed_family(&balance);
             }
+        }
+    }
+}
+
+fn give_port(design: &mut crate::rocket::RocketDesign) {
+    if let Some(top) = design.stage_groups.last_mut().and_then(|g| g.first_mut()) {
+        top.docking_port.get_or_insert(crate::stage::DockingPort { mass_kg: 0.0 });
+    }
+}
+
+fn give_ports_aboard(payloads: &mut [crate::flight::Payload]) {
+    for payload in payloads {
+        if let crate::flight::Payload::Spacecraft { design, nested_payloads, .. } = payload {
+            give_port(design);
+            give_ports_aboard(nested_payloads);
         }
     }
 }
@@ -1218,7 +1249,7 @@ mod tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             };
             RocketDesign {
                 id: RocketDesignId(id), name: name.into(),
@@ -1262,6 +1293,27 @@ mod tests {
             }
             _ => panic!("nested payload variant lost in round-trip"),
         }
+
+        // v10 -> v11: a save from before docking ports gives one, for
+        // nothing, to everything in space at any depth, and none to a
+        // design on the drawing board.
+        assert!(!loaded.spacecraft[0].design.has_docking_port(), "a save of today is left as it is");
+        let mut grounded = make_design(3, "Grounded");
+        grounded.stage_groups[0][0].docking_port = None;
+        state.player_company.rocket_projects.push(crate::rocket_project::RocketProject::new(
+            RocketProjectId(3), grounded, &state.balance,
+        ));
+        let mut raw = serde_json::to_value(&state).unwrap();
+        raw["save_version"] = serde_json::json!(10);
+        fs::write(&path, raw.to_string()).unwrap();
+        let old = load_game(&path).expect("load failed");
+        assert_eq!(old.save_version, SAVE_VERSION);
+        let ported = |d: &RocketDesign| d.stage_groups[0][0].docking_port == Some(crate::stage::DockingPort { mass_kg: 0.0 });
+        let ship = &old.spacecraft[0];
+        assert!(ported(&ship.design));
+        assert!(matches!(&ship.payloads[0], Payload::Spacecraft { design, .. } if ported(design)));
+        assert_eq!(ship.design.total_mass_kg(), state.spacecraft[0].design.total_mass_kg());
+        assert!(!old.player_company.rocket_projects[0].design.has_docking_port());
 
         let _ = fs::remove_file(&path);
     }
@@ -1389,7 +1441,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         state.player_company.start_rocket_project("Old".into(), vec![vec![stage(1)], vec![stage(2)]], &state.balance);
         let rp = &state.player_company.rocket_projects[0];
@@ -1438,7 +1490,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         state.player_company.start_rocket_project(
             "Legacy".into(), vec![vec![stage(1)], vec![stage(2)]], &state.balance,

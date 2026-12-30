@@ -403,11 +403,7 @@ impl GameState {
             }
             Step::Dock { who, onto } => {
                 let (small, large) = (self.parked_role(run, who)?, self.parked_role(run, onto)?);
-                if !self.dock_spacecraft(small, large) {
-                    return Err(format!(
-                        "{} and {} are not in the same place", run.script.roles[who.0].name, run.script.roles[onto.0].name,
-                    ));
-                }
+                self.dock_spacecraft(small, large)?;
                 run.roles[who.0].aboard = Some(onto);
                 Ok(Progress::Next)
             }

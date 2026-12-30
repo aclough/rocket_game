@@ -980,7 +980,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 let style = selected_style(i == *selected);
                 let loc = contract::destination_display_name(sc.location.name());
                 lines.push(Line::from(Span::styled(
-                    format!("{}{}  @ {}", marker, sc.name, loc),
+                    format!("{}{}  @ {}{}", marker, sc.name, loc, port_note(sc)),
                     style,
                 )));
             }
@@ -1002,7 +1002,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 let style = selected_style(i == *selected);
                 let sc = &app.game.spacecraft[cand];
                 lines.push(Line::from(Span::styled(
-                    format!("{}{}", marker, sc.name),
+                    format!("{}{}{}", marker, sc.name, port_note(sc)),
                     style,
                 )));
             }
@@ -1246,4 +1246,9 @@ fn draw_bid_entry_modal(
     lines.push(hint_line("  the bid date."));
     lines.push(hint_line("  [Enter] Submit  [Esc] Cancel"));
     render_modal(frame, area, " Place Bid ", lines);
+}
+
+/// Beside a spacecraft in the docking lists, when it cannot dock.
+fn port_note(sc: &crate::game_state::Spacecraft) -> &'static str {
+    if sc.design.has_docking_port() { "" } else { "  (no docking port)" }
 }

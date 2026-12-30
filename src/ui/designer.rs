@@ -524,7 +524,7 @@ fn apply_picked_engine_to_designer(
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
     state.next_stage_id += 1;
 
@@ -1246,7 +1246,7 @@ mod sync_tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         let mut state = RocketDesignerState {
             mode: DesignerMode::New,
@@ -1339,7 +1339,7 @@ mod autosize_tests {
                 engine: e, engine_count: 1,
                 propellant_mass_kg: 100.0, structural_mass_kg: 0.0,
                 fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             }]);
             st.engine_sources.push(vec![EngineSource::PlayerDesign(
                 crate::engine_project::EngineProjectId(i as u64 + 1))]);
@@ -1644,7 +1644,7 @@ mod nozzle_variant_tests {
                     engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: 1,
                     propellant_mass_kg: 10_000.0, structural_mass_kg: 1_000.0,
                     fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-                    refinements: Default::default(), landings: 0,
+                    docking_port: None, refinements: Default::default(), landings: 0,
                 };
                 state.push_new_group(stage, EngineSource::PlayerDesign(pid));
             }
@@ -1700,7 +1700,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1751,7 +1751,7 @@ mod nozzle_variant_tests {
                 engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: if gi == 0 { 9 } else { 1 },
                 propellant_mass_kg: if gi == 0 { 400_000.0 } else { 100_000.0 }, structural_mass_kg: 0.0, fairing: None,
                 material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1766,7 +1766,7 @@ mod nozzle_variant_tests {
             other => panic!("should be in the landing editor, got {other:?}"),
         };
         app.handle_key(KeyCode::Char('e'));
-        for _ in 0..5 {
+        for _ in 0..6 {
             app.handle_key(KeyCode::Down);
         }
         app.handle_key(KeyCode::Enter);
@@ -1787,7 +1787,7 @@ mod nozzle_variant_tests {
             state.selected_group = 1;
         }
         app.handle_key(KeyCode::Char('e'));
-        for _ in 0..5 {
+        for _ in 0..6 {
             app.handle_key(KeyCode::Down);
         }
         app.handle_key(KeyCode::Enter);
@@ -1811,7 +1811,7 @@ mod nozzle_variant_tests {
                 engine: ep.design_variant(gi > 0, &app.game.balance.nozzle), engine_count: 2,
                 propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
                 material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1881,7 +1881,7 @@ mod nozzle_variant_tests {
             engine: ep.design_variant(false, &app.game.balance.nozzle), engine_count: 1,
             propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
             material: M::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         };
         state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
@@ -1917,6 +1917,52 @@ mod nozzle_variant_tests {
         }
     }
 
+    /// The docking port row (28_2_DOCKING_AND_CARGO.md §1): on and off
+    /// with a key, weighing what the balance says, on the top stage
+    /// alone; one left under a stage added later can still come off.
+    #[test]
+    fn the_landing_editor_fits_a_docking_port() {
+        let (mut app, pid) = app_with_engine();
+        let port_kg = app.game.balance.docking.port_mass_kg;
+        let ep = app.game.player_company.find_engine_project(pid).unwrap();
+        let mut state = Box::new(RocketDesignerState::new("Tug".into()));
+        for i in 0..2 {
+            let stage = Stage {
+                id: StageId(i + 1), name: format!("S{}", i + 1),
+                engine: ep.design_variant(i > 0, &app.game.balance.nozzle), engine_count: 1,
+                propellant_mass_kg: 10_000.0, structural_mass_kg: 0.0, fairing: None,
+                material: crate::structure::StructuralMaterial::Aluminium,
+                power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
+                docking_port: None, refinements: Default::default(), landings: 0,
+            };
+            state.push_new_group(stage, EngineSource::PlayerDesign(pid));
+        }
+        refresh_derived(&mut state, &app.game.player_company, &app.game.balance);
+        let stage = |app: &App, gi: usize| match &app.input_mode {
+            InputMode::RocketDesigner { state, .. } => state.stage_groups[gi][0].clone(),
+            other => panic!("in the designer, got {other:?}"),
+        };
+        let open = |app: &mut App, state: Box<RocketDesignerState>, group_index: usize| {
+            app.input_mode = InputMode::designer_with(state, DesignerSubMode::LandingEditor { group_index, stage_index: 0, cursor: 5 });
+        };
+
+        open(&mut app, state.clone(), 1);
+        let bare = stage(&app, 1).dry_mass_kg();
+        app.handle_key(KeyCode::Enter);
+        assert!((stage(&app, 1).dry_mass_kg() - bare - port_kg).abs() < 1e-6);
+        app.handle_key(KeyCode::Enter);
+        assert!((stage(&app, 1).dry_mass_kg() - bare).abs() < 1e-6);
+
+        open(&mut app, state.clone(), 0);
+        app.handle_key(KeyCode::Enter);
+        assert!(stage(&app, 0).docking_port.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("Only the top stage docks"));
+        state.stage_groups[0][0].docking_port = Some(crate::stage::DockingPort { mass_kg: port_kg });
+        open(&mut app, state, 0);
+        app.handle_key(KeyCode::Enter);
+        assert!(stage(&app, 0).docking_port.is_none(), "it can still come off");
+    }
+
     /// Editing the engine family (here: rescaling it) must not silently
     /// revert an upper stage to the sea-level bell.
     #[test]
@@ -1936,7 +1982,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             };
             state.push_new_group(stage, EngineSource::PlayerDesign(pid));
         }
@@ -1986,7 +2032,7 @@ mod nozzle_variant_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             },
             EngineSource::Contracted(crate::third_party::ContractedEngineId(1)),
         );

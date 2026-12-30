@@ -250,3 +250,17 @@ loading.
    mission-flying bot either yet. So step 6 is only filing, and the test
    in step 3 is what keeps the mission working. If you meant you do want a
    bot that plays these properly, say so and I'll plan it on its own.
+
+## 7. Record
+
+**Step 1 (the port)** done. The fitting is a row in the stage's landing
+editor (`[E]` in the designer), above Flyback. Decisions on the way:
+
+- Two vehicles that meet with no port do not stop the planning: the
+  editor marks the dock and goes on as if it held, so the steps after it
+  keep their figures. The mission still does not close or launch.
+- The docking lists on the Launches tab mark a craft that has no port.
+- Found and fixed: the design fingerprint the route caches are keyed on
+  left out shields, legs and canopies, so fitting one could show the
+  route worked out before it. It now takes the whole dry mass.
+- Saves are version 11.

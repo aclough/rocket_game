@@ -176,7 +176,7 @@ impl Company {
             * stage.refinements.turnaround;
         let material = crate::resources::tank_material_cost(stage.structural_mass_kg, stage.material, prices)
             + crate::resources::stage_assembly_cost(stage.material.geometry_mass_kg(stage.structural_mass_kg), &balance_cfg.costs)
-            + crate::resources::edl_hardware_cost(stage, prices);
+            + crate::resources::fitted_hardware_cost(stage, prices);
         let (complexity, design_id) = (rp.complexity, rp.design.id);
         let prior = *self.rocket_build_counts.get(&design_id).unwrap_or(&0);
         let unit = self.manufacturing.inventory.stages.remove(idx);
@@ -344,7 +344,7 @@ impl Company {
                     stage_name,
                     stage.structural_mass_kg,
                     stage.material,
-                    crate::resources::edl_hardware_cost(stage, &balance_cfg.costs.resource_prices),
+                    crate::resources::fitted_hardware_cost(stage, &balance_cfg.costs.resource_prices),
                     rocket_prior,
                     stage.refinements.build * build_time_multiplier,
                     balance_cfg,

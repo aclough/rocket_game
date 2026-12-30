@@ -31,7 +31,7 @@ fn tiny_payload_spacecraft(
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
     let design = RocketDesign {
         id: RocketDesignId(id), name: name.into(),
@@ -266,7 +266,7 @@ fn push_test_spacecraft(gs: &mut GameState, id: u64, name: &str, location: &str)
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: Some(crate::stage::DockingPort { mass_kg: 0.0 }), refinements: Default::default(), landings: 0,
     };
     let design = RocketDesign {
         id: RocketDesignId(id), name: name.into(),
@@ -292,7 +292,7 @@ fn test_dock_combines_two_spacecraft() {
     let csm = push_test_spacecraft(&mut gs, 1, "CSM", "lunar_orbit");
     let lem = push_test_spacecraft(&mut gs, 2, "LEM", "lunar_orbit");
     // Dock LEM onto CSM.
-    assert!(gs.dock_spacecraft(lem, csm));
+    gs.dock_spacecraft(lem, csm).unwrap();
     assert_eq!(gs.spacecraft.len(), 1);
     let carrier = &gs.spacecraft[0];
     assert_eq!(carrier.name, "CSM");
@@ -311,10 +311,23 @@ fn test_dock_rejects_different_locations() {
     let mut gs = GameState::with_money("T".into(), 1.0, 0);
     let a = push_test_spacecraft(&mut gs, 1, "A", "leo");
     let b = push_test_spacecraft(&mut gs, 2, "B", "lunar_orbit");
-    assert!(!gs.dock_spacecraft(a, b),
+    assert!(gs.dock_spacecraft(a, b).is_err(),
         "dock should refuse cross-location");
     assert_eq!(gs.spacecraft.len(), 2,
         "no spacecraft removed on rejected dock");
+}
+
+#[test]
+fn docking_by_hand_wants_a_port_on_both_sides() {
+    for portless in [0, 1] {
+        let mut gs = GameState::with_money("T".into(), 1.0, 0);
+        let a = push_test_spacecraft(&mut gs, 1, "A", "leo");
+        let b = push_test_spacecraft(&mut gs, 2, "B", "leo");
+        gs.spacecraft[portless].design.stage_groups[0][0].docking_port = None;
+        let name = gs.spacecraft[portless].name.clone();
+        assert_eq!(gs.dock_spacecraft(a, b), Err(format!("{name} has no docking port")));
+        assert_eq!(gs.spacecraft.len(), 2, "both still there");
+    }
 }
 
 #[test]
@@ -322,7 +335,7 @@ fn test_undock_restores_fleet_member() {
     let mut gs = GameState::with_money("T".into(), 1.0, 0);
     let csm = push_test_spacecraft(&mut gs, 1, "CSM", "lunar_orbit");
     let lem = push_test_spacecraft(&mut gs, 2, "LEM", "lunar_orbit");
-    assert!(gs.dock_spacecraft(lem, csm));
+    gs.dock_spacecraft(lem, csm).unwrap();
     assert_eq!(gs.spacecraft.len(), 1);
     // Carrier index after dock is 0 (was csm, now alone).
     assert!(gs.undock_payload(0, 0));
@@ -341,7 +354,7 @@ fn test_dock_then_fly_keeps_payload_aboard() {
     let mut gs = GameState::with_money("T".into(), 1.0, 0);
     let csm = push_test_spacecraft(&mut gs, 1, "CSM", "lunar_orbit");
     let lem = push_test_spacecraft(&mut gs, 2, "LEM", "lunar_orbit");
-    gs.dock_spacecraft(lem, csm);
+    gs.dock_spacecraft(lem, csm).unwrap();
 
     // Synthesize an arrival of the CSM at earth_escape — the existing
     // arrival path should keep the docked LEM aboard because deploy_at
@@ -366,9 +379,9 @@ fn test_undock_with_nested_payloads() {
     let _b = push_test_spacecraft(&mut gs, 2, "B", "leo");
     let _c = push_test_spacecraft(&mut gs, 3, "C", "leo");
     // Dock A onto B (indices currently 0, 1, 2; B is at 1, A at 0).
-    assert!(gs.dock_spacecraft(0, 1));
+    gs.dock_spacecraft(0, 1).unwrap();
     // After: spacecraft = [B(carrying A), C]. Dock B onto C.
-    assert!(gs.dock_spacecraft(0, 1));
+    gs.dock_spacecraft(0, 1).unwrap();
     // After: spacecraft = [C(carrying B(carrying A))]. Undock B from C.
     assert!(gs.undock_payload(0, 0));
     // Now: C alone in fleet, B in fleet with A nested.
@@ -388,7 +401,7 @@ fn test_save_and_load_with_docked_spacecraft() {
     let mut gs = GameState::with_money("DockCorp".into(), 1.0, 99);
     let csm = push_test_spacecraft(&mut gs, 1, "CSM", "lunar_orbit");
     let lem = push_test_spacecraft(&mut gs, 2, "LEM", "lunar_orbit");
-    gs.dock_spacecraft(lem, csm);
+    gs.dock_spacecraft(lem, csm).unwrap();
 
     let path = std::env::temp_dir().join(format!(
         "dock_test_{}.json", std::process::id()));
@@ -460,7 +473,7 @@ fn test_mid_flight_stage_loss_destroys_vehicle() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: vec![PowerSource::from_reactor_design(reactor_design)],
         landing: None, heat_shield: None, legs: None, recovery: None,
-        refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0,
     };
     let design = RocketDesign {
         id: RocketDesignId(1), name: "Doomed".into(),

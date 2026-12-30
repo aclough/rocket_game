@@ -480,6 +480,11 @@ impl App {
                         if self.held_by_mission(selected) {
                             return;
                         }
+                        let sc = &self.game.spacecraft[selected];
+                        if !sc.design.has_docking_port() {
+                            self.status_message = Some(crate::mission::no_port_words(&sc.name));
+                            return;
+                        }
                         // Build candidate list: other spacecraft at the
                         // same location as the chosen "small" one.
                         let small_loc = &self.game.spacecraft[selected].location;
@@ -513,11 +518,10 @@ impl App {
                         if self.held_by_mission(large_idx) {
                             return;
                         }
-                        if self.game.dock_spacecraft(small_idx, large_idx) {
-                            self.status_message = Some("Docked".into());
-                        } else {
-                            self.status_message = Some("Dock failed".into());
-                        }
+                        self.status_message = Some(match self.game.dock_spacecraft(small_idx, large_idx) {
+                            Ok(()) => "Docked".into(),
+                            Err(why) => why,
+                        });
                         self.exit_modal();
                     }
                     _ => {}
@@ -794,7 +798,7 @@ pub(super) mod help_tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0,
             }]],
         };
         company.start_rocket_project(design.name.clone(), design.stage_groups.clone(), &bal);

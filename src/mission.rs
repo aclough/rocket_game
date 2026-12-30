@@ -430,6 +430,8 @@ pub enum StepProblem {
     NotAboard { role: RoleId, carrier: RoleId },
     /// `Dock` of two roles that are in different places.
     Apart { role: RoleId, at: LocationId, other: RoleId, other_at: LocationId },
+    /// `Dock` of a role whose vehicle has no docking port.
+    NoPort { role: RoleId },
     /// `Fly` to where the role already is.
     AlreadyThere { role: RoleId, at: LocationId },
     /// The planner finds no way there with what the vehicle has left.
@@ -450,6 +452,11 @@ pub enum StepProblem {
     WrongPlace { slot: ContractSlotId, at: LocationId, wanted: LocationId },
 }
 
+/// How a dock is refused for want of a port, by script or by hand.
+pub fn no_port_words(name: &str) -> String {
+    format!("{name} has no docking port")
+}
+
 impl StepProblem {
     pub fn describe(&self, script: &MissionScript) -> String {
         let name = |r: &RoleId| script.role_name(*r);
@@ -463,6 +470,7 @@ impl StepProblem {
             StepProblem::NotAboard { role, carrier } => format!("{} is not aboard {}", name(role), name(carrier)),
             StepProblem::Apart { role, at, other, other_at } =>
                 format!("{} is at {}, {} at {}", name(role), place(at), name(other), place(other_at)),
+            StepProblem::NoPort { role } => no_port_words(name(role)),
             StepProblem::AlreadyThere { role, at } => format!("{} is already at {}", name(role), place(at)),
             StepProblem::Unreachable { role, from, to, dv_left } =>
                 format!("{} cannot reach {} from {} on {:.0} m/s", name(role), place(to), place(from), dv_left),
@@ -610,6 +618,11 @@ fn plan_step(
     match (step, &report.problem) {
         // Weighed down by who knows what.
         (Step::Dock { who, onto }, None) if short[who.0] => short[onto.0] = true,
+        // A fitting to add, not a hole in the script.
+        (Step::Dock { who, onto }, Some(StepProblem::NoPort { .. })) => {
+            roles[who.0].at = Whereabouts::Aboard(*onto);
+            short[onto.0] |= short[who.0];
+        }
         (_, None) => {}
         (_, Some(StepProblem::AlreadyThere { .. })) => {}
         (Step::Fly { who, to }, Some(_)) if free(&roles[who.0]) => {
@@ -686,6 +699,11 @@ impl Stand {
         self.roles[role.0].at
     }
 
+    /// Which of the two has no port, if they were to dock.
+    pub fn portless(&self, who: RoleId, onto: RoleId) -> Option<RoleId> {
+        portless(&self.roles, who, onto)
+    }
+
     /// What `role` is carrying, at any depth.
     pub fn load_kg(&self, role: RoleId) -> f64 {
         load_kg(&self.roles, role)
@@ -720,6 +738,11 @@ fn load_kg(roles: &[RoleState], carrier: RoleId) -> f64 {
         .filter(|(_, r)| r.at == Whereabouts::Aboard(carrier))
         .map(|(i, r)| r.rocket.attached_mass_kg(&r.design) + load_kg(roles, RoleId(i)))
         .fold(0.0, |sum, kg| sum + kg)
+}
+
+/// The first of a docking pair with no port to dock with.
+fn portless(roles: &[RoleState], who: RoleId, onto: RoleId) -> Option<RoleId> {
+    [who, onto].into_iter().find(|r| !roles[r.0].design.has_docking_port())
 }
 
 /// Where a role that acts for itself is, or why it cannot act.
@@ -777,6 +800,9 @@ fn run_step(
             };
             if at != other_at {
                 return problem(StepProblem::Apart { role: who, at, other: onto, other_at });
+            }
+            if let Some(role) = portless(roles, who, onto) {
+                return problem(StepProblem::NoPort { role });
             }
             roles[who.0].at = Whereabouts::Aboard(onto);
             StepReport::default()
@@ -897,7 +923,7 @@ pub(crate) mod tests {
     use crate::engine::EngineCycle;
     use crate::power::PowerSource;
     use crate::rocket::RocketDesignId;
-    use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
+    use crate::stage::{DockingPort, EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind, Stage, StageId};
     use crate::test_util::{bal, kerolox_engine};
 
     fn loc(id: &str) -> LocationId {
@@ -913,7 +939,7 @@ pub(crate) mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: vec![PowerSource::new_solar_panel(5_000.0), PowerSource::new_battery(20.0)],
             landing: None, heat_shield: None, legs: None, recovery: None,
-            refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0,
         }
     }
 
@@ -937,6 +963,7 @@ pub(crate) mod tests {
         let mut s = stage(3, "CSM", 100_000.0, 320.0, 1, 62_000.0, 3_500.0);
         s.heat_shield = Some(HeatShield { rating: EntryRating::LunarReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
         s.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+        s.docking_port = Some(DockingPort { mass_kg: b.docking.port_mass_kg });
         s.propellant_mass_kg = 0.0;
         s.fit_edl(200.0, &b.edl, &b.bodies);
         s.propellant_mass_kg = 62_000.0;
@@ -950,6 +977,7 @@ pub(crate) mod tests {
         s.engine.cycle = EngineCycle::PressureFed;
         s.landing = Some(LandingBurn { engines: 1, on: loc("lunar_surface"), flyback: None });
         s.legs = Some(Legs { mass_kg: 0.0 });
+        s.docking_port = Some(DockingPort { mass_kg: b.docking.port_mass_kg });
         s.fit_edl(0.0, &b.edl, &b.bodies);
         design(3, "LEM", vec![s])
     }
@@ -1084,6 +1112,26 @@ pub(crate) mod tests {
         script.steps[4] = Step::Release { carrier: RoleId(0), who: RoleId(2) };
         let run = planning_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
         assert_eq!(run.steps.len(), 5);
+    }
+
+    /// Docking takes a port on each side (28_2_DOCKING_AND_CARGO.md §1);
+    /// riding up stacked and being let go take none. While planning, a
+    /// missing one hides nothing after it.
+    #[test]
+    fn a_dock_wants_a_port_on_both_sides() {
+        for portless in [1, 2] {
+            let (script, mut vehicles) = apollo();
+            vehicles[portless].as_mut().unwrap().design.stage_groups[0][0].docking_port = None;
+            let run = dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+            let (step, problem) = run.first_problem().expect("no port, no dock");
+            assert_eq!((step, problem), (8, &StepProblem::NoPort { role: RoleId(portless) }));
+            assert_eq!(problem.describe(&script), format!("{} has no docking port", script.roles[portless].name));
+
+            let run = planning_run(&script, &vehicles, &[], loc("earth_surface"), &bal());
+            assert_eq!(run.steps.len(), script.steps.len());
+            assert_eq!(run.steps.iter().filter(|s| s.problem.is_some()).count(), 1, "{}", show(&script, &run));
+            assert!(run.steps[11].dv_left.is_some(), "the way home still has its figures");
+        }
     }
 
     /// Two launches (§7.1's second listing): the tug goes up first and

@@ -416,8 +416,8 @@ pub(super) fn draw_power_editor_modal(
 }
 
 /// The landing editor (25_2_EDL_CORE.md §5.2): a row for the material,
-/// the heat shield, the canopy, the landing burn and the legs of the
-/// stage, with what each came to when fitted, and under them how the
+/// the heat shield, the canopy, the landing burn, the legs and the
+/// docking port of the stage, with what each came to when fitted, and under them how the
 /// top stage comes down — on Earth when it carries entry hardware, on
 /// the mission destination when that is a surface, else a nudge to set
 /// a landing site.
@@ -439,7 +439,8 @@ pub(super) fn draw_landing_editor_modal(
     let flyback_verdict = crate::edl::flyback_verdict(&crate::rocket::RocketDesign {
         id: crate::rocket::RocketDesignId(0), name: String::new(), stage_groups: state.stage_groups.clone(),
     }, group_index, stage_index);
-    let rows: [(&str, String, String); 6] = [
+    let is_top = group_index + 1 == state.stage_groups.len();
+    let rows: [(&str, String, String); 7] = [
         ("Material", stage.material.name().to_string(), format!("structure {}", format_mass(stage.structural_mass_kg))),
         ("Heat shield", match &stage.heat_shield {
             Some(h) => h.rating.name().to_string(),
@@ -464,6 +465,15 @@ pub(super) fn draw_landing_editor_modal(
         }),
         ("Legs", if stage.legs.is_some() { "fitted".to_string() } else { "none".to_string() },
             stage.legs.as_ref().map_or(String::new(), |l| format_mass(l.mass_kg))),
+        ("Docking port", match (&stage.docking_port, is_top) {
+            (Some(_), _) => "fitted".to_string(),
+            (None, true) => "none".to_string(),
+            (None, false) => "—".to_string(),
+        }, match (&stage.docking_port, is_top) {
+            (Some(p), true) => format_mass(p.mass_kg),
+            (Some(p), false) => format!("{}, no use below the top stage", format_mass(p.mass_kg)),
+            (None, _) => String::new(),
+        }),
         ("Flyback", match stage.flyback() {
             Some(f) => f.mode.name().to_string(),
             None => if group_index == 0 { "none".to_string() } else { "—".to_string() },
@@ -477,7 +487,7 @@ pub(super) fn draw_landing_editor_modal(
     let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("  {} — landing hardware and material", stage_label),
+            format!("  {} — landing hardware, docking port and material", stage_label),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -493,7 +503,6 @@ pub(super) fn draw_landing_editor_modal(
 
     // How the top stage comes down: this stage if it is the top, else a
     // note that the top stage is what lands.
-    let is_top = group_index + 1 == state.stage_groups.len();
     let design = crate::rocket::RocketDesign {
         id: crate::rocket::RocketDesignId(0),
         name: state.rocket_name.clone(),
