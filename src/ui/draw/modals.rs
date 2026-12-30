@@ -192,6 +192,24 @@ pub(super) fn draw_guide_modal(
     render_modal(frame, area, " Guide ", lines);
 }
 
+fn draw_confirm_leave_modal(frame: &mut Frame, back: &InputMode, screen: Rect) {
+    let what: &[&str] = match back {
+        InputMode::ScriptEditor { state } if state.index.is_some() =>
+            &["The mission stays as it was last saved.", "Drafts that no saved mission uses go."],
+        InputMode::ScriptEditor { .. } =>
+            &["This mission has not been saved, and goes.", "So do drafts that no saved mission uses."],
+        _ => &["Changes to this rocket are lost, and so are", "changes made to engines while designing it."],
+    };
+    let mut lines = vec![Line::from("")];
+    lines.extend(what.iter().map(|w| Line::from(format!("  {w}"))));
+    lines.extend([Line::from(""), hint_line("  [Y] Leave   any other key goes back"), Line::from("")]);
+    let mut area = orientation_area(screen, lines.len());
+    area.width = area.width.min(54);
+    area.x = screen.x + (screen.width.saturating_sub(area.width)) / 2;
+    frame.render_widget(Clear, area);
+    render_modal(frame, area, " Leave without saving? ", lines);
+}
+
 pub(super) fn draw_guide_stop_modal(frame: &mut Frame, screen: Rect) {
     let lines = vec![
         Line::from(""),
@@ -265,6 +283,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 draw_mission_run_modal(frame, app, run, area);
             }
         }
+        InputMode::ConfirmLeave { back } => draw_confirm_leave_modal(frame, back, area),
         InputMode::ConfirmDeleteScript { index } => {
             let name = app.game.player_company.mission_scripts.get(*index).map_or("", |s| s.name.as_str());
             render_modal(frame, modal_area, " Delete Script ", vec![
@@ -355,7 +374,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 Line::from(""),
                 Line::from("  Standing bid rules: auto-bid build cost × (1 + margin)"),
                 Line::from("  on new solicitations while a rocket is free to fly them."),
-                Line::from("  Space toggles, ←/→ adjust margin, Esc closes."),
+                Line::from("  [Space] On/off  [←→] Margin  [Esc] Back"),
                 Line::from(""),
             ];
             let markets: Vec<&crate::contract::Market> = app.game.markets.iter()
@@ -803,132 +822,6 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             }
             lines.push(hint_line("  Press any key to continue"));
             render_modal(frame, modal_area, " Landing Result ", lines);
-        }
-        InputMode::PlannerSetup { state } => {
-            use crate::ui::{PlannerSetupField};
-            let mut lines = vec![
-                Line::from(""),
-                Line::from("  Δv Planner Setup"),
-                Line::from(""),
-            ];
-
-            // Design field
-            let design_label = if state.active_field == PlannerSetupField::Design {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            lines.push(Line::from(Span::styled("  Rocket Design:", design_label)));
-            for (i, &pi) in state.eligible_projects.iter().enumerate() {
-                let rp = &app.game.player_company.rocket_projects[pi];
-                let marker = if i == state.selected_project { " ▶ " } else { "   " };
-                let style = selected_style(i == state.selected_project && state.active_field == PlannerSetupField::Design);
-                lines.push(Line::from(Span::styled(
-                    format!("  {}{}", marker, rp.design.name),
-                    style,
-                )));
-            }
-            lines.push(Line::from(""));
-
-            // Payload field
-            let payload_label = if state.active_field == PlannerSetupField::Payload {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            let cursor = if state.active_field == PlannerSetupField::Payload { "▏" } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled("  Payload (kg): ", payload_label),
-                Span::styled(
-                    format!("{}{}", state.payload_buffer, cursor),
-                    if state.active_field == PlannerSetupField::Payload {
-                        Style::default().fg(Color::White)
-                    } else {
-                        Style::default()
-                    },
-                ),
-            ]));
-            lines.push(Line::from(""));
-
-            // Location field
-            let loc_label = if state.active_field == PlannerSetupField::Location {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            lines.push(Line::from(Span::styled("  Start Location:", loc_label)));
-            for (i, (_, display_name)) in state.locations.iter().enumerate() {
-                let marker = if i == state.selected_location { " ▶ " } else { "   " };
-                let style = selected_style(i == state.selected_location && state.active_field == PlannerSetupField::Location);
-                lines.push(Line::from(Span::styled(
-                    format!("  {}{}", marker, display_name),
-                    style,
-                )));
-            }
-
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Tab] Switch field  [Enter] Start  [Esc] Cancel"));
-
-            render_modal(frame, modal_area, " Δv Planner Setup ", lines);
-        }
-        InputMode::DvPlanner { state } => {
-            let remaining_dv = state.rocket.remaining_delta_v(&state.design);
-            let loc_name = contract::destination_display_name(state.current_location.name());
-            let mut lines = vec![
-                Line::from(""),
-                Line::from(vec![
-                    Span::raw("  Location: "),
-                    Span::styled(loc_name, Style::default().fg(Color::Cyan)),
-                    Span::raw(format!("    Δv: {}", format_dv(remaining_dv))),
-                    Span::raw(format!("    Payload: {:.0} kg", state.payload_kg)),
-                ]),
-                Line::from(""),
-            ];
-
-            // Show planned route so far
-            if !state.actions.is_empty() {
-                lines.push(hint_line("  Route:"));
-                for action in &state.actions {
-                    match action {
-                        crate::ui::PlanAction::Leg { to_display, dv_cost, .. } => {
-                            lines.push(Line::from(format!(
-                                "    → {} (Δv: {:.0})", to_display, dv_cost,
-                            )));
-                        }
-                        crate::ui::PlanAction::DropPayload { mass_dropped } => {
-                            lines.push(Line::from(Span::styled(
-                                format!("    ✦ Drop payload ({:.0} kg)", mass_dropped),
-                                Style::default().fg(Color::Yellow),
-                            )));
-                        }
-                    }
-                }
-                lines.push(Line::from(""));
-            }
-
-            // Destinations
-            lines.push(hint_line("  Destinations:"));
-            if state.destinations.is_empty() {
-                lines.push(Line::from("  (no reachable destinations)"));
-            } else {
-                for (i, (_, display_name, dv_cost)) in state.destinations.iter().enumerate() {
-                    let marker = if i == state.selected { " ▶ " } else { "   " };
-                    let style = selected_style(i == state.selected);
-                    let dv_after = remaining_dv - dv_cost;
-                    lines.push(Line::from(vec![
-                        Span::styled(format!("{}{}", marker, display_name), style),
-                        Span::styled(
-                            format!("  Δv: {:.0}  rem: {:.0}", dv_cost, dv_after),
-                            Style::default().fg(Color::DarkGray),
-                        ),
-                    ]));
-                }
-            }
-
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Go  [D] Drop payload  [U] Undo  [Esc] Close"));
-
-            render_modal(frame, modal_area, " Δv Planner ", lines);
         }
         InputMode::FlySelectSpacecraft { selected } => {
             let mut lines = vec![

@@ -3,7 +3,6 @@
 //! that costs nothing until it is sent to be researched.
 
 use super::*;
-use crate::engine_project::{EngineProject, EngineProjectId};
 use crate::mission::{DryRun, RoleId};
 use crate::rocket::{RocketDesign, RocketDesignId};
 use crate::rocket_project::RocketProjectId;
@@ -20,9 +19,6 @@ pub struct DraftSession {
     project: RocketProjectId,
     /// The mission as it was, to measure changes from.
     pub before: Option<DryRun>,
-    /// Every draft engine as it was: the engine editor changes them in
-    /// place, and `Esc` puts them back.
-    engines: Vec<EngineProject>,
 }
 
 impl DraftSession {
@@ -85,9 +81,8 @@ impl App {
             }
         }
         let before = back.dry_run(&self.game);
-        let engines = self.game.player_company.engine_projects.iter().filter(|ep| ep.is_proposed()).cloned().collect();
-        state.draft = Some(Box::new(DraftSession { editor, back, role, project, before, engines }));
-        self.input_mode = InputMode::designer(Box::new(state));
+        state.draft = Some(Box::new(DraftSession { editor, back, role, project, before }));
+        self.input_mode = self.designer_on(state);
     }
 
     /// `[D]`: the draft is what is on screen, and the role flies it.
@@ -102,17 +97,8 @@ impl App {
         self.input_mode = InputMode::ScriptEditor { state: Box::new(session.editor) };
     }
 
-    /// `Esc`: nothing happened.
-    pub(super) fn cancel_draft(&mut self, created: Vec<EngineProjectId>, session: DraftSession) {
-        let company = &mut self.game.player_company;
-        for id in created {
-            company.delete_proposed(ProjectRef::Engine(id));
-        }
-        for was in session.engines {
-            if let Some(ep) = company.find_engine_project_mut(was.project_id) {
-                *ep = was;
-            }
-        }
+    /// `Esc`: nothing happened. The engines are back as they were.
+    pub(super) fn cancel_draft(&mut self, session: DraftSession) {
         self.status_message = Some("Design changes dropped".into());
         self.input_mode = InputMode::ScriptEditor { state: Box::new(session.back) };
     }
@@ -274,7 +260,7 @@ mod tests {
         assert!(change("1 Saturn → LEO").contains("(-"), "{screen}");
         assert!(change("4 CSM → LLO").contains("(-"), "{screen}");
         // Dropped and opened again, nothing has changed.
-        press(&mut app, "⎋e");
+        press(&mut app, "⎋ye");
         assert!(!render(&app, 120, 40).contains(" (-"));
     }
 
@@ -286,7 +272,7 @@ mod tests {
         let (script, engines) = (editor(&app).script.clone(), app.game.player_company.engine_projects.len());
         press(&mut app, "⏎nEagle⏎a");
         new_engine(&mut app);
-        press(&mut app, "⎋");
+        press(&mut app, "⎋y");
         assert_eq!(editor(&app).script, script);
         assert_eq!(app.game.player_company.engine_projects.len(), engines);
         assert!(app.game.player_company.rocket_projects.iter().all(|rp| !rp.is_proposed()));
@@ -296,7 +282,7 @@ mod tests {
         let engine = app.game.player_company.engine_projects[0].design.clone();
         press(&mut app, "e⏎e↓↓→⎋+");
         assert_ne!(app.game.player_company.engine_projects[0].design, engine, "fixture premise: the engine was changed");
-        press(&mut app, "⎋");
+        press(&mut app, "⎋y");
         assert_eq!(app.game.player_company.engine_projects[0].design, engine);
         assert_eq!(serde_json::to_value(&project(&app, id).design).unwrap(), serde_json::to_value(&was).unwrap());
     }
@@ -342,7 +328,7 @@ mod tests {
     #[test]
     fn drafts_live_as_long_as_a_script_uses_them() {
         let (mut app, id) = with_draft();
-        press(&mut app, "⎋c");
+        press(&mut app, "dc");
         let engines = app.game.player_company.engine_projects.len();
         let path = std::env::temp_dir().join(format!("rocket_tycoon_drafts_{}.json", std::process::id()));
         crate::save::save_game(&app.game, &path).unwrap();
@@ -371,7 +357,7 @@ mod tests {
         press(&mut app, &"↓".repeat(lem));
         press(&mut app, "⏎");
         assert!(app.game.player_company.rocket_projects.iter().any(|rp| rp.project_id == id));
-        press(&mut app, "⎋");
+        press(&mut app, "d");
         assert!(app.game.player_company.rocket_projects.iter().all(|rp| rp.project_id != id));
     }
 

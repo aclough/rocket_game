@@ -1,6 +1,7 @@
 pub mod cursor;
 pub mod draw;
 pub mod keys;
+mod leave;
 pub mod next_steps;
 pub mod text_field;
 mod cargo;
@@ -10,7 +11,6 @@ mod draft;
 mod guide;
 mod missions;
 mod modals;
-mod planner;
 mod script_editor;
 mod tabs;
 #[cfg(test)]
@@ -24,7 +24,6 @@ pub use cargo::{CargoAction, CargoRow};
 pub use missions::MissionLaunchState;
 pub use draft::DraftSession;
 pub use script_editor::{EditorPane, EditorSub, NewDraft, Planning, ScriptEditorState};
-pub use planner::{DvPlannerState, PlanAction, PlannerSetupField, PlannerSetupState, PlannerSource};
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -343,14 +342,6 @@ pub enum InputMode {
         remaining_dv: f64,
         selected: usize,
     },
-    /// Delta-v planner setup — choose design, payload, start location.
-    PlannerSetup {
-        state: Box<PlannerSetupState>,
-    },
-    /// Delta-v planner.
-    DvPlanner {
-        state: Box<DvPlannerState>,
-    },
     /// Writing a mission script, full screen.
     ScriptEditor {
         state: Box<ScriptEditorState>,
@@ -364,6 +355,9 @@ pub enum InputMode {
     MissionRunDetail {
         id: crate::mission::MissionRunId,
     },
+    /// "Leave without saving?" over an editor with something to lose:
+    /// `Y` leaves, anything else goes back to it.
+    ConfirmLeave { back: Box<InputMode> },
     /// "Are you sure?" before deleting the script at this row.
     ConfirmDeleteScript {
         index: usize,

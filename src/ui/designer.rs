@@ -124,6 +124,12 @@ pub struct RocketDesignerState {
     /// designer is cancelled, and to promote them to `InDesign` when
     /// the rocket is committed.
     pub created_engine_projects: Vec<crate::engine_project::EngineProjectId>,
+    /// The stages as the designer was opened on them.
+    pub(super) stages_before: Vec<Vec<Stage>>,
+    /// Every engine project as it was then: the engine editor changes
+    /// them in place, and leaving without saving puts them back. Filled
+    /// by `App::designer_on`.
+    pub(super) engines_before: Vec<crate::engine_project::EngineProject>,
     /// The mission it was opened from, when it was: the design is a
     /// draft of that mission's, and `[D]` and `Esc` go back to it.
     pub draft: Option<Box<super::draft::DraftSession>>,
@@ -143,6 +149,8 @@ impl RocketDesignerState {
             launch_from: "earth_surface",
             destination: "leo",
             created_engine_projects: Vec::new(),
+            stages_before: Vec::new(),
+            engines_before: Vec::new(),
             draft: None,
         }
     }
@@ -197,6 +205,8 @@ impl RocketDesignerState {
             launch_from: "earth_surface",
             destination: "leo",
             created_engine_projects: Vec::new(),
+            stages_before: project.design.stage_groups.clone(),
+            engines_before: Vec::new(),
             draft: None,
         }
     }
@@ -896,19 +906,7 @@ impl App {
                     self.create_rocket_project(name, stage_groups);
                 }
             }
-            KeyCode::Esc => {
-                // Cancelled — delete any Proposed engines we created.
-                let created = state.created_engine_projects.clone();
-                if let Some(session) = state.draft.take() {
-                    self.cancel_draft(created, *session);
-                    return;
-                }
-                self.exit_modal();
-                for id in created {
-                    self.game.player_company.delete_proposed(ProjectRef::Engine(id));
-                }
-                self.status_message = Some("Rocket design cancelled".into());
-            }
+            KeyCode::Esc => self.leave_editor(InputMode::designer(state)),
             _ => {
                 self.input_mode = InputMode::designer(state);
             }
@@ -1259,6 +1257,8 @@ mod sync_tests {
             payload_kg: 0.0,
             launch_from: "lc-39",
             destination: "leo",
+            stages_before: Vec::new(),
+            engines_before: Vec::new(),
             created_engine_projects: Vec::new(),
             draft: None,
         };

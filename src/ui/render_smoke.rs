@@ -13,8 +13,7 @@ use crate::policy::{BasicPolicy, CompanyPolicy};
 use crate::rocket::RocketId;
 use crate::ui::modals::help_tests::{one_rocket_script, render};
 use crate::ui::{
-    App, DesignerSubMode, DvPlannerState, EditorField, InputMode, LocationPickerTarget, PickSlot,
-    PlannerSetupField, PlannerSetupState, PlannerSource, RocketDesignerState, Tab,
+    App, DesignerSubMode, EditorField, InputMode, LocationPickerTarget, PickSlot, RocketDesignerState, Tab,
 };
 
 /// One company with a bit of everything: the bot runs it for two and a
@@ -128,8 +127,6 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
     let locations: Vec<(&'static str, &'static str)> = crate::location::DELTA_V_MAP.locations()
         .iter().map(|l| (l.id, l.display_name)).collect();
     let record = company.launch_history.first().cloned().expect("fixture premise: a launch happened");
-    let sc_design = app.game.spacecraft[0].design.clone();
-    let sc_rocket = app.game.spacecraft[0].rocket.clone();
     let inventory_item = company.manufacturing.inventory.rockets[0].item_id;
     let campaign_id = app.game.active_campaigns[0].id;
     let state = || designer_state(app);
@@ -217,17 +214,6 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             destinations: vec![("gto".into(), "Geostationary Transfer".into(), 2_440.0)],
             remaining_dv: 5_000.0, selected: 0,
         }),
-        ("planner setup", InputMode::PlannerSetup { state: Box::new(PlannerSetupState {
-            eligible_projects: vec![0], selected_project: 0, locations: locations.clone(),
-            selected_location: 0, payload_buffer: "1000".into(), active_field: PlannerSetupField::Location,
-        }) }),
-        ("dv planner", InputMode::DvPlanner { state: Box::new(DvPlannerState {
-            source: PlannerSource::Spacecraft { spacecraft_index: 0 },
-            rocket: sc_rocket, design: sc_design,
-            current_location: LocationId::of("leo"), actions: Vec::new(), snapshots: Vec::new(),
-            destinations: vec![("gto".into(), "Geostationary Transfer".into(), 2_440.0)],
-            selected: 0, payload_kg: 50.0,
-        }) }),
         ("confirm retire", InputMode::ConfirmRetire { target: rocket_ref, effects }),
         ("script editor", InputMode::ScriptEditor {
             state: Box::new(crate::ui::ScriptEditorState::edit(&app.game, 0)),
@@ -238,6 +224,10 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
         ("script editor help", InputMode::ScriptEditor { state: Box::new(crate::ui::ScriptEditorState {
             sub: crate::ui::EditorSub::Help, ..crate::ui::ScriptEditorState::edit(&app.game, 0)
         }) }),
+        ("leave script editor", InputMode::ConfirmLeave { back: Box::new(InputMode::ScriptEditor {
+            state: Box::new(crate::ui::ScriptEditorState::edit(&app.game, 0)),
+        }) }),
+        ("leave designer", InputMode::ConfirmLeave { back: Box::new(InputMode::designer(state())) }),
         ("script editor verbs", InputMode::ScriptEditor { state: Box::new(crate::ui::ScriptEditorState {
             sub: crate::ui::EditorSub::Verb, ..crate::ui::ScriptEditorState::edit(&app.game, 0)
         }) }),

@@ -1,8 +1,7 @@
 //! `handle_input_mode_key`: one arm per modal, from the help screen to
-//! the delta-v planner. The single biggest match in the UI.
+//! mission scripts. The single biggest match in the UI.
 
 use super::*;
-use super::planner::reachable_destinations_multistage;
 use super::text_field::{edit_text_field, FieldEdit, FieldKind};
 
 /// A bid typed in $M, as dollars; `None` unless it is a positive number.
@@ -24,6 +23,10 @@ impl App {
             InputMode::ScriptEditor { .. } => self.handle_script_editor_key(key),
             InputMode::MissionLaunch { .. } => self.handle_mission_launch_key(key),
             InputMode::MissionRunDetail { .. } => self.exit_modal(),
+            InputMode::ConfirmLeave { .. } => {
+                let InputMode::ConfirmLeave { back } = std::mem::replace(&mut self.input_mode, InputMode::Normal) else { unreachable!() };
+                self.handle_confirm_leave_key(key, *back);
+            }
             InputMode::ConfirmDeleteScript { index } => {
                 let index = *index;
                 self.handle_confirm_delete_script_key(index, key);
@@ -314,9 +317,7 @@ impl App {
                             self.exit_modal();
                         } else {
                             let name = buffer.clone();
-                            self.input_mode = InputMode::designer(
-                                Box::new(RocketDesignerState::new(name)),
-                            );
+                            self.input_mode = self.designer_on(RocketDesignerState::new(name));
                         }
                     }
                 }
@@ -410,11 +411,7 @@ impl App {
                         // the cached `payload_mass_kg`, which may be stale if
                         // payloads were detached on a previous flight.
                         let payload_mass: f64 = sc.payloads.iter().map(|p| p.mass_kg()).sum();
-                        let rocket_mass = payload_mass + sc.design.total_mass_kg();
-                        let mut destinations = reachable_destinations_multistage(
-                            sc.location.name(), remaining_dv, rocket_mass,
-                            Some(&sc.rocket), Some(&sc.design),
-                        );
+                        let mut destinations = reachable_destinations(sc);
                         // A surface is reachable on delta-v alone; say
                         // here how the stage would come down there, so
                         // "no landing burn" is read before the flight,
@@ -578,157 +575,22 @@ impl App {
                     _ => {}
                 }
             }
-            InputMode::PlannerSetup { state } => {
-                match key {
-                    KeyCode::Esc => { self.exit_modal(); }
-                    KeyCode::Tab => {
-                        state.active_field = match state.active_field {
-                            PlannerSetupField::Design => PlannerSetupField::Payload,
-                            PlannerSetupField::Payload => PlannerSetupField::Location,
-                            PlannerSetupField::Location => PlannerSetupField::Design,
-                        };
-                    }
-                    KeyCode::Up => {
-                        match state.active_field {
-                            PlannerSetupField::Design => cursor_up(&mut state.selected_project),
-                            PlannerSetupField::Location => cursor_up(&mut state.selected_location),
-                            PlannerSetupField::Payload => {}
-                        }
-                    }
-                    KeyCode::Down => {
-                        match state.active_field {
-                            PlannerSetupField::Design => {
-                                cursor_down(&mut state.selected_project, state.eligible_projects.len());
-                            }
-                            PlannerSetupField::Location => {
-                                cursor_down(&mut state.selected_location, state.locations.len());
-                            }
-                            PlannerSetupField::Payload => {}
-                        }
-                    }
-                    KeyCode::Char(c) if state.active_field == PlannerSetupField::Payload => {
-                        if c.is_ascii_digit() || c == '.' {
-                            state.payload_buffer.push(c);
-                        }
-                    }
-                    KeyCode::Backspace if state.active_field == PlannerSetupField::Payload => {
-                        state.payload_buffer.pop();
-                    }
-                    KeyCode::Enter => {
-                        // Launch the planner with chosen parameters
-                        let pi = state.eligible_projects[state.selected_project];
-                        let rp = &self.game.player_company.rocket_projects[pi];
-                        let payload_kg: f64 = state.payload_buffer.parse().unwrap_or(0.0);
-                        let (start_id, _) = state.locations[state.selected_location];
-                        let rocket = rp.design.instantiate(
-                            crate::rocket::RocketId(0), payload_kg,
-                        );
-                        let remaining_dv = rocket.remaining_delta_v(&rp.design);
-                        let rocket_mass = rp.design.total_mass_kg() + payload_kg;
-                        let destinations = reachable_destinations_multistage(
-                            start_id, remaining_dv, rocket_mass,
-                            Some(&rocket), Some(&rp.design),
-                        );
-                        self.input_mode = InputMode::DvPlanner {
-                            state: Box::new(DvPlannerState {
-                                source: PlannerSource::Design { project_index: pi },
-                                rocket,
-                                design: rp.design.clone(),
-                                current_location: crate::location::LocationId::of(start_id),
-                                actions: vec![],
-                                snapshots: vec![],
-                                destinations,
-                                selected: 0,
-                                payload_kg,
-                            }),
-                        };
-                    }
-                    _ => {}
-                }
-            }
-            InputMode::DvPlanner { state } => {
-                let num_dests = state.destinations.len();
-                match key {
-                    KeyCode::Esc => { self.exit_modal(); }
-                    KeyCode::Up => cursor_up(&mut state.selected),
-                    KeyCode::Down => cursor_down(&mut state.selected, num_dests),
-                    KeyCode::Enter => {
-                        // Select destination — simulate the burn
-                        if state.selected < num_dests {
-                            let (dest_id, dest_display, dv_cost) =
-                                state.destinations[state.selected].clone();
-                            let from = state.current_location;
-
-                            // Save snapshot for undo
-                            state.snapshots.push((state.rocket.clone(), state.payload_kg, from));
-
-                            // Burn propellant the way the flight will: the
-                            // transfer plus, leaving a surface, the ascent's
-                            // gravity loss; the Isp penalty rides on the burn.
-                            let leg_cost = dv_cost
-                                + crate::flight::ascent_gravity_cost(&state.design, state.payload_kg, from.name());
-                            let _ = state.rocket.burn_sequential(&state.design, leg_cost, from.name());
-                            state.current_location = crate::location::LocationId::of(&dest_id);
-
-                            state.actions.push(PlanAction::Leg {
-                                from,
-                                to: state.current_location,
-                                to_display: dest_display,
-                                dv_cost: leg_cost,
-                            });
-
-                            // Recompute destinations
-                            let remaining_dv = state.rocket.remaining_delta_v(&state.design);
-                            let rocket_mass = state.design.total_mass_kg() + state.payload_kg;
-                            state.destinations = reachable_destinations_multistage(
-                                state.current_location.name(), remaining_dv, rocket_mass,
-                                Some(&state.rocket), Some(&state.design),
-                            );
-                            state.selected = 0;
-                        }
-                    }
-                    KeyCode::Char('d') => {
-                        // Drop payload
-                        if state.payload_kg > 0.0 {
-                            let mass = state.payload_kg;
-                            state.snapshots.push((state.rocket.clone(), state.payload_kg, state.current_location));
-                            state.payload_kg = 0.0;
-                            state.rocket.payload_mass_kg = 0.0;
-                            state.actions.push(PlanAction::DropPayload { mass_dropped: mass });
-
-                            // Recompute destinations with new mass
-                            let remaining_dv = state.rocket.remaining_delta_v(&state.design);
-                            let rocket_mass = state.design.total_mass_kg();
-                            state.destinations = reachable_destinations_multistage(
-                                state.current_location.name(), remaining_dv, rocket_mass,
-                                Some(&state.rocket), Some(&state.design),
-                            );
-                            clamp_cursor(&mut state.selected, state.destinations.len());
-                        }
-                    }
-                    KeyCode::Char('u') => {
-                        // Undo last action
-                        if let Some((prev_rocket, prev_payload, prev_location)) = state.snapshots.pop() {
-                            state.actions.pop();
-                            state.rocket = prev_rocket;
-                            state.payload_kg = prev_payload;
-                            state.rocket.payload_mass_kg = prev_payload;
-                            state.current_location = prev_location;
-
-                            let remaining_dv = state.rocket.remaining_delta_v(&state.design);
-                            let rocket_mass = state.design.total_mass_kg() + state.payload_kg;
-                            state.destinations = reachable_destinations_multistage(
-                                state.current_location.name(), remaining_dv, rocket_mass,
-                                Some(&state.rocket), Some(&state.design),
-                            );
-                            clamp_cursor(&mut state.selected, state.destinations.len());
-                        }
-                    }
-                    _ => {}
-                }
-            }
         }
     }
+}
+
+/// Where a parked spacecraft can get to on what it has left, nearest in
+/// delta-v first: id, display name and cost.
+fn reachable_destinations(sc: &crate::game_state::Spacecraft) -> Vec<(String, String, f64)> {
+    let from = sc.location.name();
+    let remaining_dv = sc.remaining_delta_v();
+    let mut dests: Vec<(String, String, f64)> = DELTA_V_MAP.locations().iter().filter(|l| l.id != from)
+        .filter_map(|l| {
+            let (_, dv) = DELTA_V_MAP.shortest_path_for_rocket_state(from, l.id, &sc.design, &sc.rocket)?;
+            (dv <= remaining_dv).then(|| (l.id.to_string(), l.display_name.to_string(), dv))
+        }).collect();
+    dests.sort_by(|a, b| a.2.total_cmp(&b.2));
+    dests
 }
 
 #[cfg(test)]
@@ -996,7 +858,7 @@ pub(super) mod help_tests {
         assert!(matches!(a.input_mode, InputMode::Help { .. }), "? should open help");
         let text = render(&a, 120, 44);
         assert!(text.contains("Launches tab"), "help should name the current tab");
-        assert!(text.contains("Delta-v planner"), "help should list that tab's keys");
+        assert!(text.contains("Plan a mission"), "help should list that tab's keys");
         assert!(text.contains("Everywhere"), "help should list the global keys");
         assert!(text.contains("Quit"), "global keys should include Quit");
 

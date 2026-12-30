@@ -144,7 +144,7 @@ pub(super) fn draw_engine_editor_modal(
     let footer = if standalone {
         " [↑↓] Move  [←→] Change  [Enter] Edit text  [D] Done  [Esc] Cancel"
     } else {
-        " [↑↓] Move  [←→] Change  [Enter] Edit text  [Esc] Done"
+        " [↑↓] Move  [←→] Change  [Enter] Edit text  [Esc] Back"
     };
     lines.push(Line::from(Span::styled(footer, Style::default().fg(Color::DarkGray))));
 
@@ -263,7 +263,7 @@ pub(super) fn draw_reactor_editor_modal(
     let footer = if matches!(rp.status, ReactorDesignStatus::Proposed { .. }) {
         " [↑↓] Field  [←→] Change  [Enter] Edit text  [D] Done  [Esc] Cancel"
     } else {
-        " [↑↓] Field  [←→] Change  [Enter] Edit text  [Esc] Close"
+        " [↑↓] Field  [←→] Change  [Enter] Edit text  [Esc] Back"
     };
     lines.push(Line::from(Span::styled(
         footer.to_string(),
@@ -410,7 +410,7 @@ pub(super) fn draw_power_editor_modal(
         row += 1;
     }
     lines.push(Line::from(""));
-    lines.push(hint_line("  [↑↓] Navigate  [Space] Add  [+/-] Resize Panel  [X/Del] Remove  [Esc] Done"));
+    lines.push(hint_line("  [↑↓] Navigate  [Space] Add  [+/-] Resize Panel  [X/Del] Remove  [Esc] Back"));
 
     render_modal(frame, area, format!(" Power Editor — {} ", stage_label), lines);
 }

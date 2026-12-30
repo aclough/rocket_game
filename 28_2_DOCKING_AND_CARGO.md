@@ -319,3 +319,21 @@ from Bennu and Eros about as often as landings: 20–100 kg, 1–2 missions,
   a warning and not a fault: the cargo may be the player's own.
 - The launch dialog starts each slot on the contract due soonest that the
   mission can fly, where it used to start empty (28.1).
+
+**Step 5 (the planner goes)** done: both modals, their state and
+`src/ui/planner.rs`. Decisions on the way:
+
+- `[P]` on Launches opens the editor on a new mission with the ready
+  rocket under the cursor and a 1,000 kg payload on it, in the steps. The
+  cursor there does not run over spacecraft, so with no rocket under it
+  the mission is empty; a role can still be started in space.
+- **One rule for leaving, in every editor**: `[D]` saves, and `[Esc]`
+  leaves without saving. The mission editor, which used to save on
+  `[Esc]`, and the rocket designer ask first if something would be lost;
+  a new engine or reactor is too little work to ask about.
+- Panels whose changes are made as they are typed (power, landing, bid
+  rules, a reactor in design, an engine from inside the rocket designer)
+  have nothing to save, and `[Esc]` goes back.
+- Leaving a rocket without saving also undoes edits made from inside it to
+  engines already in design or revision. They used to stay.
+- A new mission saved from Launches is shown on the Missions tab.

@@ -74,17 +74,24 @@ pub fn draw(frame: &mut Frame, app: &App) {
     // opened over itself — its pickers, the power editor, its help, and
     // the engine editor reached from its picker — draws over the
     // designer, not over the tabs behind it.
-    match &app.input_mode {
+    // "Leave without saving?" goes over the editor it asks about.
+    let asking = match &app.input_mode {
+        InputMode::ConfirmLeave { back } => Some(back.as_ref()),
+        _ => None,
+    };
+    match asking.unwrap_or(&app.input_mode) {
         InputMode::RocketDesigner { state, sub } => {
             draw_rocket_designer_full(frame, app, state, size);
-            if !matches!(sub, DesignerSubMode::Main) {
+            if asking.is_some() || !matches!(sub, DesignerSubMode::Main) {
                 draw_modal(frame, app, size);
             }
             return;
         }
         InputMode::ScriptEditor { state } => {
             draw_script_editor(frame, app, state, size);
-            if !matches!(state.sub, crate::ui::EditorSub::Main) {
+            if asking.is_some() {
+                draw_modal(frame, app, size);
+            } else if !matches!(state.sub, crate::ui::EditorSub::Main) {
                 draw_script_editor_sub(frame, state, size);
             }
             return;

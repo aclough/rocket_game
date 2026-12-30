@@ -264,32 +264,25 @@ impl App {
         mut cursor: usize,
     ) {
         use crate::reactor::available_enrichments;
-        use crate::reactor_project::ReactorDesignStatus;
         const ROW_COUNT: usize = 3; // Name, Scale, Enrichment
 
         // If the project disappeared underneath us, bail cleanly.
         let snap = match self.game.player_company.find_reactor_project(project_id) {
-            Some(rp) => (rp.design.name.clone(), rp.design.scale, rp.design.enrichment,
-                         matches!(rp.status, ReactorDesignStatus::Proposed { .. })),
+            Some(rp) => (rp.design.name.clone(), rp.design.scale, rp.design.enrichment),
             None => {
                 self.exit_modal();
                 return;
             }
         };
-        let (_, scale, enrichment, is_proposed) = snap;
+        let (_, scale, enrichment) = snap;
 
         if cursor >= ROW_COUNT { cursor = ROW_COUNT - 1; }
 
         match key {
-            KeyCode::Esc => {
-                // Cancel: drop a draft we created; leave real work
-                // alone. Proposed reactors only ever exist for the
-                // lifetime of the editor session that birthed them.
-                if is_proposed {
-                    self.game.player_company.delete_proposed(ProjectRef::Reactor(project_id));
-                }
-                self.exit_modal();
-            }
+            // Drops a draft we created; leaves real work alone. Proposed
+            // reactors only ever exist for the lifetime of the editor
+            // session that birthed them.
+            KeyCode::Esc => self.leave_editor(InputMode::ReactorEditor { project_id, cursor }),
             KeyCode::Char('d') | KeyCode::Char('D') => {
                 // Done: promote Proposed → InDesign and log the event,
                 // then close. No-op for projects already past Proposed
@@ -393,14 +386,15 @@ impl App {
                     // stays as edited; it commits with the rocket).
                     Some(s) => self.input_mode = InputMode::designer(s),
                     // Standalone: cancel the draft we created.
-                    None => {
-                        self.game.player_company.delete_proposed(ProjectRef::Engine(project_id));
-                        self.exit_modal();
-                    }
+                    None => self.leave_editor(InputMode::EngineEditor { project_id, cursor, state: None }),
                 }
             }
-            // Standalone only: commit the draft to InDesign.
-            KeyCode::Char('d') | KeyCode::Char('D') if state.is_none() => {
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                if let Some(s) = state {
+                    self.input_mode = InputMode::designer(s);
+                    return;
+                }
+                // Standalone: commit the draft to InDesign.
                 if let Some(name) = self.game.player_company.promote_proposed(ProjectRef::Engine(project_id)) {
                     self.game.log(crate::event::GameEvent::project(
                         crate::project::ProjectKind::Engine, name,

@@ -133,6 +133,8 @@ pub enum EditorSub {
 #[derive(Debug, Clone)]
 pub struct ScriptEditorState {
     pub script: MissionScript,
+    /// The script as the editor was opened on it.
+    pub(super) opened: MissionScript,
     /// The saved script being edited; `None` for a new one.
     pub index: Option<usize>,
     pub pane: EditorPane,
@@ -149,7 +151,7 @@ impl ScriptEditorState {
     pub fn new(name: String) -> Self {
         let script = MissionScript { name, roles: Vec::new(), steps: Vec::new(), contracts: Vec::new() };
         ScriptEditorState {
-            script, index: None, pane: EditorPane::Roles, left: 0, step: 0, planning: Vec::new(), sub: EditorSub::Main,
+            opened: script.clone(), script, index: None, pane: EditorPane::Roles, left: 0, step: 0, planning: Vec::new(), sub: EditorSub::Main,
             new_draft: None,
         }
     }
@@ -161,8 +163,36 @@ impl ScriptEditorState {
             let first = state.default_planning(game, role.project);
             state.planning.push(first);
         }
+        state.opened = script.clone();
         state.script = script;
         state
+    }
+
+    /// On a new script with one vehicle in it, off the pad with a
+    /// payload aboard: what is left to write is where it goes.
+    fn one_vehicle(game: &GameState, name: String, project: RocketProjectId, design: &str) -> Self {
+        let mut state = Self::new(name);
+        let role = state.set_role(game, None, project, design, RoleStart::OnPad);
+        state.add_slot(SlotStart::Aboard(role));
+        state.left = role.0;
+        state.pane = EditorPane::Steps;
+        state.opened = state.script.clone();
+        state
+    }
+
+    pub(super) fn changed(&self) -> bool {
+        self.script != self.opened
+    }
+
+    /// A slot for cargo that comes aboard this way, at a mass to plan
+    /// with until the player gives one.
+    fn add_slot(&mut self, start: SlotStart) {
+        let (name, planning_kg) = match start {
+            SlotStart::Aboard(_) => ("Payload", 1_000.0),
+            SlotStart::Collected(_) => ("Sample", 100.0),
+        };
+        self.script.contracts.push(ContractSlot { name: self.unused_name(name), start, planning_kg });
+        self.left = self.left_rows() - 1;
     }
 
     /// A free spacecraft of the design if there is one no other role is
@@ -510,12 +540,7 @@ impl ScriptEditorState {
             }
             PickAction::Plan(role, planning) => self.planning[role.0] = planning,
             PickAction::NewSlot(start) => {
-                let (name, planning_kg) = match start {
-                    SlotStart::Aboard(_) => ("Payload", 1_000.0),
-                    SlotStart::Collected(_) => ("Sample", 100.0),
-                };
-                self.script.contracts.push(ContractSlot { name: self.unused_name(name), start, planning_kg });
-                self.left = self.left_rows() - 1;
+                self.add_slot(start);
                 return self.pick_slot_mass(game, ContractSlotId(self.script.contracts.len() - 1));
             }
             PickAction::SlotMass(slot, kg) => self.script.contracts[slot.0].planning_kg = kg,
@@ -686,7 +711,7 @@ impl ScriptEditorState {
         }
     }
 
-    /// One key, anywhere in the editor but `Esc` on the editor itself.
+    /// One key, anywhere in the editor but `Esc` and `D` on the editor itself.
     fn key(&mut self, game: &GameState, key: KeyCode) -> Option<String> {
         // Out of the state while it is acted on; what stays open goes
         // back.
@@ -729,19 +754,43 @@ impl ScriptEditorState {
 impl App {
     /// The editor on a new script, under a name nothing else has.
     pub(super) fn new_mission_script(&mut self) {
+        let state = Box::new(ScriptEditorState::new(self.unused_mission_name()));
+        self.enter_modal(InputMode::ScriptEditor { state });
+    }
+
+    fn unused_mission_name(&self) -> String {
         let scripts = &self.game.player_company.mission_scripts;
-        let name = (1..).map(|n| format!("Mission {n}")).find(|n| scripts.iter().all(|s| s.name != *n)).expect("numbers do not run out");
-        self.enter_modal(InputMode::ScriptEditor { state: Box::new(ScriptEditorState::new(name)) });
+        (1..).map(|n| format!("Mission {n}")).find(|n| scripts.iter().all(|s| s.name != *n)).expect("numbers do not run out")
+    }
+
+    /// `[P]` in Launches: the editor on a mission for the rocket under
+    /// the cursor, or on an empty one when there is none
+    /// (28_2_DOCKING_AND_CARGO.md §4).
+    pub(super) fn plan_with_selected_rocket(&mut self) {
+        let rockets = self.game.player_company.ready_rockets_in_display_order();
+        let Some(rocket) = rockets.get(self.selected_item) else { return self.new_mission_script() };
+        let state = ScriptEditorState::one_vehicle(
+            &self.game, self.unused_mission_name(), rocket.rocket_project_id, &rocket.rocket_name,
+        );
+        self.enter_modal(InputMode::ScriptEditor { state: Box::new(state) });
     }
 
     pub(super) fn handle_script_editor_key(&mut self, key: KeyCode) {
         self.status_message = None;
         let InputMode::ScriptEditor { state } = &mut self.input_mode else { return };
-        if key == KeyCode::Esc && matches!(state.sub, EditorSub::Main) {
-            let state = state.clone();
-            self.exit_modal();
-            self.save_script(*state);
-            return;
+        if matches!(state.sub, EditorSub::Main) {
+            match key {
+                KeyCode::Esc => {
+                    let state = state.clone();
+                    return self.leave_editor(InputMode::ScriptEditor { state });
+                }
+                KeyCode::Char('d' | 'D') => {
+                    let state = state.clone();
+                    self.exit_modal();
+                    return self.save_script(*state);
+                }
+                _ => {}
+            }
         }
         // The keys that reach past the script, to the design of the
         // role under the cursor.
@@ -764,8 +813,9 @@ impl App {
         }
     }
 
-    /// Leaving the editor keeps the script; a new one nothing was put
-    /// in is dropped. So is a draft no script ended up using.
+    /// `[D]` keeps the script, and shows it on the Missions tab; one
+    /// with nobody in it is dropped. So is a draft no script ended up
+    /// using.
     fn save_script(&mut self, state: ScriptEditorState) {
         let scripts = &mut self.game.player_company.mission_scripts;
         match state.index {
@@ -774,6 +824,8 @@ impl App {
             None => {
                 scripts.push(state.script);
                 self.selected_item = scripts.len() - 1;
+                // It may have been begun on the Launches tab.
+                self.active_tab = Tab::Missions;
             }
         }
         self.content_scroll = 0;
@@ -872,7 +924,7 @@ mod tests {
                 assert!(screen.contains(text), "{text} missing at {w}:\n{screen}");
             }
         }
-        type_keys(&mut app, "⎋");
+        type_keys(&mut app, "d");
         assert!(matches!(app.input_mode, InputMode::Normal));
         assert_eq!(app.game.player_company.mission_scripts, vec![wanted]);
 
@@ -882,6 +934,57 @@ mod tests {
         }
         assert_eq!(app.game.mission_runs[0].state, crate::mission::RunState::Done);
         assert!(app.game.player_company.active_contracts.is_empty(), "delivered");
+    }
+
+    /// `[P]` in Launches takes the rocket under the cursor, and the
+    /// mission is kept only if it is saved.
+    #[test]
+    fn a_ready_rocket_is_planned_with_from_launches() {
+        let mut app = app(tug_and_comsat().0);
+        app.active_tab = Tab::Launches;
+        let rocket = app.game.player_company.ready_rockets_in_display_order()[0].clone();
+
+        // Looked at and left: nothing is kept or asked.
+        type_keys(&mut app, "p⎋");
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.game.player_company.mission_scripts.is_empty());
+        assert_eq!(app.active_tab, Tab::Launches);
+
+        type_keys(&mut app, "p");
+        assert_eq!(state(&app).script.roles[0].project, rocket.rocket_project_id);
+        assert_eq!(state(&app).script.contracts[0].start, SlotStart::Aboard(RoleId(0)));
+        type_keys(&mut app, "af");
+        choose(&mut app, "Low Earth Orbit");
+        type_keys(&mut app, "av");
+        choose(&mut app, "Payload");
+        let screen = render(&app, 80, 24);
+        assert!(screen.contains("Deliver  Payload") && screen.contains("[D] Done"), "{screen}");
+
+        // With something to lose it asks, and any key but Y goes back.
+        type_keys(&mut app, "⎋");
+        assert!(render(&app, 80, 24).contains("Leave without saving?"));
+        type_keys(&mut app, "n");
+        assert_eq!(state(&app).script.steps.len(), 2);
+        type_keys(&mut app, "⎋y");
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.game.player_company.mission_scripts.is_empty());
+
+        // Saved, it is there on the Missions tab.
+        type_keys(&mut app, "paf");
+        choose(&mut app, "Low Earth Orbit");
+        type_keys(&mut app, "d");
+        assert_eq!((app.active_tab, app.selected_item), (Tab::Missions, 0));
+        assert_eq!(app.game.player_company.mission_scripts.len(), 1);
+
+        // A change to a saved one can be dropped too.
+        type_keys(&mut app, "⏎x⎋y");
+        assert_eq!(app.game.player_company.mission_scripts[0].steps.len(), 1);
+
+        // No rocket to take: an empty mission.
+        app.active_tab = Tab::Launches;
+        app.game.player_company.manufacturing.inventory.rockets.clear();
+        type_keys(&mut app, "p");
+        assert!(state(&app).script.roles.is_empty());
     }
 
     /// The choices for a step are what can be done at that line, not at
@@ -968,7 +1071,7 @@ mod tests {
         assert!(matches!(state(&app).sub, EditorSub::Text { .. }), "no days is refused");
         type_keys(&mut app, "12⏎");
         assert_eq!(state(&app).script.steps[1], Step::Wait { days: 12 });
-        type_keys(&mut app, "x⎋");
+        type_keys(&mut app, "xd");
         assert_eq!(app.game.player_company.mission_scripts, vec![script], "saved over itself");
     }
 

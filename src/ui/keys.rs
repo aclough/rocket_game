@@ -165,7 +165,7 @@ const LAUNCHES: &[KeyBinding] = &[
     on_item("C", None, "Collect cargo with a spacecraft that is where it is found"),
     on_item("T", None, "Transfer cargo between docked spacecraft, or put it off"),
     always("R", None, "Retrofit every stale rocket and engine on the shelf"),
-    always("P", None, "Delta-v planner"),
+    always("P", None, "Plan a mission, on the selected rocket if there is one"),
     on_item("Enter", None, "On a mission: its steps, and where everything is"),
     on_item("X", None, "Clear a mission that is complete or stopped"),
 ];
@@ -202,21 +202,21 @@ pub const ROCKET_DESIGNER: &[KeyBinding] = &[
     always("L", None, "Choose the launch site"),
     always("M", None, "Choose the mission destination"),
     always("D", Some("[D] Done"), "Done — commit the design"),
-    always("Esc", Some("[Esc] Cancel"), "Cancel and discard"),
+    always("Esc", Some("[Esc] Cancel"), "Leave without saving (asks first if anything changed)"),
 ];
 
 /// Keys inside the full-screen mission script editor. The footer
 /// carries those of the pane the cursor is in.
 pub const SCRIPT_ROLES: &[KeyBinding] = &[
-    always("A", Some("[A] Role"), "Roles: add one, on any design or a new one"),
+    always("A", Some("[A] Add"), "Roles: add one, on any design or a new one"),
     always("C", Some("[C] Cargo"), "Roles: add a slot for a contract's cargo"),
-    on_item("Enter", Some("[Enter] Change"), "Roles: change the design, or the slot's planning mass"),
+    on_item("Enter", Some("[Enter] Set"), "Roles: change the design, or the slot's planning mass"),
     on_item("S", Some("[S] Start"), "Roles: change how it starts"),
     on_item("E", Some("[E] Edit"), "Roles: edit its design, while that is a draft"),
     on_item("G", Some("[G] Research"), "Roles: send its draft to be researched on the Rockets tab"),
     on_item("P", None, "Roles: the spacecraft its margins assume, if in space"),
     on_item("R", None, "Roles: rename"),
-    on_item("X", Some("[X] Remove"), "Roles: remove, if nothing uses it"),
+    on_item("X", Some("[X] Rem"), "Roles: remove, if nothing uses it"),
 ];
 
 pub const SCRIPT_STEPS: &[KeyBinding] = &[
@@ -228,7 +228,8 @@ pub const SCRIPT_STEPS: &[KeyBinding] = &[
 pub const SCRIPT_EDITOR: &[KeyBinding] = &[
     always("← →", Some("[←→] Pane"), "Move between the roles and the steps"),
     always("N", Some("[N] Name"), "Name the mission"),
-    always("Esc", Some("[Esc] Save"), "Save the script and leave"),
+    always("D", Some("[D] Done"), "Done — save the mission and leave"),
+    always("Esc", Some("[Esc] Cancel"), "Leave without saving (asks first if anything changed)"),
 ];
 
 /// Tab-specific keys. Overview, Finance, and Events are read-only

@@ -267,10 +267,8 @@ impl App {
                         "Can't modify while revising — finish flaws first".into());
                     return;
                 }
-                let state = Box::new(RocketDesignerState::from_existing(
-                    project, &self.game.player_company,
-                ));
-                self.enter_modal(InputMode::designer(state));
+                let state = RocketDesignerState::from_existing(project, &self.game.player_company);
+                self.enter_modal(self.designer_on(state));
             }
             (ProjectKind::Rocket, KeyCode::Char('V')) => {
                 // A variant of the selected project (26_1_VARIANTS.md):
@@ -282,8 +280,8 @@ impl App {
                     self.status_message = Some("A variant needs a complete design to inherit from".into());
                     return;
                 }
-                let state = Box::new(RocketDesignerState::variant_of(project, &self.game.player_company));
-                self.enter_modal(InputMode::designer(state));
+                let state = RocketDesignerState::variant_of(project, &self.game.player_company);
+                self.enter_modal(self.designer_on(state));
             }
             (ProjectKind::Rocket, KeyCode::Char('m')) if index.is_some() => {
                 // Cycle auto-build target: 0 → 1 → 2 → 3 → 0
@@ -518,34 +516,7 @@ impl App {
                     candidates, selected: 0,
                 });
             }
-            KeyCode::Char('p') | KeyCode::Char('P') => {
-                // Open delta-v planner setup
-                let eligible: Vec<usize> = self.game.player_company.rocket_projects.iter()
-                    .enumerate()
-                    .filter(|(_, rp)| matches!(rp.status, RocketDesignStatus::Testing { .. })
-                        && !rp.retired)
-                    .map(|(i, _)| i)
-                    .collect();
-                if eligible.is_empty() {
-                    self.status_message = Some("No rocket design available".into());
-                    return;
-                }
-                let locations: Vec<(&'static str, &'static str)> = DELTA_V_MAP.locations().iter()
-                    .map(|loc| (loc.id, loc.display_name))
-                    .collect();
-                // Default to earth_surface
-                let default_loc = locations.iter().position(|(id, _)| *id == "earth_surface").unwrap_or(0);
-                self.enter_modal(InputMode::PlannerSetup {
-                    state: Box::new(PlannerSetupState {
-                        eligible_projects: eligible,
-                        selected_project: 0,
-                        locations,
-                        selected_location: default_loc,
-                        payload_buffer: "0".into(),
-                        active_field: PlannerSetupField::Design,
-                    }),
-                });
-            }
+            KeyCode::Char('p') | KeyCode::Char('P') => self.plan_with_selected_rocket(),
             KeyCode::Char('l') | KeyCode::Char('L') | KeyCode::Enter
             | KeyCode::Char('k') | KeyCode::Char('K') => {
                 // 'k'/'K' = keep: the carrier becomes a Spacecraft at the

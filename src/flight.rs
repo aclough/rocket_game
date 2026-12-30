@@ -435,7 +435,7 @@ impl Flight {
 /// pays it here, on the departing leg, so what reaches orbit is what the
 /// planner budgeted and the stranding thresholds mean what they say.
 /// Judged on the design as built, like the planner's own charge.
-pub fn ascent_gravity_cost(design: &RocketDesign, payload_mass_kg: f64, from: &str) -> f64 {
+fn ascent_gravity_cost(design: &RocketDesign, payload_mass_kg: f64, from: &str) -> f64 {
     if DELTA_V_MAP.surface_properties(from).is_none() {
         return 0.0;
     }
