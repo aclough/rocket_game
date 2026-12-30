@@ -383,3 +383,68 @@ fn the_designer_headings_sit_over_their_columns() {
         .unwrap_or_else(|| panic!("TWR heading over the TWR figure: {header:?} / {row:?}"));
     assert!(twr.1.parse::<f64>().is_ok(), "a ratio under TWR: {:?}", twr.1);
 }
+
+/// Wherever the cursor is in a list too long for its dialog, the entry
+/// under it is on screen, and so are the keys.
+#[test]
+fn long_lists_follow_the_cursor() {
+    let mut app = rich_app();
+    let first = app.game.spacecraft[0].clone();
+    for i in 0..30 {
+        app.game.spacecraft.push(crate::game_state::Spacecraft {
+            id: crate::game_state::SpacecraftId(1_000 + i), name: format!("Craft-{i:02}"), ..first.clone()
+        });
+    }
+    let n = app.game.spacecraft.len();
+    let destinations: Vec<(String, String, f64)> = (0..n)
+        .map(|i| (format!("d{i}"), app.game.spacecraft[i].name.clone(), 100.0)).collect();
+    let all: Vec<usize> = (0..n).collect();
+    for selected in [0, n / 2, n - 1] {
+        let name = app.game.spacecraft[selected].name.clone();
+        let modes = [
+            ("fly", InputMode::FlySelectSpacecraft { selected }),
+            ("fly to", InputMode::FlySelectDestination {
+                spacecraft_index: 0, destinations: destinations.clone(), remaining_dv: 5_000.0, selected,
+            }),
+            ("dock", InputMode::DockSelectSmall { selected }),
+            ("dock onto", InputMode::DockSelectLarge { small_idx: 0, candidates: all.clone(), selected }),
+            ("undock from", InputMode::UndockSelectCarrier { candidates: all.clone(), selected }),
+        ];
+        for (what, mode) in modes {
+            app.input_mode = mode;
+            for (w, h) in [(80, 24), (120, 40)] {
+                let screen = render(&app, w, h);
+                assert!(screen.lines().any(|l| l.contains("▶") && l.contains(&name)), "{what} {name} at {h}:\n{screen}");
+                assert!(screen.contains("[Esc] Cancel"), "{what} at {h}:\n{screen}");
+            }
+        }
+    }
+}
+
+/// The Launches tab goes down with its cursor, and by the page to what
+/// is below it.
+#[test]
+fn the_launches_tab_scrolls() {
+    let mut app = rich_app();
+    app.active_tab = Tab::Launches;
+    app.focused_pane = crate::ui::FocusedPane::Content;
+    let rocket = app.game.player_company.manufacturing.inventory.rockets[0].clone();
+    for i in 0..30 {
+        app.game.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+            item_id: crate::manufacturing::InventoryItemId(10_000 + i), ..rocket.clone()
+        });
+    }
+    let marked = |app: &App| render(app, 80, 24).lines().any(|l| l.contains("▶ "));
+    assert!(!render(&app, 80, 24).contains("Launch History"));
+    for _ in 0..30 {
+        app.handle_key(KeyCode::Down);
+        assert!(marked(&app), "row {} is off the screen", app.selected_item);
+    }
+    for _ in 0..20 {
+        app.handle_key(KeyCode::PageDown);
+    }
+    let screen = render(&app, 80, 24);
+    assert!(!screen.contains("[PgDn] more"), "{screen}");
+    app.handle_key(KeyCode::Up);
+    assert!(marked(&app), "moving the cursor comes back to it");
+}

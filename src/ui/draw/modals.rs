@@ -315,15 +315,16 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
         }
         InputMode::SelectThirdParty { selected } => {
             let catalog = &app.game.player_company.third_party_catalog;
-            let mut lines = vec![
+            let head = vec![
                 Line::from("  Available third-party engines:"),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, entry) in catalog.iter().enumerate() {
                 let marker = if i == *selected { "▶" } else { " " };
                 let style = selected_style(i == *selected);
                 let bells = BellFigures::of_engine(&entry.design);
-                lines.push(Line::from(Span::styled(
+                let mut lines = vec![Line::from(Span::styled(
                     format!(
                         "  {} {}  {}  {}  {}/unit",
                         marker,
@@ -333,7 +334,7 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                         format_money(entry.purchase_cost_per_unit),
                     ),
                     style,
-                )));
+                ))];
                 if let Some(role) = entry.role {
                     lines.push(hint_line(format!("      {} · flaws cannot be revised, only flown out", role.label())));
                 }
@@ -341,8 +342,9 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 if let Some(legacy) = &entry.legacy {
                     lines.push(hint_line(format!("      legacy: {}", legacy)));
                 }
+                entries.push(lines);
             }
-            render_modal(frame, modal_area, " Contract Third-Party Engine ", lines);
+            render_list_modal(frame, modal_area, " Contract Third-Party Engine ", head, entries, *selected, list_foot("Contract"));
         }
         InputMode::ReportNote { buffer, .. } => {
             let width = modal_area.width.saturating_sub(6) as usize;
@@ -824,40 +826,40 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             render_modal(frame, modal_area, " Landing Result ", lines);
         }
         InputMode::FlySelectSpacecraft { selected } => {
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from("  Select spacecraft:"),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, sc) in app.game.spacecraft.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 let dv = sc.remaining_delta_v();
-                lines.push(Line::from(vec![
+                entries.push(vec![Line::from(vec![
                     Span::styled(format!("{}{}", marker, sc.name), style),
                     Span::styled(
                         format!("  @ {}  Δv: {}", sc.location, format_dv(dv)),
                         Style::default().fg(Color::DarkGray),
                     ),
-                ]));
+                ])]);
             }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Select  [Esc] Cancel"));
-            render_modal(frame, modal_area, " Fly Spacecraft ", lines);
+            render_list_modal(frame, modal_area, " Fly Spacecraft ", head, entries, *selected, list_foot("Select"));
         }
         InputMode::FlySelectDestination { destinations, remaining_dv, selected, .. } => {
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from(format!("  Remaining Δv: {}", format_dv(*remaining_dv))),
                 Line::from(""),
                 Line::from("  Select destination:"),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, (_, display_name, dv_cost)) in destinations.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 let dv_after = remaining_dv - dv_cost;
-                lines.push(Line::from(vec![
+                entries.push(vec![Line::from(vec![
                     Span::styled(
                         format!("{}{}", marker, display_name),
                         style,
@@ -874,65 +876,58 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                             Style::default().fg(Color::DarkGray)
                         },
                     ),
-                ]));
+                ])]);
             }
-            render_modal(frame, modal_area, " Fly Spacecraft ", lines);
+            render_list_modal(frame, modal_area, " Fly Spacecraft ", head, entries, *selected, list_foot("Fly"));
         }
         InputMode::DockSelectSmall { selected } => {
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from("  Pick spacecraft to dock onto another:"),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, sc) in app.game.spacecraft.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 let loc = contract::destination_display_name(sc.location.name());
-                lines.push(Line::from(Span::styled(
+                entries.push(vec![Line::from(Span::styled(
                     format!("{}{}  @ {}{}", marker, sc.name, loc, port_note(sc)),
                     style,
-                )));
+                ))]);
             }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Select  [Esc] Cancel"));
-            render_modal(frame, modal_area, " Dock — Pick Spacecraft ", lines);
+            render_list_modal(frame, modal_area, " Dock — Pick Spacecraft ", head, entries, *selected, list_foot("Select"));
         }
         InputMode::DockSelectLarge { small_idx, candidates, selected } => {
             let small_name = &app.game.spacecraft[*small_idx].name;
             let small_loc = contract::destination_display_name(
                 app.game.spacecraft[*small_idx].location.name());
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from(format!("  Dock {} onto … (at {})", small_name, small_loc)),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, &cand) in candidates.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 let sc = &app.game.spacecraft[cand];
-                lines.push(Line::from(Span::styled(
+                entries.push(vec![Line::from(Span::styled(
                     format!("{}{}{}", marker, sc.name, port_note(sc)),
                     style,
-                )));
+                ))]);
             }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Confirm  [Esc] Cancel"));
-            render_modal(frame, modal_area, " Dock — Pick Carrier ", lines);
+            render_list_modal(frame, modal_area, " Dock — Pick Carrier ", head, entries, *selected, list_foot("Confirm"));
         }
         InputMode::CargoPick { title, rows, selected } => {
             // Whole sentences: wider than the other lists.
             let modal_area = centered_rect(88, 60, area);
             frame.render_widget(Clear, modal_area);
-            let mut lines = vec![Line::from("")];
-            let shown = modal_area.height.saturating_sub(5) as usize;
-            let first = (selected + 1).saturating_sub(shown);
-            for (i, row) in rows.iter().enumerate().skip(first).take(shown) {
+            let entries = rows.iter().enumerate().map(|(i, row)| {
                 let marker = if i == *selected { " ▶ " } else { "   " };
-                lines.push(Line::from(Span::styled(format!("{marker}{}", row.label), selected_style(i == *selected))));
-            }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Do it  [Esc] Cancel"));
-            render_modal(frame, modal_area, format!(" {title} "), lines);
+                vec![Line::from(Span::styled(format!("{marker}{}", row.label), selected_style(i == *selected)))]
+            }).collect();
+            render_list_modal(frame, modal_area, format!(" {title} "), vec![Line::from("")], entries, *selected, list_foot("Do it"));
         }
         InputMode::CargoMass { spacecraft, kind, buffer } => {
             let sc = &app.game.spacecraft[*spacecraft];
@@ -947,45 +942,43 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             ]);
         }
         InputMode::UndockSelectCarrier { candidates, selected } => {
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from("  Pick carrier to undock from:"),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, &cand) in candidates.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 let sc = &app.game.spacecraft[cand];
                 let loc = contract::destination_display_name(sc.location.name());
-                lines.push(Line::from(Span::styled(
+                entries.push(vec![Line::from(Span::styled(
                     format!("{}{}  @ {}", marker, sc.name, loc),
                     style,
-                )));
+                ))]);
             }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Select  [Esc] Cancel"));
-            render_modal(frame, modal_area, " Undock — Pick Carrier ", lines);
+            render_list_modal(frame, modal_area, " Undock — Pick Carrier ", head, entries, *selected, list_foot("Select"));
         }
         InputMode::UndockSelectPayload { carrier_idx, payload_indices, selected } => {
             let carrier = &app.game.spacecraft[*carrier_idx];
-            let mut lines = vec![
+            let head = vec![
                 Line::from(""),
                 Line::from(format!("  Undock from {}:", carrier.name)),
                 Line::from(""),
             ];
+            let mut entries = Vec::new();
             for (i, &pi) in payload_indices.iter().enumerate() {
                 let marker = if i == *selected { " ▶ " } else { "   " };
                 let style = selected_style(i == *selected);
                 if let crate::flight::Payload::Spacecraft { name, .. } = &carrier.payloads[pi] {
-                    lines.push(Line::from(Span::styled(
+                    entries.push(vec![Line::from(Span::styled(
                         format!("{}{}", marker, name),
                         style,
-                    )));
+                    ))]);
                 }
             }
-            lines.push(Line::from(""));
-            lines.push(hint_line("  [Enter] Confirm  [Esc] Cancel"));
-            render_modal(frame, modal_area, " Undock — Pick Payload ", lines);
+            render_list_modal(frame, modal_area, " Undock — Pick Payload ", head, entries, *selected, list_foot("Confirm"));
         }
         InputMode::RocketDesigner { state, sub } => match sub {
             DesignerSubMode::Main => {}
@@ -1020,25 +1013,19 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                     crate::ui::LocationPickerTarget::MissionDestination => " Pick Mission Destination ",
                     crate::ui::LocationPickerTarget::LandingSite { .. } => " Pick Landing Site ",
                 };
-                let mut lines = vec![Line::from("")];
-                // Visible window around the selected entry so long lists scroll.
-                let modal_inner_h = modal_area.height.saturating_sub(4) as usize;
-                let window = modal_inner_h.max(5);
-                let start = selected.saturating_sub(window / 2).min(locations.len().saturating_sub(window));
-                for (i, (_id, name)) in locations.iter().enumerate().skip(start).take(window) {
+                let entries = locations.iter().enumerate().map(|(i, (_id, name))| {
                     let marker = if i == *selected { " ▶ " } else { "   " };
-                    let style = selected_style(i == *selected);
-                    lines.push(Line::from(Span::styled(
-                        format!("{}{}", marker, name),
-                        style,
-                    )));
-                }
-                lines.push(Line::from(""));
-                lines.push(hint_line("  [↑↓] Move  [Enter] Confirm  [Esc] Cancel"));
-                render_modal(frame, modal_area, title, lines);
+                    vec![Line::from(Span::styled(format!("{marker}{name}"), selected_style(i == *selected)))]
+                }).collect();
+                render_list_modal(frame, modal_area, title, vec![Line::from("")], entries, *selected, list_foot("Confirm"));
             }
         },
     }
+}
+
+/// The keys under a list dialog; `verb` is what Enter does.
+fn list_foot(verb: &str) -> Vec<Line<'static>> {
+    vec![Line::from(""), hint_line(format!("  [↑↓] Select  [Enter] {verb}  [Esc] Cancel"))]
 }
 
 /// "Are you sure?" before retiring a design.

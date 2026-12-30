@@ -500,7 +500,7 @@ pub(super) fn draw_rocket_pick_engine_modal(
 ) {
     let engines = app.available_engines(state);
 
-    let mut lines = vec![
+    let head = vec![
         Line::from(format!("  Rocket: {}    Stages: {}", state.rocket_name, state.stage_groups.len())),
         Line::from(""),
         Line::from("  Select engine:"),
@@ -525,6 +525,7 @@ pub(super) fn draw_rocket_pick_engine_modal(
         }
     };
 
+    let mut entries = Vec::new();
     for (i, (source, design)) in engines.iter().enumerate() {
         let marker = if i == selected { "▶" } else { " " };
         let tag = status_tag(source);
@@ -538,14 +539,15 @@ pub(super) fn draw_rocket_pick_engine_modal(
                 .unwrap_or_else(|| BellFigures::of_engine(design)),
             _ => BellFigures::of_engine(design),
         };
-        lines.push(Line::from(Span::styled(
+        entries.push(vec![Line::from(Span::styled(
             format!("  {} {}{}  {}  {}  {}",
                 marker, design.name, tag,
                 bells.thrust(), bells.isp(), bells.mass()),
             style,
-        )));
+        ))]);
     }
-    lines.push(hint_line("    Isp / thrust / mass: sea-level bell at the pad / vacuum bell in vacuum"));
+    // Under the last engine, in the entry of the row it stands above.
+    let mut last = vec![hint_line("    Isp / thrust / mass: sea-level bell at the pad / vacuum bell in vacuum")];
 
     // "Design new engine" sentinel row — picking it opens the standard
     // engine-design wizard and returns to the rocket designer after.
@@ -556,16 +558,16 @@ pub(super) fn draw_rocket_pick_engine_modal(
     } else {
         Style::default().fg(Color::Cyan)
     };
-    lines.push(Line::from(Span::styled(
+    last.push(Line::from(Span::styled(
         format!("  {} + Design new engine…", marker),
         style,
     )));
+    entries.push(last);
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    let foot = vec![Line::from(""), Line::from(Span::styled(
         "  [Enter] Select  [E] Edit  [Esc] Back",
         Style::default().fg(Color::Cyan),
-    )));
+    ))];
 
-    render_modal(frame, area, " Pick Engine ", lines);
+    render_list_modal(frame, area, " Pick Engine ", head, entries, selected, foot);
 }

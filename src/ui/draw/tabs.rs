@@ -652,11 +652,19 @@ fn stale_note(game: &crate::game_state::GameState, r: &crate::manufacturing::Inv
     }
 }
 
-pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
+/// How many lines the Launches tab has, for scrolling through them.
+pub(in crate::ui) fn launches_line_count(app: &App) -> usize {
+    launches_lines(app).0.len()
+}
+
+/// The Launches tab, and which line of it the cursor is on.
+fn launches_lines(app: &App) -> (Vec<Line<'static>>, usize) {
     let game = &app.game;
     let rockets = game.player_company.ready_rockets_in_display_order();
 
     let mut lines = vec![];
+    // The line the cursor is on, to be kept on screen.
+    let mut cursor_line = 0;
 
     // Show inventory rockets ready for launch
     lines.push(Line::from(Span::styled(
@@ -668,6 +676,9 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
         lines.push(Line::from("  (no rockets in inventory)"));
     } else {
         for (i, r) in rockets.iter().enumerate() {
+            if i == app.selected_item {
+                cursor_line = lines.len();
+            }
             let marker = if i == app.selected_item { "▶ " } else { "  " };
             let style = if i == app.selected_item {
                 Style::default().fg(Color::Yellow)
@@ -693,6 +704,9 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
 
     lines.push(Line::from(""));
 
+    if let Some(run) = app.selected_mission_run() {
+        cursor_line = lines.len() + 1 + run; // under the heading
+    }
     lines.extend(mission_run_lines(app));
 
     // In-flight rockets
@@ -936,14 +950,25 @@ pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border
         }
     }
 
+    (lines, cursor_line)
+}
+
+pub(super) fn draw_launches_tab(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
+    let (lines, cursor_line) = launches_lines(app);
+    // Down to the cursor, and on from there by the page.
+    let shown = area.height.saturating_sub(2) as usize;
+    let over = lines.len().saturating_sub(shown);
+    let scroll = ((cursor_line + 1).saturating_sub(shown) + app.content_scroll).min(over);
+    let more = if scroll < over { " [PgDn] more " } else { "" };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
+        .title_bottom(more)
         // The tab's name is in the sidebar too; the keys are not.
         .title(format!(
             "{} [L]aunch [K]eep [F]ly [D]ock [U]ndock [C]ollect [T]ransfer [P]lan ", if area.width >= 80 { " Launches" } else { "" },
         ));
-    let paragraph = Paragraph::new(lines).block(block);
+    let paragraph = Paragraph::new(lines).scroll((scroll as u16, 0)).block(block);
     frame.render_widget(paragraph, area);
 }
 

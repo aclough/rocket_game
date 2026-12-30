@@ -21,6 +21,20 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, title: impl Into<Strin
     frame.render_widget(Paragraph::new(lines).block(modal_block(title)), area);
 }
 
+/// A dialog around a list, scrolled so that the selected entry is on
+/// screen between `head` and `foot`. An entry may take several lines.
+pub(super) fn render_list_modal(
+    frame: &mut Frame, area: Rect, title: impl Into<String>,
+    head: Vec<Line<'static>>, entries: Vec<Vec<Line<'static>>>, selected: usize, foot: Vec<Line<'static>>,
+) {
+    let room = (area.height.saturating_sub(2) as usize).saturating_sub(head.len() + foot.len()).max(1);
+    let end: usize = entries.iter().take(selected + 1).map(|e| e.len()).sum();
+    let mut lines = head;
+    lines.extend(entries.into_iter().flatten().skip(end.saturating_sub(room)).take(room));
+    lines.extend(foot);
+    render_modal(frame, area, title, lines);
+}
+
 /// How a list row reads when the cursor is on it: bold in the accent.
 /// Selection in the contracts table is a background instead, because
 /// there the foreground already carries readiness; modal rows carry

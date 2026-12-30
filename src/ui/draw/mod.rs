@@ -20,6 +20,7 @@ use format::*;
 use missions::*;
 use modals::*;
 use tabs::*;
+pub(super) use tabs::launches_line_count;
 use widgets::*;
 
 #[cfg(test)]

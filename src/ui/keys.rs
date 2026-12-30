@@ -168,6 +168,7 @@ const LAUNCHES: &[KeyBinding] = &[
     always("P", None, "Plan a mission, on the selected rocket if there is one"),
     on_item("Enter", None, "On a mission: its steps, and where everything is"),
     on_item("X", None, "Clear a mission that is complete or stopped"),
+    always("PgUp PgDn", None, "Scroll down to the flights, spacecraft and history"),
 ];
 
 const MISSIONS: &[KeyBinding] = &[

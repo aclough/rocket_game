@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Lines `PgDn` moves the Launches tab.
+const LAUNCHES_PAGE: usize = 8;
+
 impl App {
     /// Assemble the launch manifest from the user's checks and submit it.
     /// All picked contracts must share a destination; the destination of
@@ -459,6 +462,19 @@ impl App {
     }
 
     pub(super) fn handle_launches_key(&mut self, key: KeyCode) {
+        match key {
+            // The pane stops it at the end.
+            KeyCode::PageDown => {
+                let last = draw::launches_line_count(self).saturating_sub(LAUNCHES_PAGE);
+                self.content_scroll = (self.content_scroll + LAUNCHES_PAGE).min(last);
+                return;
+            }
+            KeyCode::PageUp => {
+                self.content_scroll = self.content_scroll.saturating_sub(LAUNCHES_PAGE);
+                return;
+            }
+            _ => {}
+        }
         if let Some(run) = self.selected_mission_run() {
             if self.handle_mission_run_key(run, key) {
                 return;
