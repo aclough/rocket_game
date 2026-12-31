@@ -220,6 +220,9 @@ impl Company {
         }
 
         let rocket_name = rp.design.name.clone();
+        let design_labels: Vec<Vec<String>> = rp.design.stage_groups.iter().enumerate()
+            .map(|(gi, group)| (0..group.len()).map(|si| rp.design.stage_label(gi, si)).collect())
+            .collect();
         let rocket_project_id = rp.project_id;
         let design_id = rp.design.id;
         let build_time_multiplier = rp.build_time_multiplier;
@@ -330,13 +333,7 @@ impl Company {
 
                 // Queue stage build order
                 let order_id = self.manufacturing.next_order_id.mint();
-                let stage_label = if group.len() == 1 {
-                    format!("{}", gi + 1)
-                } else {
-                    let suffix = (b'a' + si as u8) as char;
-                    format!("{}{}", gi + 1, suffix)
-                };
-                let stage_name = format!("{} S{}", rocket_name, stage_label);
+                let stage_name = format!("{} {}", rocket_name, design_labels[gi][si]);
                 let order = ManufacturingOrder::new_stage(
                     order_id,
                     rocket_project_id,
@@ -463,7 +460,7 @@ impl Company {
             if !matches!(self.rocket_projects[index].status, crate::rocket_project::RocketDesignStatus::Testing { .. }) {
                 continue;
             }
-            // Flown boosters go to the shop before anything new is
+            // Flown stages go to the shop before anything new is
             // ordered, so the build that follows counts on them.
             events.extend(self.refurbish_flown_stages(Some(project_id), balance_cfg));
             let current = self.manufacturing.inventory.rocket_count(project_id) as u32

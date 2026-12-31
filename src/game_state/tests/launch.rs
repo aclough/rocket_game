@@ -525,7 +525,7 @@ fn a_return_contract_pays_on_landing() {
 fn canopies_bring_a_capsule_down() {
     use crate::launch::LandingOutcome;
     use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
-    let run = |from: &str, to: &str, kind: RecoveryKind, burn_and_legs: bool| -> GameState {
+    let run = |from: &str, to: &str, kind: RecoveryKind, burn_and_legs: bool, flaws: Vec<crate::flaw::Flaw>| -> GameState {
         let mut gs = GameState::new("Test".into(), 1);
         let (design, engine_projects) = make_three_stage_design();
         gs.player_company.engine_projects = engine_projects;
@@ -552,7 +552,7 @@ fn canopies_bring_a_capsule_down() {
         gs.spacecraft.push(crate::game_state::Spacecraft {
             id: crate::game_state::SpacecraftId(1), name: "Capsule".into(), rocket, design,
             location: crate::location::LocationId::of(from), rocket_project_id: RocketProjectId(1),
-            payloads: Vec::new(), rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
+            payloads: Vec::new(), rocket_flaws: flaws, stage_engine_flaws: Vec::new(),
         });
         gs.fly_spacecraft(0, to);
         assert_eq!(gs.active_flights.len(), 1, "the way down is a targeting burn");
@@ -566,16 +566,28 @@ fn canopies_bring_a_capsule_down() {
         gs
     };
 
-    let gs = run("leo", "earth_surface", RecoveryKind::Parachutes, false);
+    let gs = run("leo", "earth_surface", RecoveryKind::Parachutes, false, vec![]);
     let last = gs.player_company.landing_history.last().expect("a landing record");
     assert_eq!(last.outcome, LandingOutcome::Landed, "{:?}", last.outcome);
-    assert_eq!(gs.spacecraft.len(), 1, "parked on the surface");
+    // Home in one piece: off the fleet and onto the shelf
+    // (29_SPACECRAFT_UI.md §4b). It launched before costs were kept.
+    let shelved = |gs: &GameState| {
+        assert!(gs.spacecraft.is_empty());
+        let [stage] = &gs.player_company.manufacturing.inventory.stages[..] else { panic!("one stage") };
+        assert!(stage.build_cost > 0.0, "the whole of what the design costs");
+        (stage.stage_name.clone(), stage.flights, stage.condition)
+    };
+    assert_eq!(shelved(&gs), ("Capsule S1".into(), 1, crate::manufacturing::StageCondition::Flown));
+    assert_eq!(gs.player_company.rocket_projects[0].design.stage_groups[0][0].landings, 1);
+    let rough = certain_flaw(1, crate::flaw::FlawPhase::Descent, 0, crate::flaw::FlawConsequence::PerformanceDegradation(0.2));
+    let gs = run("leo", "earth_surface", RecoveryKind::Parachutes, false, vec![rough]);
+    assert_eq!(shelved(&gs).2, crate::manufacturing::StageCondition::Damaged);
 
-    let gs = run("mars_orbit_200km", "mars_surface", RecoveryKind::Parachutes, false);
+    let gs = run("mars_orbit_200km", "mars_surface", RecoveryKind::Parachutes, false, vec![]);
     let last = gs.player_company.landing_history.last().expect("a landing record");
     assert!(matches!(&last.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("canopy cannot open")), "{:?}", last.outcome);
 
-    let gs = run("mars_orbit_200km", "mars_surface", RecoveryKind::SupersonicChute, true);
+    let gs = run("mars_orbit_200km", "mars_surface", RecoveryKind::SupersonicChute, true, vec![]);
     let last = gs.player_company.landing_history.last().expect("a landing record");
     assert_eq!(last.outcome, LandingOutcome::Landed, "{:?}", last.outcome);
 }

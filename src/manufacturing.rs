@@ -575,9 +575,20 @@ impl InventoryRocket {
         if let Some(c) = k.and_then(|k| self.stage_costs.get(k)) {
             return *c;
         }
-        let dry = design.dry_mass_kg();
-        let share = design.stage_groups.get(gi).and_then(|g| g.get(si)).map_or(0.0, |s| s.dry_mass_kg());
-        if dry > 0.0 { self.build_cost * share / dry } else { 0.0 }
+        self.build_cost * design.stage_dry_share(gi, si)
+    }
+
+    /// This unit as it leaves the ground, flying `design`, with what is
+    /// known of each stage going along.
+    pub fn instantiate(&self, design: &crate::rocket::RocketDesign, id: crate::rocket::RocketId, payload_kg: f64) -> crate::rocket::Rocket {
+        let mut rocket = design.instantiate(id, payload_kg);
+        for (gi, group) in rocket.stage_states.iter_mut().enumerate() {
+            for (si, state) in group.iter_mut().enumerate() {
+                state.build_cost = Some(self.stage_cost(design, gi, si));
+                state.flights = self.stage_flights(design, gi, si);
+            }
+        }
+        rocket
     }
 
     /// How many times the stage at `gi`, `si` had flown before this

@@ -587,7 +587,7 @@ pub(super) fn draw_manufacturing_tab(frame: &mut Frame, app: &App, area: Rect, b
             use crate::manufacturing::StageCondition;
             let ready = mfg.inventory.stages.iter().filter(|s| s.condition == StageCondition::Ready).count();
             lines.push(Line::from(format!("    Stages: {}", ready)));
-            // Flown boosters on the shelf (25_3_REUSE.md §2.4).
+            // Flown stages on the shelf (25_3_REUSE.md §2.4).
             for s in mfg.inventory.stages.iter().filter(|s| s.condition != StageCondition::Ready) {
                 lines.push(Line::from(format!("    {} — {}, flight {}", s.stage_name, s.condition.word(), s.flights)));
             }

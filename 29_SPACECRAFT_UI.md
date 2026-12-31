@@ -207,3 +207,20 @@ name is checked too, so no two designs share one from here on; a save that
 has two of a name keeps them. A mission's units waiting for their launch
 are renamed with the rest. `[N]` on the Rockets tab is now the small
 letter only.
+
+**Step 5 (back on Earth)** done. One rule, `shelve_landed`, run twice a
+day: what is on Earth's surface and on no running mission is taken apart
+for the shelf. So it covers `[L]` and `[K]`, the end of a mission, and the
+vehicles in old saves, on the first day after loading. Those have no cost
+recorded, and take their stage's share of what the design costs by dry
+mass. No new save version was needed.
+
+- `StageState` also keeps whether the stage has been through a hard
+  landing, anywhere, since a vehicle can come home long after one.
+- Flown stages are called after their rocket on the shelf, `Capsule S1`,
+  boosters too: they used to be a bare `S1`.
+- Capsule bot, 200 seeds, before and after: bankrupt 30 and 31,
+  profitable 109 and 109, launches a median 28 and 28. In 40 games it got
+  44 capsules back and refurbished them all. It makes little difference
+  because its capsule is about $0.5M of an $11M rocket; a refurbishment
+  takes about $0.06M in parts. A dearer capsule gains more.

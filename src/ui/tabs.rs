@@ -384,7 +384,7 @@ impl App {
                 }
             }
             KeyCode::Char('f') | KeyCode::Char('F') => {
-                // Every flown booster on the shelf goes to the shop
+                // Every flown stage on the shelf goes to the shop
                 // (25_3_REUSE.md §2.5).
                 let balance = self.game.balance.clone();
                 let events = self.game.player_company.refurbish_flown_stages(None, &balance);

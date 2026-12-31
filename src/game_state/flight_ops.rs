@@ -105,7 +105,7 @@ impl GameState {
                 .expect("validated above")
                 .design.clone();
             let rocket_id = self.next_rocket_id.mint();
-            let rocket = design.instantiate(rocket_id, 0.0);
+            let rocket = inv_rocket.instantiate(&design, rocket_id, 0.0);
             payloads.push(Payload::Spacecraft {
                 deploy_at: Some(destination.clone()),
                 design,
@@ -359,8 +359,8 @@ impl GameState {
 
         // Instantiate a Rocket with per-stage propellant tracking
         let rocket_instance_id = self.next_rocket_id.mint();
-        let mut rocket_instance = sim.degraded_design.instantiate(
-            rocket_instance_id, total_payload_kg,
+        let mut rocket_instance = inv_rocket.instantiate(
+            &sim.degraded_design, rocket_instance_id, total_payload_kg,
         );
         rocket_instance.extra_draw_w = sim.extra_draw_w;
 
@@ -735,8 +735,9 @@ impl GameState {
             LaunchOutcome::Success
         };
 
-        // Persist as spacecraft if requested
-        let persist = flight.persist;
+        // Persist as spacecraft if requested. One that is home goes back
+        // to the shelf from there, asked for or not (`shelve_landed`).
+        let persist = flight.persist || destination == "earth_surface";
         let rocket_instance = flight.rocket;
         let design_clone = flight.design;
         let rocket_name = flight.rocket_name;
@@ -1122,6 +1123,108 @@ fn is_exposed(payload: &Payload, wrecked: bool) -> bool {
     }
 }
 
+/// A hard landing is hard on everything that came down in it.
+fn mark_damaged(rocket: &mut crate::rocket::Rocket, aboard: &mut [Payload]) {
+    for state in rocket.stage_states.iter_mut().flatten().filter(|s| s.attached) {
+        state.damaged = true;
+    }
+    for payload in aboard {
+        if let Payload::Spacecraft { rocket, nested_payloads, .. } = payload {
+            mark_damaged(rocket, nested_payloads);
+        }
+    }
+}
+
+/// What the shelf keeps of a stage that came back.
+struct FlownStage {
+    build_cost: f64,
+    /// This one included.
+    flights: u32,
+    damaged: bool,
+}
+
+// ── Back on Earth ────────────────────────────────────────────────────
+
+impl GameState {
+    /// Whatever is down on Earth and on no running mission goes back to
+    /// the shelf, as flown stages (29_SPACECRAFT_UI.md §4b). One whose
+    /// design is not on the books stays where it is.
+    pub(super) fn shelve_landed(&mut self, events: &mut Vec<GameEvent>) {
+        let mut i = 0;
+        while i < self.spacecraft.len() {
+            let sc = &self.spacecraft[i];
+            let home = sc.location.name() == "earth_surface"
+                && self.vehicle_on_mission(sc.rocket.id).is_none() && self.mission_aboard(&sc.payloads).is_none()
+                && self.player_company.rocket_projects.iter().any(|rp| rp.project_id == sc.rocket_project_id);
+            if !home {
+                i += 1;
+                continue;
+            }
+            let sc = self.spacecraft.remove(i);
+            self.take_apart(sc.name, sc.rocket_project_id, &sc.rocket, &sc.stage_engine_flaws, sc.payloads, events);
+        }
+    }
+
+    /// Shelve the stages a vehicle still has, then those of the vehicles
+    /// it carries. Anything else aboard goes with it.
+    fn take_apart(
+        &mut self, name: String, project: crate::rocket_project::RocketProjectId, rocket: &crate::rocket::Rocket,
+        engines: &[crate::manufacturing::StageEngineFlaws], aboard: Vec<Payload>, events: &mut Vec<GameEvent>,
+    ) {
+        if let Some(rp) = self.player_company.rocket_projects.iter().find(|rp| rp.project_id == project) {
+            // For one that launched before its stages' costs were kept.
+            let unit_cost = self.unit_cost(rp).0;
+            let back: Vec<_> = rocket.stage_states.iter().enumerate()
+                .flat_map(|(gi, group)| group.iter().enumerate().map(move |(si, state)| ((gi, si), state)))
+                .filter(|(_, state)| state.attached)
+                .map(|((gi, si), state)| ((gi, si), FlownStage {
+                    build_cost: state.build_cost.unwrap_or_else(|| unit_cost * rp.design.stage_dry_share(gi, si)),
+                    flights: state.flights + 1,
+                    damaged: state.damaged,
+                }))
+                .collect();
+            let stages = back.len() as u32;
+            let damaged = back.iter().any(|(_, s)| s.damaged);
+            for (at, stage) in back {
+                self.shelve_flown_stage(project, at, engines, stage);
+            }
+            self.emit(events, GameEvent::VehicleRecovered { name, stages, damaged });
+        }
+        for payload in aboard {
+            if let Payload::Spacecraft { name, rocket_project_id, rocket, stage_engine_flaws, nested_payloads, .. } = payload {
+                self.take_apart(name, rocket_project_id, &rocket, &stage_engine_flaws, nested_payloads, events);
+            }
+        }
+    }
+
+    /// Put a stage that flew on the shelf, to be refurbished
+    /// (25_3_REUSE.md §2.4).
+    fn shelve_flown_stage(
+        &mut self, project: crate::rocket_project::RocketProjectId, (group_index, stage_index): (usize, usize),
+        engines: &[crate::manufacturing::StageEngineFlaws], stage: FlownStage,
+    ) {
+        use crate::manufacturing::{InventoryStage, StageCondition};
+        let company = &mut self.player_company;
+        let Some(rp) = company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) else { return };
+        let stage_name = format!("{} {}", rp.design.name, rp.design.stage_label(group_index, stage_index));
+        // Counted on the project's stage, where testing looks for a
+        // turnaround to find (27_ROCKET_IMPROVEMENTS.md §2.2).
+        if let Some(s) = rp.design.stage_groups.get_mut(group_index).and_then(|g| g.get_mut(stage_index)) {
+            s.landings += 1;
+        }
+        let item_id = company.manufacturing.next_inventory_id.mint();
+        company.manufacturing.inventory.stages.push(InventoryStage {
+            item_id,
+            rocket_project_id: project,
+            group_index, stage_index, stage_name,
+            build_cost: stage.build_cost,
+            engine_snapshot: engines.iter().find(|s| s.group_index == group_index && s.stage_index == stage_index).cloned(),
+            flights: stage.flights,
+            condition: if stage.damaged { StageCondition::Damaged } else { StageCondition::Flown },
+        });
+    }
+}
+
 // ── Parked spacecraft ────────────────────────────────────────────────
 
 impl GameState {
@@ -1325,6 +1428,7 @@ fn come_down(
         }
         LandingOutcome::HardLanding { reason } => {
             flight.launch_partial.get_or_insert_with(|| format!("Hard landing: {reason}"));
+            mark_damaged(&mut flight.rocket, &mut flight.payloads);
         }
         LandingOutcome::Landed => {}
     }
@@ -1739,8 +1843,9 @@ impl GameState {
         &mut self, inv_rocket: &crate::manufacturing::InventoryRocket, design: &RocketDesign,
         landing: &launch::BoosterLanding, events: &mut Vec<GameEvent>,
     ) {
-        use crate::manufacturing::{InventoryStage, StageCondition};
-        let Some(stage) = design.stage_groups.first().and_then(|g| g.get(landing.stage_index)) else { return };
+        if design.stage_groups.first().is_none_or(|g| landing.stage_index >= g.len()) {
+            return;
+        }
         let name = format!("{} booster", inv_rocket.rocket_name);
         self.player_company.landing_history.push(LandingRecord {
             date: self.date, rocket_name: name.clone(), contract_id: None,
@@ -1759,33 +1864,11 @@ impl GameState {
             }
             outcome => {
                 let flights = inv_rocket.stage_flights(design, 0, landing.stage_index) + 1;
-                let condition = match outcome {
-                    LandingOutcome::HardLanding { .. } => StageCondition::Damaged,
-                    _ => StageCondition::Flown,
-                };
-                let item_id = self.player_company.manufacturing.next_inventory_id.mint();
-                self.player_company.manufacturing.inventory.stages.push(InventoryStage {
-                    item_id,
-                    rocket_project_id: inv_rocket.rocket_project_id,
-                    group_index: 0,
-                    stage_index: landing.stage_index,
-                    stage_name: stage.name.clone(),
+                self.shelve_flown_stage(inv_rocket.rocket_project_id, (0, landing.stage_index), &inv_rocket.stage_engine_flaws, FlownStage {
                     build_cost: inv_rocket.stage_cost(design, 0, landing.stage_index),
-                    engine_snapshot: inv_rocket.stage_engine_flaws.iter()
-                        .find(|s| s.group_index == 0 && s.stage_index == landing.stage_index)
-                        .cloned(),
                     flights,
-                    condition,
+                    damaged: matches!(outcome, LandingOutcome::HardLanding { .. }),
                 });
-                // Counted on the project's stage, where testing looks for
-                // a turnaround to find (27_ROCKET_IMPROVEMENTS.md §2.2).
-                if let Some(s) = self.player_company.rocket_projects.iter_mut()
-                    .find(|rp| rp.project_id == inv_rocket.rocket_project_id)
-                    .and_then(|rp| rp.design.stage_groups.first_mut())
-                    .and_then(|g| g.get_mut(landing.stage_index))
-                {
-                    s.landings += 1;
-                }
                 self.emit(events, GameEvent::BoosterRecovered { rocket_name: name, outcome: outcome.summary(), flights });
             }
         }

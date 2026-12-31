@@ -97,6 +97,9 @@ fn where_is<'a>(gs: &'a GameState, name: &str) -> Option<&'a str> {
 #[test]
 fn the_apollo_script_flies_to_the_end() {
     let (mut gs, script) = apollo();
+    // The ship's one stage has flown twice before.
+    let ship = gs.player_company.manufacturing.inventory.rockets.iter_mut().find(|r| r.rocket_project_id == CSM).unwrap();
+    (ship.stage_costs, ship.stage_flights) = (vec![7.0], vec![2]);
     let id = gs.start_mission(&script, &[], &[]).expect("it closes");
     // Every unit is taken at the start; the launch is already away
     // with the other two aboard, at any depth.
@@ -118,10 +121,13 @@ fn the_apollo_script_flies_to_the_end() {
     assert_eq!(run.state, RunState::Done, "{:?}", run.state);
     assert_eq!(run.cursor, script.steps.len());
     // Where everything ended up: the launcher and the lander left in
-    // their orbits, in the fleet; the ship home.
+    // their orbits, in the fleet; the ship home, and with the mission
+    // over on the shelf, as a stage that has flown once more.
     assert_eq!(where_is(&gs, "Saturn 1"), Some("leo"));
     assert_eq!(where_is(&gs, "LEM 1"), Some("lunar_orbit"));
-    assert_eq!(where_is(&gs, "CSM 1"), Some("earth_surface"));
+    assert_eq!(where_is(&gs, "CSM 1"), None);
+    let [stage] = &gs.player_company.manufacturing.inventory.stages[..] else { panic!("one stage") };
+    assert_eq!((stage.rocket_project_id, stage.build_cost, stage.flights), (CSM, 7.0, 3));
     assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
     assert!(gs.active_flights.is_empty());
     // The dry run's days, and at most one more for each flight the
@@ -871,7 +877,8 @@ fn a_bennu_sample_comes_home() {
     assert_eq!(seen_aboard.last(), Some(&Some(RoleId(1))), "it ended on the tug");
     assert_eq!(paid(&gs), vec![PAY], "once");
     assert!(gs.player_company.active_contracts.is_empty());
-    assert_eq!((where_is(&gs, "Hopper 1"), where_is(&gs, "Returner 1")), (Some("bennu_orbit"), Some("earth_surface")));
+    assert_eq!((where_is(&gs, "Hopper 1"), where_is(&gs, "Returner 1")), (Some("bennu_orbit"), None), "home, and on the shelf");
+    assert_eq!(gs.player_company.manufacturing.inventory.stages.len(), 1);
     assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
     let says = |want: &str| gs.event_log.iter().any(|(_, e)| e.to_string() == want);
     assert!(says("Loaded at Bennu Surface: asteroid regolith for a contract (60 kg) aboard Hopper 1"));
@@ -1187,4 +1194,45 @@ fn nobody_bids_on_a_sample_by_rule() {
         gs.advance_day();
     }
     assert_eq!(gs.available_contracts.iter().find(|c| c.id == id).unwrap().player_bid, None);
+}
+
+/// A vehicle on Earth stays whole while its mission runs, and then goes
+/// to the shelf with what is docked to it: the stages both still have
+/// (29_SPACECRAFT_UI.md §4b).
+#[test]
+fn a_landed_vehicle_is_shelved_with_what_it_carries_once_its_mission_is_over() {
+    let (mut gs, script) = apollo();
+    gs.start_mission(&script, &[], &[]).unwrap();
+    let on_mission = |gs: &GameState| gs.spacecraft.iter().position(|s| gs.vehicle_on_mission(s.rocket.id).is_some());
+    for _ in 0..30 {
+        if on_mission(&gs).is_some() { break; }
+        gs.advance_day();
+    }
+    let i = on_mission(&gs).expect("one parks along the way");
+    let mut events = Vec::new();
+    let sc = &mut gs.spacecraft[i];
+    sc.location = loc("earth_surface");
+    let name = sc.name.clone();
+    let project = sc.rocket_project_id;
+    let lander = lem();
+    let mut rocket = lander.instantiate(crate::rocket::RocketId(9_001), 0.0);
+    rocket.stage_states[0][0].damaged = true;
+    sc.payloads = vec![Payload::Spacecraft {
+        deploy_at: None, design: lander, rocket, nested_payloads: Vec::new(), rocket_project_id: LEM, name: "LEM 9".into(),
+        rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
+    }];
+    let attached = sc.rocket.stage_states.iter().flatten().filter(|s| s.attached).count();
+    gs.shelve_landed(&mut events);
+    assert!(events.is_empty() && where_is(&gs, &name) == Some("earth_surface"), "the mission has it");
+
+    gs.mission_runs[0].state = RunState::Done;
+    gs.shelve_landed(&mut events);
+    assert_eq!(where_is(&gs, &name), None);
+    let stages = &gs.player_company.manufacturing.inventory.stages;
+    assert_eq!(stages.iter().filter(|s| s.rocket_project_id == project).count(), attached);
+    let of_lander: Vec<_> = stages.iter().filter(|s| s.rocket_project_id == LEM).map(|s| s.condition).collect();
+    assert_eq!(of_lander, [crate::manufacturing::StageCondition::Damaged]);
+    let said: Vec<String> = events.iter().map(|e| e.to_string()).collect();
+    assert_eq!(said.len(), 2);
+    assert_eq!(said[1], "Recovered: LEM 9 — 1 stage on the shelf to refurbish, damaged");
 }

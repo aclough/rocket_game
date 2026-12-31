@@ -648,7 +648,7 @@ impl GameState {
             packed.push((RoleId(i), rocket_id));
             payloads.push(Payload::Spacecraft {
                 deploy_at: None,
-                rocket: design.instantiate(rocket_id, nested_kg),
+                rocket: unit.instantiate(&design, rocket_id, nested_kg),
                 design,
                 nested_payloads,
                 rocket_project_id: unit.rocket_project_id,

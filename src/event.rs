@@ -94,6 +94,8 @@ pub enum GameEvent {
     /// A flyback booster came back and is on the shelf again
     /// (25_3_REUSE.md §2.4): how it landed and how often it has flown.
     BoosterRecovered { rocket_name: String, outcome: String, flights: u32 },
+    /// A vehicle back on Earth was taken apart for the shelf.
+    VehicleRecovered { name: String, stages: u32, damaged: bool },
     /// A flyback booster was lost on its way back.
     BoosterLost { rocket_name: String, reason: String },
     SpacecraftDeployed { spacecraft_name: String, location: String },
@@ -360,6 +362,10 @@ impl fmt::Display for GameEvent {
                 write!(f, "Landing: {} on {} — {}", rocket_name, destination, outcome),
             GameEvent::LandingFailed { rocket_name, destination, reason } =>
                 write!(f, "Vehicle lost landing on {}: {} — {}", destination, rocket_name, reason),
+            GameEvent::VehicleRecovered { name, stages, damaged } => write!(
+                f, "Recovered: {} — {} stage{} on the shelf to refurbish{}",
+                name, stages, if *stages == 1 { "" } else { "s" }, if *damaged { ", damaged" } else { "" },
+            ),
             GameEvent::BoosterRecovered { rocket_name, outcome, flights } =>
                 write!(f, "Booster recovered: {} — {} (flight {})", rocket_name, outcome, flights),
             GameEvent::BoosterLost { rocket_name, reason } =>
@@ -503,6 +509,7 @@ impl GameEvent {
             | GameEvent::FlightArrived { .. }
             | GameEvent::Landed { .. }
             | GameEvent::BoosterRecovered { .. }
+            | GameEvent::VehicleRecovered { .. }
             | GameEvent::SpacecraftDeployed { .. }
             | GameEvent::SpacecraftDocked { .. }
             | GameEvent::SpacecraftUndocked { .. }

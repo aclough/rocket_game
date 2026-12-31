@@ -60,6 +60,16 @@ pub struct StageState {
     /// balance. Default 0.0 for legacy saves.
     #[serde(default)]
     pub battery_kwd_remaining: f64,
+    /// What this unit cost and how often it had flown before this
+    /// launch, for when it comes back (29_SPACECRAFT_UI.md §4b). `None`
+    /// for one that launched before that was kept.
+    #[serde(default)]
+    pub build_cost: Option<f64>,
+    #[serde(default)]
+    pub flights: u32,
+    /// It has been through a hard landing.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 impl StageState {
@@ -298,6 +308,23 @@ impl RocketDesign {
         total_dv
     }
 
+    /// The part of the dry mass that is in the stage at (`gi`, `si`): its
+    /// part of a cost known only for the whole.
+    pub fn stage_dry_share(&self, gi: usize, si: usize) -> f64 {
+        let dry = self.dry_mass_kg();
+        let stage = self.stage_groups.get(gi).and_then(|g| g.get(si)).map_or(0.0, |s| s.dry_mass_kg());
+        if dry > 0.0 { stage / dry } else { 0.0 }
+    }
+
+    /// What the stage at (`gi`, `si`) is called: its group from the
+    /// ground up, and a letter where the group has several.
+    pub fn stage_label(&self, gi: usize, si: usize) -> String {
+        match self.stage_groups.get(gi) {
+            Some(group) if group.len() > 1 => format!("S{}{}", gi + 1, (b'a' + si as u8) as char),
+            _ => format!("S{}", gi + 1),
+        }
+    }
+
     /// Create a Rocket instance from this design at a given location with a payload.
     pub fn instantiate(&self, rocket_id: RocketId, payload_mass_kg: f64) -> Rocket {
         let stage_states = self.stage_groups.iter()
@@ -316,6 +343,7 @@ impl RocketDesign {
                         attached: true,
                         reserve_kg: stage.flyback_reserve_kg(),
                         battery_kwd_remaining: battery_capacity,
+                        build_cost: None, flights: 0, damaged: false,
                     }
                 }).collect()
             })
