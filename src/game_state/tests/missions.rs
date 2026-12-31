@@ -106,8 +106,8 @@ fn the_apollo_script_flies_to_the_end() {
     assert_eq!((run.id, run.cursor, run.issued), (id, 0, true));
     assert!(run.roles.iter().all(|r| matches!(r.bound, Bound::Vehicle(_))));
     let Payload::Spacecraft { name, nested_payloads, deploy_at, .. } = &gs.active_flights[0].payloads[0] else { panic!() };
-    assert_eq!((name.as_str(), deploy_at), ("CSM", &None));
-    assert!(matches!(&nested_payloads[0], Payload::Spacecraft { name, .. } if name == "LEM"));
+    assert_eq!((name.as_str(), deploy_at), ("CSM 1", &None));
+    assert!(matches!(&nested_payloads[0], Payload::Spacecraft { name, .. } if name == "LEM 1"));
 
     // A run is part of the save: it goes on from where it was.
     let saved = serde_json::to_string(&gs).unwrap();
@@ -119,9 +119,9 @@ fn the_apollo_script_flies_to_the_end() {
     assert_eq!(run.cursor, script.steps.len());
     // Where everything ended up: the launcher and the lander left in
     // their orbits, in the fleet; the ship home.
-    assert_eq!(where_is(&gs, "Saturn"), Some("leo"));
-    assert_eq!(where_is(&gs, "LEM"), Some("lunar_orbit"));
-    assert_eq!(where_is(&gs, "CSM"), Some("earth_surface"));
+    assert_eq!(where_is(&gs, "Saturn 1"), Some("leo"));
+    assert_eq!(where_is(&gs, "LEM 1"), Some("lunar_orbit"));
+    assert_eq!(where_is(&gs, "CSM 1"), Some("earth_surface"));
     assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
     assert!(gs.active_flights.is_empty());
     // The dry run's days, and at most one more for each flight the
@@ -132,8 +132,8 @@ fn the_apollo_script_flies_to_the_end() {
 
     let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
     for line in [
-        "Mission started: Lunar landing", "Undocked: CSM from Saturn at Low Earth Orbit",
-        "Docked: LEM onto CSM at Lunar Orbit", "Mission complete: Lunar landing",
+        "Mission started: Lunar landing", "Undocked: CSM 1 from Saturn 1 at Low Earth Orbit",
+        "Docked: LEM 1 onto CSM 1 at Lunar Orbit", "Mission complete: Lunar landing",
     ] {
         assert!(log.iter().any(|l| l == line), "{line} not in {log:#?}");
     }
@@ -176,16 +176,16 @@ fn a_lost_role_stops_the_mission_and_hands_the_rest_back() {
         gs.advance_day();
     }
     assert_eq!(gs.mission_runs[0].cursor, 6, "waiting on the surface");
-    assert_eq!(where_is(&gs, "LEM"), Some("lunar_surface"));
+    assert_eq!(where_is(&gs, "LEM 1"), Some("lunar_surface"));
     // The ship is lost in orbit.
-    let ship = gs.spacecraft.iter().position(|s| s.name == "CSM").unwrap();
+    let ship = gs.spacecraft.iter().position(|s| s.name == "CSM 1").unwrap();
     gs.spacecraft.remove(ship);
     gs.speed = GameSpeed::Normal;
     gs.advance_day();
     let run = &gs.mission_runs[0];
     assert_eq!(run.state, RunState::Stopped { step: 6, reason: "CSM was lost".into() });
     assert_eq!(gs.speed, GameSpeed::Paused);
-    assert_eq!(where_is(&gs, "LEM"), Some("lunar_surface"), "the lander is the player's to fly");
+    assert_eq!(where_is(&gs, "LEM 1"), Some("lunar_surface"), "the lander is the player's to fly");
     let log: Vec<String> = gs.event_log.iter().map(|(_, e)| e.to_string()).collect();
     assert!(log.iter().any(|l| l == "Mission stopped: Lunar landing at step 7 — CSM was lost"), "{log:#?}");
     // A stopped run does nothing more.
@@ -222,7 +222,7 @@ pub(crate) fn tug_again() -> (GameState, MissionScript, SpacecraftId) {
     shelve(&mut gs, CSM, tug.clone(), 0);
     let id = SpacecraftId(700);
     gs.spacecraft.push(Spacecraft {
-        id, name: "CSM".into(), rocket: tug.instantiate(crate::rocket::RocketId(700), 0.0), design: tug,
+        id, name: "CSM 1".into(), rocket: tug.instantiate(crate::rocket::RocketId(700), 0.0), design: tug,
         location: loc("leo"), rocket_project_id: CSM, payloads: Vec::new(), rocket_flaws: Vec::new(), stage_engine_flaws: Vec::new(),
     });
     (gs, tug_again_script(), id)
@@ -272,39 +272,39 @@ fn two_launches_and_a_parked_tug() {
     assert!(matches!(gs.mission_runs[0].roles[2].bound, Bound::Held(_)));
     run_out(&mut gs, 60);
     assert_eq!(gs.mission_runs[0].state, RunState::Done);
-    assert_eq!(where_is(&gs, "LEM"), Some("lunar_surface"));
-    assert_eq!(where_is(&gs, "CSM"), Some("lunar_orbit"));
-    assert_eq!((where_is(&gs, "Lifter A"), where_is(&gs, "Lifter B")), (Some("leo"), Some("leo")));
+    assert_eq!(where_is(&gs, "LEM 1"), Some("lunar_surface"));
+    assert_eq!(where_is(&gs, "CSM 1"), Some("lunar_orbit"));
+    assert_eq!((where_is(&gs, "Lifter A 1"), where_is(&gs, "Lifter B 1")), (Some("leo"), Some("leo")));
 
     // Again, with the tug that is already out there. It went to lunar
     // orbit; bring it back to LEO by hand first.
-    let tug_at = gs.spacecraft.iter().position(|s| s.name == "CSM").unwrap();
+    let tug_at = gs.spacecraft.iter().position(|s| s.name == "CSM 1").unwrap();
     gs.fly_spacecraft(tug_at, "leo");
     while !gs.active_flights.is_empty() {
         gs.advance_day();
     }
-    let parked = gs.spacecraft.iter().find(|s| s.name == "CSM").expect("the tug made it back");
+    let parked = gs.spacecraft.iter().find(|s| s.name == "CSM 1").expect("the tug made it back");
     assert_eq!(parked.location, loc("leo"));
     let parked_id = parked.id;
     let tug = RoleId(0);
     let script = tug_again_script();
     shelve_more(&mut gs, RocketProjectId(5), "Lifter C");
-    shelve_more(&mut gs, LEM, "LEM 2");
+    shelve_more(&mut gs, LEM, "LEM");
     assert_eq!(gs.start_mission(&script, &[], &[]).unwrap_err(), "no spacecraft chosen for Tug");
     assert_eq!(shelf(&gs, LEM), 1, "nothing taken");
     gs.mission_runs.clear();
     gs.start_mission(&script, &[(tug, parked_id)], &[]).unwrap();
     // The tug is spoken for while that run is going.
     shelve_more(&mut gs, RocketProjectId(5), "Lifter D");
-    shelve_more(&mut gs, LEM, "LEM 3");
-    assert_eq!(gs.start_mission(&script, &[(tug, parked_id)], &[]).unwrap_err(), "CSM is already on a mission");
+    shelve_more(&mut gs, LEM, "LEM");
+    assert_eq!(gs.start_mission(&script, &[(tug, parked_id)], &[]).unwrap_err(), "CSM 1 is already on a mission");
     assert_eq!(gs.mission_runs.len(), 1);
     run_out(&mut gs, 60);
     assert_eq!(gs.mission_runs[0].state, RunState::Done, "{:?}", gs.mission_runs[0].state);
-    let tug_sc = gs.spacecraft.iter().find(|s| s.name == "CSM").unwrap();
+    let tug_sc = gs.spacecraft.iter().find(|s| s.name == "CSM 1").unwrap();
     assert_eq!((tug_sc.id, tug_sc.location), (parked_id, loc("leo")), "the same spacecraft, where it was");
     assert!(matches!(&tug_sc.payloads[..], [Payload::Spacecraft { name, .. }] if name == "LEM 2"), "still carrying the ship");
-    assert_eq!(gs.spacecraft.iter().filter(|s| s.name == "CSM").count(), 1);
+    assert_eq!(gs.spacecraft.iter().filter(|s| s.name == "CSM 1").count(), 1);
 }
 
 fn shelve_more(gs: &mut GameState, project: RocketProjectId, name: &str) {
@@ -439,7 +439,7 @@ fn a_tug_delivers_a_comsat_and_is_paid_once() {
     let days = run_out(&mut gs, 60);
     assert_eq!(gs.mission_runs[0].state, RunState::Done, "after {days}: {:?}", gs.mission_runs[0].state);
     assert_eq!(paid(&gs), vec![PAY], "once");
-    assert_eq!(where_is(&gs, "CSM"), Some("gto"));
+    assert_eq!(where_is(&gs, "CSM 1"), Some("gto"));
 }
 
 /// The dry run carries the cargo until it is delivered: at the slot's
@@ -661,7 +661,7 @@ fn cargo_on_a_parked_tug_that_dies_is_a_lost_payload() {
     script.steps.insert(3, Step::Wait { days: 20 });
     gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
     until_step(&mut gs, 3);
-    let tug = gs.spacecraft.iter_mut().find(|s| s.name == "CSM").unwrap();
+    let tug = gs.spacecraft.iter_mut().find(|s| s.name == "CSM 1").unwrap();
     tug.rocket.extra_draw_w = 1.0e9;
     for _ in 0..3 {
         gs.advance_day();
@@ -692,9 +692,9 @@ fn cargo_of_a_stopped_mission_is_the_players_to_deliver() {
         gs.advance_day();
     };
     settle(&mut gs);
-    assert_eq!(where_is(&gs, "CSM"), Some("gto"));
+    assert_eq!(where_is(&gs, "CSM 1"), Some("gto"));
     assert!(paid(&gs).is_empty(), "GTO is not where it is wanted");
-    let tug = gs.spacecraft.iter().position(|s| s.name == "CSM").unwrap();
+    let tug = gs.spacecraft.iter().position(|s| s.name == "CSM 1").unwrap();
     assert_eq!(crate::flight::contracts_aboard(&gs.spacecraft[tug].payloads), vec![COMSAT]);
     gs.fly_spacecraft(tug, "geo");
     settle(&mut gs);
@@ -705,9 +705,9 @@ fn cargo_of_a_stopped_mission_is_the_players_to_deliver() {
     script.steps.insert(3, Step::Wait { days: 30 });
     gs.start_mission(&script, &[], &[(SLOT, COMSAT)]).unwrap();
     until_step(&mut gs, 3);
-    assert_eq!(where_is(&gs, "CSM"), Some("geo"));
+    assert_eq!(where_is(&gs, "CSM 1"), Some("geo"));
     assert!(paid(&gs).is_empty(), "not delivered yet");
-    gs.spacecraft.retain(|s| s.name != "Saturn");
+    gs.spacecraft.retain(|s| s.name != "Saturn 1");
     gs.advance_day();
     assert!(matches!(&gs.mission_runs[0].state, RunState::Stopped { .. }));
     assert_eq!(paid(&gs), vec![PAY], "it was where it was wanted");
@@ -871,11 +871,11 @@ fn a_bennu_sample_comes_home() {
     assert_eq!(seen_aboard.last(), Some(&Some(RoleId(1))), "it ended on the tug");
     assert_eq!(paid(&gs), vec![PAY], "once");
     assert!(gs.player_company.active_contracts.is_empty());
-    assert_eq!((where_is(&gs, "Hopper"), where_is(&gs, "Returner")), (Some("bennu_orbit"), Some("earth_surface")));
+    assert_eq!((where_is(&gs, "Hopper 1"), where_is(&gs, "Returner 1")), (Some("bennu_orbit"), Some("earth_surface")));
     assert!(gs.spacecraft.iter().all(|s| s.payloads.is_empty()));
     let says = |want: &str| gs.event_log.iter().any(|(_, e)| e.to_string() == want);
-    assert!(says("Loaded at Bennu Surface: asteroid regolith for a contract (60 kg) aboard Hopper"));
-    assert!(says("Transferred: asteroid regolith for a contract (60 kg), Hopper to Returner"));
+    assert!(says("Loaded at Bennu Surface: asteroid regolith for a contract (60 kg) aboard Hopper 1"));
+    assert!(says("Transferred: asteroid regolith for a contract (60 kg), Hopper 1 to Returner 1"));
 }
 
 /// Flown for nobody it is collected all the same, at the planning mass,
@@ -887,11 +887,11 @@ fn a_sample_for_nobody_is_collected_and_gone() {
     gs.start_mission(&script, &[], &[]).unwrap();
     run_out(&mut gs, 2_000);
     assert_eq!(gs.mission_runs[0].state, RunState::Done);
-    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner").unwrap();
+    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner 1").unwrap();
     let own = |p: &Payload| matches!(p, Payload::Cargo { mass_kg, contract: None, .. } if *mass_kg == 100.0);
     assert!(gs.spacecraft[tug].payloads.iter().any(own));
     assert!(gs.undock_payload(tug, 0));
-    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner").unwrap();
+    let tug = gs.spacecraft.iter().position(|s| s.name == "Returner 1").unwrap();
     gs.fly_spacecraft(tug, "earth_surface");
     for _ in 0..1_000 {
         gs.advance_day();

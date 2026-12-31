@@ -29,7 +29,8 @@ Each vehicle gets a number when it launches, counted per design:
 `Explorer 1`, `Explorer 2`. A vehicle carried by another gets its own.
 It keeps the number for good: in flight, parked, docked and in the events.
 
-- **Data.** `RocketProject.units_launched: u32` counts, and the number goes
+- **Data.** `RocketProject.flights`, there but never counted for a rocket,
+  counts, and the number goes
   into the vehicle's name when it launches. A vehicle's name is already a
   string that goes with it through flight, payload and spacecraft, so
   nothing else has to learn about numbers. Variants count for themselves.
@@ -182,3 +183,10 @@ selected entry between a dialog's heading and its keys. The fly, dock,
 undock and cargo lists use it, and so do the engine picker, the vendor
 catalogue and the designer's location list. The Launches tab follows its
 cursor, and `[PgDn]` and `[PgUp]` go through what is below it.
+
+**Step 2 (numbers)** done. `launch_mission` is the one way off the pad, so
+it numbers the vehicle and whatever it carries there, after a scrub has
+been ruled out. The count is the project's `flights`, which already meant
+this and was only counted for engines, so there is no new field. A vehicle
+lost on the way up has used its number. A booster is named after its
+rocket: `Launcher 3 booster`.

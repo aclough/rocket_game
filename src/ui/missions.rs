@@ -432,7 +432,7 @@ mod tests {
             }
             app.game.advance_day();
         }
-        app.game.spacecraft.retain(|s| s.name != "CSM");
+        app.game.spacecraft.retain(|s| s.name != "CSM 1");
         app.game.advance_day();
         let screen = render(&app, 120, 50);
         assert!(screen.contains("stopped at step 7: CSM was lost"), "{screen}");

@@ -191,6 +191,35 @@ fn a_packed_spacecraft_survives_a_launch_that_stays_on_the_pad() {
     assert!(on_shelf(&gs).is_empty(), "gone with the launch");
 }
 
+/// A vehicle gets its design's next number as it leaves the pad; a
+/// scrub uses none up, for it or its passenger (29_SPACECRAFT_UI.md §2).
+#[test]
+fn vehicles_are_numbered_as_they_launch() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::manufacturing::InventoryItemId;
+    let mut gs = GameState::new("Test".into(), 1);
+    let first = shelve_rocket(&mut gs, vec![certain_flaw(1, FlawPhase::Ignition, 0, FlawConsequence::PadAbort { delay_days: 4 })]);
+    let unit = gs.player_company.manufacturing.inventory.rockets[0].clone();
+    gs.player_company.manufacturing.inventory.rockets.push(crate::manufacturing::InventoryRocket {
+        item_id: InventoryItemId(11), ..unit
+    });
+    let (_, record) = gs.launch_manifest(first, &[], &[InventoryItemId(11)], true).unwrap().expect("attempted");
+    assert_eq!(record.unwrap().rocket_name, "Shelf", "it stayed on the pad");
+    assert!(gs.player_company.manufacturing.inventory.rockets.iter().all(|r| r.rocket_name == "Shelf"));
+
+    for r in &mut gs.player_company.manufacturing.inventory.rockets {
+        r.rocket_flaws.clear();
+        r.grounded_until = None;
+    }
+    let mut events = gs.launch_manifest(first, &[], &[], true).unwrap().expect("launched").0;
+    events.extend(gs.launch_manifest(InventoryItemId(11), &[], &[], true).unwrap().expect("launched").0);
+    let departed: Vec<&str> = events.iter().filter_map(|e| match e {
+        GameEvent::FlightDeparted { rocket_name, .. } => Some(rocket_name.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(departed, ["Shelf 1", "Shelf 2"]);
+}
+
 /// A payload-loss flaw fires at deploy: the vehicle arrives, the contract
 /// is forfeit and unpaid, and the record reads as a partial failure.
 #[test]
@@ -912,7 +941,7 @@ fn a_flyback_booster_comes_back_after_separation() {
     assert_eq!(gs.active_flights.len(), 1, "the upper stages fly on");
     let landing = gs.player_company.landing_history.last().expect("the booster's landing record");
     assert_eq!(landing.outcome, LandingOutcome::Landed, "{:?}", landing.outcome);
-    assert_eq!(landing.rocket_name, "Shelf booster");
+    assert_eq!(landing.rocket_name, "Shelf 1 booster");
     assert_eq!(landing.destination, "earth_surface");
     assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })), "{events:?}");
     assert_eq!(gs.player_company.rocket_projects[0].design.stage_groups[0][0].landings, 1, "counted on the project's stage");

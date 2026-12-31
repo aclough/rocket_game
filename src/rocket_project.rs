@@ -25,6 +25,15 @@ pub type RocketDesignStatus = DesignStatus;
 /// A rocket design project with workflow state.
 pub type RocketProject = DesignProject<RocketDesign>;
 
+impl RocketProject {
+    /// Count one more unit launched, and name it by its number: the
+    /// third Explorer to go is `Explorer 3` (29_SPACECRAFT_UI.md §2).
+    pub fn number_unit(&mut self, name: &mut String) {
+        self.flights += 1;
+        *name = format!("{name} {}", self.flights);
+    }
+}
+
 /// What a rocket improvement takes off one stage
 /// (27_ROCKET_IMPROVEMENTS.md §2.1). The stage is named by id; a record
 /// whose stage has since been removed stays in the list, moot.

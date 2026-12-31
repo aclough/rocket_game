@@ -411,7 +411,9 @@ pub struct DesignProject<D: Designable> {
     #[serde(default)]
     pub quiet_cycles: u32,
     /// Launches this design has flown on the company's rockets: the
-    /// flight heritage an uprate needs (21_ENGINES.md step 7).
+    /// flight heritage an uprate needs (21_ENGINES.md step 7). On a
+    /// rocket, the units launched, which number them
+    /// (29_SPACECRAFT_UI.md §2).
     #[serde(default)]
     pub flights: u32,
     /// Automatically start a revision as soon as testing discovers a

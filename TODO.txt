@@ -11,9 +11,6 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
 - Booster flyback seems to stage at the same velocity as the main stage
 
-- Spacecraft in flight should get a number to distinguish it from others of
-  the same design in the UI.
-
 - The ability to remove spacecraft
 
 - The orbital foundary budget seems a bit low for spending so long in LEO and

@@ -65,7 +65,10 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 /// v12: a mission's contract slot says how its cargo comes aboard
 /// (`start`) where it used to name the role (`aboard`), and a run keeps
 /// track of where the cargo is (§3.2).
-pub const SAVE_VERSION: u32 = 12;
+///
+/// v13: a vehicle is numbered when it launches, and those already out
+/// there are numbered in the order they left (29_SPACECRAFT_UI.md §2).
+pub const SAVE_VERSION: u32 = 13;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -524,6 +527,9 @@ fn migrate_project_to_v2(project: &mut serde_json::Value) {
 /// Version-gated migrations that need the typed state; shape changes
 /// belong in `migrate_json`. `from` is the version the file was written at.
 fn migrate(state: &mut GameState, from: u32) {
+    if from < 13 {
+        number_launched_vehicles(state);
+    }
     if from < 11 {
         // v10 -> v11: docking takes a port. What is already off the
         // ground could dock when it left, so it keeps that, for nothing;
@@ -577,6 +583,36 @@ fn migrate(state: &mut GameState, from: u32) {
             for project in &mut company.engine_projects {
                 project.migrate_removed_family(&balance);
             }
+        }
+    }
+}
+
+/// Number everything off the ground, at any depth. A vehicle's
+/// `RocketId` is minted as it launches, so the ids are in launch order.
+fn number_launched_vehicles(state: &mut GameState) {
+    use crate::flight::Payload;
+    type Unit<'a> = (crate::rocket::RocketId, crate::rocket_project::RocketProjectId, &'a mut String);
+    fn aboard<'a>(payloads: &'a mut [Payload], units: &mut Vec<Unit<'a>>) {
+        for payload in payloads {
+            if let Payload::Spacecraft { rocket, rocket_project_id, name, nested_payloads, .. } = payload {
+                units.push((rocket.id, *rocket_project_id, name));
+                aboard(nested_payloads, units);
+            }
+        }
+    }
+    let mut units: Vec<Unit> = Vec::new();
+    for sc in &mut state.spacecraft {
+        units.push((sc.rocket.id, sc.rocket_project_id, &mut sc.name));
+        aboard(&mut sc.payloads, &mut units);
+    }
+    for flight in &mut state.active_flights {
+        units.push((flight.rocket.id, flight.rocket_project_id, &mut flight.rocket_name));
+        aboard(&mut flight.payloads, &mut units);
+    }
+    units.sort_by_key(|(id, _, _)| id.0);
+    for (_, project, name) in units {
+        if let Some(rp) = state.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
+            rp.number_unit(name);
         }
     }
 }
@@ -1347,6 +1383,30 @@ mod tests {
         assert!(matches!(&ship.payloads[0], Payload::Spacecraft { design, .. } if ported(design)));
         assert_eq!(ship.design.total_mass_kg(), state.spacecraft[0].design.total_mass_kg());
         assert!(!old.player_company.rocket_projects[0].design.has_docking_port());
+
+        // v12 -> v13: what is out there is numbered by when it left, the
+        // next launch goes on from there, and a save of today is left be.
+        let project = state.player_company.rocket_projects[0].project_id;
+        let first = &mut state.spacecraft[0];
+        first.rocket.id = RocketId(9);
+        first.rocket_project_id = project;
+        first.name = "Mule".into();
+        let Payload::Spacecraft { rocket, rocket_project_id, name, .. } = &mut first.payloads[0] else { unreachable!() };
+        (rocket.id, *rocket_project_id, *name) = (RocketId(8), project, "Mule".into());
+        let mut earliest = first.clone();
+        earliest.payloads.clear();
+        earliest.rocket.id = RocketId(2);
+        state.spacecraft.push(earliest);
+        let mut raw = serde_json::to_value(&state).unwrap();
+        raw["save_version"] = serde_json::json!(12);
+        fs::write(&path, raw.to_string()).unwrap();
+        for _ in 0..2 {
+            let old = load_game(&path).expect("load failed");
+            assert_eq!((old.spacecraft[0].name.as_str(), old.spacecraft[1].name.as_str()), ("Mule 3", "Mule 1"));
+            assert!(matches!(&old.spacecraft[0].payloads[0], Payload::Spacecraft { name, .. } if name == "Mule 2"));
+            assert_eq!(old.player_company.rocket_projects[0].flights, 3);
+            save_game(&old, &path).unwrap();
+        }
 
         let _ = fs::remove_file(&path);
     }

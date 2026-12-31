@@ -187,7 +187,7 @@ impl GameState {
         }
 
         // Take the rocket from inventory
-        let inv_rocket = self.player_company.manufacturing.inventory.take_rocket(rocket_item_id)?;
+        let mut inv_rocket = self.player_company.manufacturing.inventory.take_rocket(rocket_item_id)?;
 
         // Find the rocket project for this rocket
         let rp = self.player_company.rocket_projects.iter()
@@ -256,6 +256,11 @@ impl GameState {
             self.speed = GameSpeed::Paused;
             return Some((events, Some(record)));
         }
+
+        // It leaves the pad: the vehicle and those it carries get their
+        // numbers.
+        let mut payloads = payloads;
+        self.number_vehicle(inv_rocket.rocket_project_id, &mut inv_rocket.rocket_name, &mut payloads);
 
         // Flight heritage: every player engine design on this rocket has
         // flown once more, whatever the outcome (21_ENGINES.md step 7).
@@ -1804,6 +1809,18 @@ impl GameState {
             self.emit(events, GameEvent::FlightReviewOpened {
                 rocket_name: rocket_name.to_string(), projects: reviewed, cycles: cfg.flight_review_cycles,
             });
+        }
+    }
+
+    /// Number a vehicle as it launches, then what it carries.
+    fn number_vehicle(&mut self, project: crate::rocket_project::RocketProjectId, name: &mut String, aboard: &mut [Payload]) {
+        if let Some(rp) = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
+            rp.number_unit(name);
+        }
+        for payload in aboard {
+            if let Payload::Spacecraft { rocket_project_id, name, nested_payloads, .. } = payload {
+                self.number_vehicle(*rocket_project_id, name, nested_payloads);
+            }
         }
     }
 
