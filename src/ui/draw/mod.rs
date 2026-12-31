@@ -8,6 +8,7 @@ mod editors;
 mod format;
 mod missions;
 mod modals;
+mod scene;
 mod tabs;
 mod widgets;
 
@@ -19,6 +20,7 @@ use editors::*;
 use format::*;
 use missions::*;
 use modals::*;
+use scene::*;
 use tabs::*;
 pub(super) use tabs::launches_line_count;
 use widgets::*;
@@ -100,6 +102,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
         InputMode::EngineEditor { state: Some(state), .. }
         | InputMode::EngineEditorField { state: Some(state), .. } => {
             draw_rocket_designer_full(frame, app, state, size);
+            draw_modal(frame, app, size);
+            return;
+        }
+        InputMode::Scene(playing) => {
+            draw_scene(frame, playing, size);
+            return;
+        }
+        // Between scenes the tabs would give away the next one.
+        InputMode::LaunchResult { .. } if app.show.is_some() => {
             draw_modal(frame, app, size);
             return;
         }

@@ -273,6 +273,11 @@ pub struct GameState {
     /// until its deadline. Same lifecycle as `payload_capability_cache`.
     #[serde(skip)]
     pub trip_survival_cache: RefCell<HashMap<TripKey, Option<bool>>>,
+    /// What happened today that the screen plays back
+    /// (30_ANIMATIONS.md §6.1). The UI takes them; a day starts empty,
+    /// so a game with no screen does not pile them up.
+    #[serde(skip)]
+    pub scenes: Vec<crate::scene::Scene>,
 }
 
 /// `trip_survival_cache` key: design fingerprint, from, to, payload bits.
@@ -485,6 +490,7 @@ impl GameState {
             balance,
             payload_capability_cache: RefCell::new(HashMap::new()),
             trip_survival_cache: RefCell::new(HashMap::new()),
+            scenes: Vec::new(),
         };
         state.open_ledger_month();
         state
@@ -585,6 +591,20 @@ impl GameState {
         let project = self.player_company.rocket_projects.iter_mut()
             .find(|p| p.project_id == project_id)?;
         project.flaws.extend(new);
+        // A change can bring new flaws, so it is not all routine yet; and
+        // hardware new to it starts its own count over.
+        if !changes.is_empty() {
+            project.clean_runs.risky_change();
+        }
+        if !port_kept {
+            project.clean_runs.dockings = 0;
+        }
+        if !return_kept {
+            project.clean_runs.booster_returns = 0;
+        }
+        if !edl_fitted.is_empty() {
+            project.clean_runs.landings = 0;
+        }
         if draw_port {
             project.flaws.retain(|f| f.phase != crate::flaw::FlawPhase::Rendezvous);
             project.flaws.extend(crate::flaw::generate_rendezvous_flaws(

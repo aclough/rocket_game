@@ -1199,3 +1199,86 @@ fn a_launch_the_planner_cannot_route_flies_its_nominal_legs() {
         other => panic!("{other:?}"),
     }
 }
+
+/// 30_ANIMATIONS.md §6: a launch leaves a scene with every step it
+/// reached and its faults, counts towards its design's being routine
+/// when nothing went wrong, and the next day starts with none.
+#[test]
+fn a_launch_leaves_a_scene_and_counts_when_it_is_clean() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::FlightEvent;
+    let fly = |flaws: Vec<crate::flaw::Flaw>, runs: u32| {
+        let mut gs = GameState::new("Test".into(), 1);
+        let item = shelve_rocket(&mut gs, flaws);
+        gs.player_company.rocket_projects[0].clean_runs.launches = runs;
+        gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 1_000.0 }], false).expect("launched");
+        gs
+    };
+    let runs = |gs: &GameState| gs.player_company.rocket_projects[0].clean_runs.launches;
+
+    let mut gs = fly(Vec::new(), 0);
+    let scene = &gs.scenes[0];
+    assert!(scene.full && !scene.trouble() && scene.record.is_none() && scene.unreached.is_empty());
+    assert_eq!(scene.steps[..2].iter().map(|s| s.event).collect::<Vec<_>>(), [FlightEvent::Ignition { group: 0 }, FlightEvent::MaxQ]);
+    assert_eq!(runs(&gs), 1);
+    gs.advance_day();
+    assert!(gs.scenes.is_empty());
+
+    let gs = fly(Vec::new(), 3);
+    assert!(!gs.scenes[0].full, "routine");
+    assert_eq!(runs(&gs), 3);
+
+    let gs = fly(vec![certain_flaw(1, FlawPhase::MaxQ, 0, FlawConsequence::PerformanceDegradation(0.001))], 3);
+    assert!(gs.scenes[0].full && gs.scenes[0].trouble(), "a fault is shown in full");
+    assert_eq!(gs.scenes[0].steps[1].faults.len(), 1);
+    assert_eq!(runs(&gs), 3, "and it stays routine");
+
+    let gs = fly(vec![certain_flaw(1, FlawPhase::MaxQ, 0, FlawConsequence::StageLoss)], 1);
+    let scene = &gs.scenes[0];
+    assert_eq!((scene.steps.len(), scene.unreached.first()), (2, Some(&FlightEvent::Burn { group: 0 })));
+    assert!(scene.record.is_some());
+    assert_eq!(runs(&gs), 1);
+
+    let gs = fly(vec![certain_flaw(1, FlawPhase::Ignition, 0, FlawConsequence::PadAbort { delay_days: 5 })], 0);
+    assert!(matches!(gs.scenes[0].ending, crate::scene::SceneEnding::Held(_)), "{:?}", gs.scenes[0].ending);
+    assert_eq!(runs(&gs), 0);
+}
+
+/// A change that can bring new flaws costs a design one of its clean
+/// runs, and hardware new to it starts that kind over
+/// (30_ANIMATIONS.md §6.2).
+#[test]
+fn risky_changes_cost_a_clean_run() {
+    use crate::engine_project::{EngineImprovementKind, UprateKind};
+    use crate::project::{DesignStatus, Improvement, ImprovementId};
+    let mut gs = GameState::new("Test".into(), 1);
+    shelve_rocket(&mut gs, Vec::new());
+    let id = RocketProjectId(1);
+    let full = crate::scene::CleanRuns { launches: 3, booster_returns: 3, landings: 3, dockings: 3, burns: 3, deploys: 3 };
+    gs.player_company.rocket_projects[0].status = DesignStatus::Testing { work_completed: 0.0 };
+    gs.player_company.rocket_projects[0].clean_runs = full.clone();
+    let mut groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    groups[0][0].propellant_mass_kg += 5_000.0;
+    groups[2][0].legs = Some(crate::stage::Legs { mass_kg: 20.0 });
+    gs.apply_rocket_modification(id, groups).expect("modified");
+    let runs = &gs.player_company.rocket_projects[0].clean_runs;
+    assert_eq!((runs.launches, runs.burns, runs.landings), (2, 2, 0));
+
+    // An uprate on one of its engines, through the day's research.
+    gs.player_company.rocket_projects[0].clean_runs = full;
+    let engine = &mut gs.player_company.engine_projects[0];
+    let uprate = |id: u64, flaw_rolls| Improvement {
+        id: ImprovementId(id), description: "Uprate".into(), actualized: false, accepted: true,
+        kind: EngineImprovementKind::Uprate { kind: UprateKind::Production, magnitude: 1.3, flaw_rolls, flaw_chance: 0.0 },
+    };
+    engine.improvements = vec![uprate(1, 2), uprate(2, 0)];
+    engine.status = DesignStatus::Testing { work_completed: 0.0 };
+    engine.teams_assigned = 5;
+    assert!(engine.start_revision());
+    for _ in 0..400 {
+        gs.advance_day();
+        if gs.player_company.engine_projects[0].improvements.iter().all(|i| i.actualized) { break; }
+    }
+    assert!(gs.player_company.engine_projects[0].improvements.iter().all(|i| i.actualized), "the revision ends");
+    assert_eq!(gs.player_company.rocket_projects[0].clean_runs.launches, 2, "one of the two was risky");
+}

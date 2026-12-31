@@ -677,7 +677,13 @@ impl GameState {
         // The pad takes the unit from the shelf, so it goes back there
         // for the moment of the launch.
         self.player_company.manufacturing.inventory.rockets.push(unit);
+        let speed = self.speed;
         let launched = self.launch_mission(item_id, &crate::contract::Mission::to(to.name()), payloads, true);
+        // Every launch stops the clock; a script's only if there is
+        // something to look at (30_ANIMATIONS.md §8.4).
+        if matches!(launched, Some((_, None))) && self.scenes.last().is_some_and(|s| !s.trouble()) {
+            self.speed = speed;
+        }
         let retake = |game: &mut GameState, run: &mut MissionRun| {
             if let Some(unit) = game.player_company.manufacturing.inventory.take_rocket(item_id) {
                 run.roles[who.0].bound = Bound::Held(Box::new(unit));

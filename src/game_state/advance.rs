@@ -30,6 +30,7 @@ impl GameState {
     /// them changes every seed's history.
     pub fn advance_day(&mut self) -> Vec<GameEvent> {
         let mut events = Vec::new();
+        self.scenes.clear();
 
         self.tick_research(&mut events);
         if self.date.is_first_of_month() {
@@ -72,6 +73,7 @@ impl GameState {
     /// completions, reactor attempts, reactor completions: the order
     /// the RNG has always been drawn in.
     fn tick_research(&mut self, events: &mut Vec<GameEvent>) {
+        let uprates_before: Vec<usize> = self.player_company.engine_projects.iter().map(|p| p.risky_improvements()).collect();
         let crate::company::ResearchTick {
             events: research_events,
             newly_designed_engines,
@@ -83,6 +85,17 @@ impl GameState {
             self.player_company.tick_daily_research(&mut self.seed.contingent_rng, &self.balance, world_seed)
         };
         self.emit_all(events, research_events);
+        // An uprate can bring new flaws to every rocket on that engine.
+        let company = &mut self.player_company;
+        for (engine, before) in company.engine_projects.iter().zip(uprates_before) {
+            for _ in before..engine.risky_improvements() {
+                for rocket in company.rocket_projects.iter_mut()
+                    .filter(|r| r.design.stage_groups.iter().flatten().any(|s| s.engine.id == engine.design.id))
+                {
+                    rocket.clean_runs.risky_change();
+                }
+            }
+        }
 
         self.resolve_tech_attempts::<crate::engine_project::EngineProject>(
             tech_def_attempts, events,

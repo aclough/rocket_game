@@ -327,6 +327,8 @@ mod tests {
         let screen = render(&app, 120, 40);
         assert!(screen.contains("Comsat 1") && screen.contains("Ready to launch"), "{screen}");
         press(&mut app, &[KeyCode::Enter]);
+        assert!(matches!(app.input_mode, InputMode::Scene(_)), "its launch is shown");
+        app.sit_through();
         assert!(matches!(app.input_mode, InputMode::Normal));
         assert_eq!((app.active_tab, app.selected_mission_run()), (Tab::Launches, Some(0)));
 
@@ -420,6 +422,7 @@ mod tests {
         let InputMode::MissionLaunch { state } = &app.input_mode else { panic!() };
         assert_eq!(state.parked_choices(), vec![(RoleId(0), tug)]);
         press(&mut app, &[KeyCode::Enter]);
+        app.sit_through();
         assert_eq!(app.game.mission_runs.len(), 1);
 
         // It is the mission's now: not the player's to fly or dock.
@@ -467,6 +470,7 @@ mod tests {
     fn a_stopped_mission_says_why() {
         let mut app = on_missions(apollo());
         press(&mut app, &[KeyCode::Char('l'), KeyCode::Enter]);
+        app.sit_through();
         for _ in 0..30 {
             if app.game.mission_runs[0].cursor == 6 {
                 break;

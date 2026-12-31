@@ -684,6 +684,8 @@ pub struct LaunchSimResult {
     /// Every event the ascent walked, in order, up to and including the
     /// one that lost the vehicle: what a flight review covers.
     pub events_reached: Vec<FlightEvent>,
+    /// Every event of the ascent had nothing ended it, in order.
+    pub planned_events: Vec<FlightEvent>,
     /// Extra bus draw the ascent's flaws put on the vehicle, watts.
     pub extra_draw_w: f64,
     /// The legs the launch was judged against: the planner's route for
@@ -879,7 +881,8 @@ pub fn simulate_launch_mission(
     let mut extra_draw_w = 0.0;
 
     let mut booster_landings: Vec<BoosterLanding> = Vec::new();
-    for event in ascent_events(&groups, ambient > 0.0) {
+    let planned_events = ascent_events(&groups, ambient > 0.0);
+    for &event in &planned_events {
         events_reached.push(event);
         let roll = roll_event_flaws(rng, &mut degraded, event, &engines, &rockets, true);
         activations.extend(roll.activations);
@@ -970,6 +973,7 @@ pub fn simulate_launch_mission(
         rocket_flaw_discoveries,
         flaw_rolled_groups: groups.into_iter().collect(),
         events_reached,
+        planned_events,
         extra_draw_w,
         nominal_legs: route.map_or_else(Vec::new, |r| r.legs),
         scrub,

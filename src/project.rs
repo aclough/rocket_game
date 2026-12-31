@@ -416,6 +416,10 @@ pub struct DesignProject<D: Designable> {
     /// (29_SPACECRAFT_UI.md §2).
     #[serde(default)]
     pub flights: u32,
+    /// What a rocket design has done without a fault: how long its next
+    /// launch or landing plays for (30_ANIMATIONS.md §6.2).
+    #[serde(default)]
+    pub clean_runs: crate::scene::CleanRuns,
     /// Automatically start a revision as soon as testing discovers a
     /// flaw. Default on: for a project you aren't yet mass-producing,
     /// revising promptly is what you'd do anyway. Turn it off on a
@@ -471,6 +475,7 @@ impl<D: Designable> DesignProject<D> {
             material_cost_multiplier: 1.0,
             test_difficulty: 0,
             flights: 0,
+            clean_runs: Default::default(),
             auto_revise: crate::flaw::auto_revise_default(),
             auto_retrofit: crate::flaw::auto_revise_default(),
             retired: false,
@@ -698,6 +703,13 @@ impl<D: Designable> DesignProject<D> {
         }
 
         events
+    }
+
+    /// Improvements taken in that risked new flaws: the uprates.
+    pub fn risky_improvements(&self) -> usize {
+        self.improvements.iter()
+            .filter(|i| i.actualized && D::improvement_side_effects(&i.kind).0 > 0)
+            .count()
     }
 
     /// Start revising every discovered flaw, pending improvement and

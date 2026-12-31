@@ -1,0 +1,285 @@
+//! Something risky that has just happened, step by step, for the screen
+//! to play back (30_ANIMATIONS.md). The game puts a scene on
+//! `GameState::scenes` as it resolves one; nothing here rolls anything,
+//! and a moment of a scene depends only on the scene and the time.
+
+use serde::{Deserialize, Serialize};
+
+use crate::balance_config::AnimationConfig;
+use crate::launch::{FlawActivation, FlightEvent, LaunchOutcome, LaunchRecord, LaunchSimResult};
+
+/// How many of each risky thing a design has done without a fault, up to
+/// the number that makes it routine (§6.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanRuns {
+    pub launches: u32,
+    pub booster_returns: u32,
+    /// On any surface.
+    pub landings: u32,
+    pub dockings: u32,
+    /// In space.
+    pub burns: u32,
+    pub deploys: u32,
+}
+
+impl CleanRuns {
+    /// A change that can bring new flaws: a modification, or an uprate
+    /// on an engine the design uses. One more of each kind before it is
+    /// routine again.
+    pub fn risky_change(&mut self) {
+        for runs in [
+            &mut self.launches, &mut self.booster_returns, &mut self.landings,
+            &mut self.dockings, &mut self.burns, &mut self.deploys,
+        ] {
+            *runs = runs.saturating_sub(1);
+        }
+    }
+
+    /// Count one of a kind, and whether to show it in full: it is not
+    /// routine yet, or something went wrong with it. One with a fault
+    /// neither adds to `runs` nor takes from it.
+    pub fn count(runs: &mut u32, clean: bool, cfg: &AnimationConfig) -> bool {
+        let routine = *runs >= cfg.routine_after;
+        if clean && !routine {
+            *runs += 1;
+        }
+        !(clean && routine)
+    }
+}
+
+/// One step of a scene and the faults that fired at it.
+#[derive(Debug, Clone)]
+pub struct SceneStep {
+    pub event: FlightEvent,
+    pub faults: Vec<FlawActivation>,
+}
+
+/// How a scene ended, in the words of its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneEnding {
+    Good(String),
+    /// It went on, the worse for it.
+    Hurt(String),
+    /// It never left the pad, and is still there.
+    Held(String),
+    Lost(String),
+}
+
+impl SceneEnding {
+    pub fn words(&self) -> &str {
+        match self {
+            SceneEnding::Good(w) | SceneEnding::Hurt(w) | SceneEnding::Held(w) | SceneEnding::Lost(w) => w,
+        }
+    }
+
+    pub fn is_good(&self) -> bool {
+        matches!(self, SceneEnding::Good(_))
+    }
+}
+
+/// A launch, as the screen plays it.
+#[derive(Debug, Clone)]
+pub struct Scene {
+    pub vehicle: String,
+    /// Where it is bound, as the player reads it.
+    pub destination: String,
+    /// The steps it took, up to the one that ended it.
+    pub steps: Vec<SceneStep>,
+    /// The steps it would have taken after those.
+    pub unreached: Vec<FlightEvent>,
+    pub ending: SceneEnding,
+    /// Shown at full length, and not at the routine one.
+    pub full: bool,
+    /// The result to show when it is over, when there is one yet: a
+    /// launch that gets away has its record on arrival.
+    pub record: Option<LaunchRecord>,
+}
+
+impl Scene {
+    pub fn launch(vehicle: &str, destination: &str, sim: &LaunchSimResult, full: bool) -> Scene {
+        // A booster's way back is not part of the climb.
+        let steps: Vec<SceneStep> = sim.events_reached.iter().filter(|e| !e.is_booster())
+            .map(|&event| SceneStep {
+                event,
+                faults: sim.flaws_activated.iter().filter(|a| a.event == Some(event)).cloned().collect(),
+            })
+            .collect();
+        let destination = crate::contract::destination_display_name(destination).to_string();
+        Scene {
+            vehicle: vehicle.to_string(),
+            unreached: sim.planned_events[steps.len().min(sim.planned_events.len())..].to_vec(),
+            steps,
+            ending: match &sim.outcome {
+                LaunchOutcome::Success => SceneEnding::Good(format!("On its way to {destination}")),
+                LaunchOutcome::PartialFailure { reason } => SceneEnding::Hurt(reason.clone()),
+                LaunchOutcome::Failure { reason } => SceneEnding::Lost(reason.clone()),
+                LaunchOutcome::Scrubbed { reason, delay_days } =>
+                    SceneEnding::Held(format!("Scrubbed: {reason}. A {delay_days}-day stand-down")),
+            },
+            destination,
+            full,
+            record: None,
+        }
+    }
+
+    /// Whether anything went wrong.
+    pub fn trouble(&self) -> bool {
+        !self.ending.is_good() || self.steps.iter().any(|s| !s.faults.is_empty())
+    }
+}
+
+/// How large a share of the time a step gets.
+fn share(event: FlightEvent) -> f64 {
+    match event {
+        FlightEvent::Burn { group: 0 } => 2.0,
+        FlightEvent::Burn { .. } => 2.5,
+        FlightEvent::Ignition { group: 0 } => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// The countdown's share.
+const COUNTDOWN_SHARE: f64 = 1.8;
+
+/// How far into its step a fault strikes.
+const FAULT_AT: f64 = 0.35;
+
+/// When each part of a scene begins, in seconds from its start.
+#[derive(Debug, Clone)]
+pub struct Timeline {
+    /// Each step's beginning; the countdown is before the first.
+    pub step_starts: Vec<f64>,
+    pub ending_start: f64,
+    pub end: f64,
+    /// When the faults strike, for the steps that have any.
+    pub fault_times: Vec<Option<f64>>,
+}
+
+impl Timeline {
+    pub fn new(scene: &Scene, cfg: &AnimationConfig) -> Timeline {
+        let (total, ending) = if scene.full {
+            (cfg.launch_full_s, cfg.ending_s)
+        } else {
+            (cfg.launch_routine_s, cfg.ending_s * cfg.launch_routine_s / cfg.launch_full_s)
+        };
+        // Shared among all it would have taken, so that one cut short
+        // does not play slower and give itself away.
+        let shares: f64 = COUNTDOWN_SHARE
+            + scene.steps.iter().map(|s| s.event).chain(scene.unreached.iter().copied()).map(share).sum::<f64>();
+        let unit = (total - ending).max(0.0) / shares;
+        let mut at = COUNTDOWN_SHARE * unit;
+        let (mut step_starts, mut fault_times) = (Vec::new(), Vec::new());
+        for step in &scene.steps {
+            step_starts.push(at);
+            let length = share(step.event) * unit;
+            fault_times.push((!step.faults.is_empty()).then_some(at + length * FAULT_AT));
+            at += length + cfg.fault_s * step.faults.len() as f64;
+        }
+        Timeline {
+            step_starts,
+            ending_start: at,
+            end: at + ending + if scene.ending.is_good() { 0.0 } else { cfg.fault_s },
+            fault_times,
+        }
+    }
+
+    /// The step playing at `at`; `None` in the countdown.
+    pub fn step_at(&self, at: f64) -> Option<usize> {
+        self.step_starts.iter().rposition(|&start| start <= at)
+    }
+
+    /// How far through step `i` it is at `at`, 0 to 1.
+    pub fn progress(&self, i: usize, at: f64) -> f64 {
+        let end = self.step_starts.get(i + 1).copied().unwrap_or(self.ending_start);
+        let start = self.step_starts[i];
+        if end <= start { 1.0 } else { ((at - start) / (end - start)).clamp(0.0, 1.0) }
+    }
+
+    /// Where a key takes it from `at`: to the next fault, else to an
+    /// ending that is not a good one, else out of the scene (`None`).
+    pub fn skip_from(&self, at: f64, scene: &Scene) -> Option<f64> {
+        let fault = self.fault_times.iter().flatten().copied().find(|&t| t > at);
+        fault.or((!scene.ending.is_good() && at < self.ending_start).then_some(self.ending_start))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::flaw::FlawConsequence;
+
+    fn events() -> Vec<FlightEvent> {
+        crate::launch::ascent_events(&[0, 1], true)
+    }
+
+    /// A two-stage launch that reached `reached` steps, a fault at each
+    /// of `faulty`.
+    pub(crate) fn scene(reached: usize, faulty: &[usize], ending: SceneEnding, full: bool) -> Scene {
+        let fault = |event| FlawActivation {
+            flaw_description: "Bearing seizes".into(), consequence: FlawConsequence::EngineLoss,
+            source: "Engine E".into(), event: Some(event),
+        };
+        let all = events();
+        Scene {
+            vehicle: "Test 1".into(), destination: "Low Earth Orbit".into(),
+            steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
+                event, faults: if faulty.contains(&i) { vec![fault(event)] } else { Vec::new() },
+            }).collect(),
+            unreached: all[reached..].to_vec(),
+            ending, full, record: None,
+        }
+    }
+
+    /// Three clean runs make it routine; one with a fault counts for
+    /// nothing either way and is always shown in full; a risky change
+    /// costs one.
+    #[test]
+    fn three_clean_runs_make_it_routine() {
+        let cfg = AnimationConfig::default();
+        let mut clean = CleanRuns::default();
+        let fly = |clean: &mut CleanRuns, ok| CleanRuns::count(&mut clean.launches, ok, &cfg);
+        assert_eq!([true, false, true, true].map(|ok| fly(&mut clean, ok)), [true; 4]);
+        assert!(!fly(&mut clean, true), "the fourth clean one is routine");
+        assert!(fly(&mut clean, false), "a fault is shown in full");
+        assert!(!fly(&mut clean, true), "and it stays routine");
+        clean.risky_change();
+        assert_eq!([true, true].map(|ok| fly(&mut clean, ok)), [true, false]);
+        let mut fresh = CleanRuns::default();
+        fresh.risky_change();
+        assert_eq!(fresh, CleanRuns::default());
+    }
+
+    #[test]
+    fn a_scene_takes_the_time_it_is_given() {
+        let cfg = AnimationConfig::default();
+        let good = || SceneEnding::Good("Away".into());
+        let end = |s: &Scene| Timeline::new(s, &cfg).end;
+        assert!((end(&scene(6, &[], good(), true)) - cfg.launch_full_s).abs() < 1e-9);
+        assert!((end(&scene(6, &[], good(), false)) - cfg.launch_routine_s).abs() < 1e-9);
+        assert!((end(&scene(6, &[1, 4], good(), true)) - cfg.launch_full_s - 2.0 * cfg.fault_s).abs() < 1e-9);
+        // Cut short, it runs at the pace of a whole one until then.
+        let (whole, lost) = (scene(6, &[], good(), true), scene(3, &[2], SceneEnding::Lost("Gone".into()), true));
+        let (whole, lost) = (Timeline::new(&whole, &cfg), Timeline::new(&lost, &cfg));
+        assert_eq!(whole.step_starts[..3], lost.step_starts[..]);
+        assert_eq!((whole.step_at(0.0), whole.step_at(whole.step_starts[2])), (None, Some(2)));
+    }
+
+    /// A key goes from fault to fault, and then to the end.
+    #[test]
+    fn skipping_stops_at_every_fault() {
+        let cfg = AnimationConfig::default();
+        let s = scene(6, &[1, 4], SceneEnding::Good("Away".into()), true);
+        let t = Timeline::new(&s, &cfg);
+        let first = t.skip_from(0.6, &s).unwrap();
+        assert_eq!(t.step_at(first), Some(1));
+        let second = t.skip_from(first, &s).unwrap();
+        assert_eq!(t.step_at(second), Some(4));
+        assert_eq!(t.skip_from(second, &s), None);
+        // One that falls short with nothing broken still says so.
+        let s = scene(6, &[], SceneEnding::Lost("Short".into()), true);
+        let t = Timeline::new(&s, &cfg);
+        assert_eq!(t.skip_from(0.6, &s), Some(t.ending_start));
+        assert_eq!(t.skip_from(t.ending_start, &s), None);
+    }
+}

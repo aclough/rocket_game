@@ -22,7 +22,7 @@ use crate::ui::{
 /// gets a reactor project, two parked spacecraft at the same orbit (so
 /// docking has a candidate), a rocket in flight to the Moon, a campaign
 /// soliciting bids, and one rocket in inventory to launch.
-fn rich_app() -> App {
+pub(super) fn rich_app() -> App {
     let mut game = crate::game_state::GameState::new("Smoke Co".into(), 11);
     let mut policy = BasicPolicy::new();
     for _ in 0..900 {
@@ -103,6 +103,8 @@ fn rich_app() -> App {
             player_bid: None,
         },
     });
+    // Its launches are long over.
+    game.scenes.clear();
     App::new(game)
 }
 
@@ -191,6 +193,9 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             contract_picks: (0..company.active_contracts.len()).map(|i| (i, false)).collect(),
             spacecraft_picks: Vec::new(), spacecraft_item_ids: Vec::new(), cursor: 0,
         }),
+        ("scene", InputMode::Scene(Box::new(crate::ui::Playing::new(
+            crate::scene::tests::scene(6, &[1], crate::scene::SceneEnding::Good("Away".into()), true), &app.game.balance.animation,
+        )))),
         ("launch result", InputMode::LaunchResult { record: record.clone() }),
         ("landing result", InputMode::LandingResult { record: crate::launch::LandingRecord {
             date: record.launch_date, rocket_name: record.rocket_name.clone(), contract_id: record.contract_id,

@@ -242,6 +242,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
             material_cost_multiplier: 1.0,
             test_difficulty: 0,
             flights: 0,
+            clean_runs: Default::default(),
         });
         // Mature product line: the learning curve starts well down.
         company.engine_build_counts.insert(project_id, cfg.prior_builds);

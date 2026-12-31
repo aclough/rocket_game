@@ -41,6 +41,7 @@ pub mod game_state;
 pub mod policy;
 pub mod sim;
 pub mod save;
+pub mod scene;
 pub mod report;
 pub mod ui;
 

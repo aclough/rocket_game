@@ -9,6 +9,7 @@ use crate::contract::Mission;
 use crate::event::{GameEvent, ProjectEvent};
 use crate::project::ProjectKind;
 use crate::flaw::FoundBy;
+use crate::scene::{CleanRuns, Scene};
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
 
 use super::*;
@@ -241,6 +242,7 @@ impl GameState {
             self.open_flight_reviews(
                 rocket_project_id, &rocket_name, &rp_design_for_review, &sim.events_reached, 0, &mut events,
             );
+            self.show_launch(rocket_project_id, &rocket_name, destination, &sim);
             self.emit(&mut events, GameEvent::LaunchScrubbed {
                 rocket_name: rocket_name.clone(), reason: reason.clone(), delay_days: *delay_days,
             });
@@ -254,6 +256,7 @@ impl GameState {
                 outcome: sim.outcome.clone(),
                 flaws_activated: sim.flaws_activated,
             };
+            self.set_scene_record(&record);
             self.speed = GameSpeed::Paused;
             return Some((events, Some(record)));
         }
@@ -262,6 +265,8 @@ impl GameState {
         // numbers.
         let mut payloads = payloads;
         self.number_vehicle(inv_rocket.rocket_project_id, &mut inv_rocket.rocket_name, &mut payloads);
+
+        self.show_launch(inv_rocket.rocket_project_id, &inv_rocket.rocket_name, destination, &sim);
 
         // What bit on the way up and on each booster's way back, by the
         // name it flew under, then what that taught.
@@ -341,6 +346,7 @@ impl GameState {
                 flaws_activated: sim.flaws_activated,
             };
             self.player_company.launch_history.push(record.clone());
+            self.set_scene_record(&record);
             self.speed = GameSpeed::Paused;
             return Some((events, Some(record)));
         }
@@ -421,6 +427,22 @@ impl GameState {
         self.speed = GameSpeed::Paused;
 
         Some((events, None))
+    }
+
+    /// Put a launch on the list for the screen, and count it towards its
+    /// design's being routine (30_ANIMATIONS.md §6).
+    fn show_launch(&mut self, project: RocketProjectId, vehicle: &str, destination: &str, sim: &launch::LaunchSimResult) {
+        let clean = matches!(sim.outcome, LaunchOutcome::Success) && sim.flaws_activated.is_empty();
+        let full = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project)
+            .is_none_or(|rp| CleanRuns::count(&mut rp.clean_runs.launches, clean, &self.balance.animation));
+        self.scenes.push(Scene::launch(vehicle, destination, sim, full));
+    }
+
+    /// The record of the launch just shown.
+    fn set_scene_record(&mut self, record: &LaunchRecord) {
+        if let Some(scene) = self.scenes.last_mut() {
+            scene.record = Some(record.clone());
+        }
     }
 
     /// Process daily flight advancement. Returns events generated.

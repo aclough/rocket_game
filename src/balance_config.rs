@@ -247,6 +247,33 @@ impl Default for DockingConfig {
     }
 }
 
+/// How long the animations of risky events run, seconds
+/// (30_ANIMATIONS.md §4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimationConfig {
+    /// Clean runs of a kind after which a design's next is routine.
+    pub routine_after: u32,
+    pub launch_full_s: f64,
+    pub launch_routine_s: f64,
+    /// Added for each fault, to read it.
+    pub fault_s: f64,
+    /// How long the last line stays, out of the full length.
+    pub ending_s: f64,
+    /// Keys this soon after the start are ignored: the one that
+    /// launched must not skip it too.
+    pub key_guard_s: f64,
+}
+
+impl Default for AnimationConfig {
+    fn default() -> Self {
+        AnimationConfig {
+            routine_after: 3, launch_full_s: 10.0, launch_routine_s: 2.5,
+            fault_s: 1.5, ending_s: 1.0, key_guard_s: 0.5,
+        }
+    }
+}
+
 /// All tunable balance parameters. Lives on `GameState` (serialized
 /// into saves, so a save remembers the balance it was played under).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -271,6 +298,7 @@ pub struct BalanceConfig {
     pub edl: EdlConfig,
     pub flyback: FlybackConfig,
     pub docking: DockingConfig,
+    pub animation: AnimationConfig,
 }
 
 impl BalanceConfig {

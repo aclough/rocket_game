@@ -72,11 +72,9 @@ impl App {
         };
 
         match launched {
-            Some((_events, Some(record))) => {
-                self.input_mode = InputMode::LaunchResult { record };
-            }
-            Some((_events, None)) => {
-                self.status_message = Some("Flight departed — in transit".into());
+            // Its scene plays next, and has the record if there is one.
+            Some(_) => {
+                self.status_message = None;
                 self.exit_modal();
             }
             None => {

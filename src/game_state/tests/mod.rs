@@ -167,6 +167,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
         material_cost_multiplier: 1.0,
         test_difficulty: 0,
         flights: 0,
+        clean_runs: Default::default(),
     };
     let ep2 = EngineProject {
         auto_revise: crate::flaw::auto_revise_default(),
@@ -190,6 +191,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
         material_cost_multiplier: 1.0,
         test_difficulty: 0,
         flights: 0,
+        clean_runs: Default::default(),
     };
 
     (design, vec![ep1, ep2])

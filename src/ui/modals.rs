@@ -396,11 +396,12 @@ impl App {
                     _ => {}
                 }
             }
+            InputMode::Scene(_) => self.handle_scene_key(),
             InputMode::LaunchResult { .. } | InputMode::LandingResult { .. } => {
                 // Any key dismisses the result
                 match key {
                     KeyCode::Enter | KeyCode::Esc | KeyCode::Char(_) => {
-                        self.exit_modal();
+                        self.result_dismissed();
                     }
                     _ => {}
                 }

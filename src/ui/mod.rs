@@ -11,6 +11,7 @@ mod draft;
 mod guide;
 mod missions;
 mod modals;
+mod scene;
 mod script_editor;
 mod tabs;
 #[cfg(test)]
@@ -22,6 +23,8 @@ pub use guide::next_after;
 pub use designer::{DesignerMode, DesignerSubMode, EnginePick, PickSlot, RocketDesignerState};
 pub use cargo::{CargoAction, CargoRow};
 pub use missions::MissionLaunchState;
+pub use scene::Playing;
+use scene::Show;
 pub use draft::DraftSession;
 pub use script_editor::{EditorPane, EditorSub, NewDraft, Planning, ScriptEditorState};
 
@@ -127,6 +130,9 @@ impl Tab {
 /// enough that idling costs nothing, short enough that the UI still feels
 /// immediate.
 const PAUSED_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The same while a scene plays: 25 frames a second.
+const SCENE_FRAME: Duration = Duration::from_millis(40);
 
 /// How long to block waiting for input before the main loop comes round
 /// again.
@@ -284,6 +290,8 @@ pub enum InputMode {
         /// Row in the merged manifest (contracts then spacecraft).
         cursor: usize,
     },
+    /// Playing back something risky, full screen (30_ANIMATIONS.md).
+    Scene(Box<Playing>),
     /// Showing launch result.
     LaunchResult {
         record: crate::launch::LaunchRecord,
@@ -444,6 +452,8 @@ pub struct App {
     pub selected_item: usize,
     /// Speed before entering a modal, so we can restore on exit.
     pub pre_modal_speed: Option<GameSpeed>,
+    /// The scenes still to play, and what comes after them.
+    show: Option<Show>,
 }
 
 /// Step through a slice of values, wrapping at either end. Direction
@@ -468,6 +478,7 @@ impl App {
             input_mode: InputMode::Normal,
             selected_item: 0,
             pre_modal_speed: None,
+            show: None,
         }
     }
 
@@ -550,11 +561,16 @@ impl App {
 
     fn main_loop(&mut self, terminal: &mut Tui) -> io::Result<()> {
         let mut last_tick = Instant::now();
+        let mut last_frame = Instant::now();
 
         while self.running {
+            self.advance_scene(last_frame.elapsed());
+            last_frame = Instant::now();
             terminal.draw(|frame| draw::draw(frame, self))?;
 
-            let tick_rate = if self.game.speed == GameSpeed::Paused {
+            let tick_rate = if matches!(self.input_mode, InputMode::Scene(_)) {
+                SCENE_FRAME // The clock is stopped while one plays
+            } else if self.game.speed == GameSpeed::Paused {
                 PAUSED_POLL_INTERVAL // Still responsive to input when paused
             } else {
                 Duration::from_millis(self.game.speed.tick_ms())
@@ -599,6 +615,16 @@ impl App {
             self.autosave();
         }
 
+        // Everything else the day has to say waits for the scenes: it
+        // would give away how they end.
+        if !self.game.scenes.is_empty() {
+            self.status_message = None;
+        }
+        self.show_scenes(day_events);
+    }
+
+    /// What the UI does with a day's events, once any scenes are over.
+    fn after_day(&mut self, day_events: &[crate::event::GameEvent]) {
         // Switch to Events tab on critical events
         if day_events.iter().any(|e| e.importance() == crate::event::EventImportance::Critical) {
             self.active_tab = Tab::Events;
@@ -632,12 +658,15 @@ impl App {
                 self.enter_modal(InputMode::Campaigns { selected });
             }
         }
-        self.guide_observe(&day_events);
+        self.guide_observe(day_events);
         self.guide_maybe_popup();
     }
 
     fn handle_key(&mut self, key: KeyCode) {
         self.handle_key_inner(key);
+        if !self.game.scenes.is_empty() {
+            self.show_scenes(Vec::new());
+        }
         self.guide_after_input();
     }
 

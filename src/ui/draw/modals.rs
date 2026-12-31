@@ -756,6 +756,8 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
 
             render_modal(frame, modal_area, " Launch Manifest ", lines);
         }
+        // Full screen, drawn by `draw`; here only behind a bug report.
+        InputMode::Scene(playing) => draw_scene(frame, playing, area),
         InputMode::LaunchResult { record } => {
             let mut lines = vec![
                 Line::from(""),
