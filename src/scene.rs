@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::balance_config::AnimationConfig;
+use crate::balance_config::{AnimationConfig, BodiesConfig};
+use crate::rocket::RocketDesign;
 use crate::launch::{FlawActivation, FlightEvent, LaunchOutcome, LaunchRecord, LaunchSimResult};
 
 /// How many of each risky thing a design has done without a fault, up to
@@ -78,12 +79,42 @@ impl SceneEnding {
     }
 }
 
+/// The size of a stage, for drawing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageShape {
+    pub diameter_m: f64,
+    pub length_m: f64,
+    pub engines: u32,
+}
+
+/// The rocket's shape as it stood on the pad: its groups from the bottom
+/// up, each with its core first and then its side boosters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stack {
+    pub groups: Vec<Vec<StageShape>>,
+    /// The fairing's diameter; 0 without one, when the nose is as wide as
+    /// what is under it.
+    pub nose_m: f64,
+}
+
+impl Stack {
+    pub fn of(design: &RocketDesign, bodies: &BodiesConfig) -> Stack {
+        Stack {
+            groups: design.stage_groups.iter().map(|g| g.iter().map(|s| StageShape {
+                diameter_m: s.body_diameter_m(bodies), length_m: s.body_length_m(bodies), engines: s.engine_count,
+            }).collect()).collect(),
+            nose_m: design.stage_groups.iter().flatten().filter_map(|s| s.fairing.as_ref()).map(|f| f.diameter_m).fold(0.0, f64::max),
+        }
+    }
+}
+
 /// A launch, as the screen plays it.
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub vehicle: String,
     /// Where it is bound, as the player reads it.
     pub destination: String,
+    pub stack: Stack,
     /// The steps it took, up to the one that ended it.
     pub steps: Vec<SceneStep>,
     /// The steps it would have taken after those.
@@ -97,7 +128,7 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn launch(vehicle: &str, destination: &str, sim: &LaunchSimResult, full: bool) -> Scene {
+    pub fn launch(vehicle: &str, destination: &str, stack: Stack, sim: &LaunchSimResult, full: bool) -> Scene {
         // A booster's way back is not part of the climb.
         let steps: Vec<SceneStep> = sim.events_reached.iter().filter(|e| !e.is_booster())
             .map(|&event| SceneStep {
@@ -108,6 +139,7 @@ impl Scene {
         let destination = crate::contract::destination_display_name(destination).to_string();
         Scene {
             vehicle: vehicle.to_string(),
+            stack,
             unreached: sim.planned_events[steps.len().min(sim.planned_events.len())..].to_vec(),
             steps,
             ending: match &sim.outcome {
@@ -154,6 +186,8 @@ pub struct Timeline {
     pub end: f64,
     /// When the faults strike, for the steps that have any.
     pub fault_times: Vec<Option<f64>>,
+    /// How long each is held, to be read.
+    pub fault_s: f64,
 }
 
 impl Timeline {
@@ -181,6 +215,7 @@ impl Timeline {
             ending_start: at,
             end: at + ending + if scene.ending.is_good() { 0.0 } else { cfg.fault_s },
             fault_times,
+            fault_s: cfg.fault_s,
         }
     }
 
@@ -213,6 +248,10 @@ pub(crate) mod tests {
         crate::launch::ascent_events(&[0, 1], true)
     }
 
+    fn shape(diameter_m: f64, engines: u32) -> StageShape {
+        StageShape { diameter_m, length_m: diameter_m * 10.0, engines }
+    }
+
     /// A two-stage launch that reached `reached` steps, a fault at each
     /// of `faulty`.
     pub(crate) fn scene(reached: usize, faulty: &[usize], ending: SceneEnding, full: bool) -> Scene {
@@ -223,6 +262,13 @@ pub(crate) mod tests {
         let all = events();
         Scene {
             vehicle: "Test 1".into(), destination: "Low Earth Orbit".into(),
+            stack: Stack {
+                groups: vec![
+                    vec![shape(3.9, 7), shape(1.6, 1), shape(1.6, 1)],
+                    vec![shape(2.4, 1)],
+                ],
+                nose_m: 3.0,
+            },
             steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
                 event, faults: if faulty.contains(&i) { vec![fault(event)] } else { Vec::new() },
             }).collect(),

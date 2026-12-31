@@ -2,6 +2,7 @@
 //! the steps and what went wrong on the right. Everything here follows
 //! from the scene and the time into it.
 
+use super::closeup::{draw_close, draw_pad, Shot};
 use super::*;
 use crate::flaw::FlawConsequence;
 use crate::launch::FlightEvent;
@@ -29,12 +30,16 @@ pub(super) fn draw_scene(frame: &mut Frame, playing: &Playing, area: Rect) {
     let [picture, list] = Layout::horizontal([Constraint::Min(0), Constraint::Length(list_width)]).areas(inner);
     if picture.width >= 20 {
         let now = Moment::of(playing);
-        frame.render_widget(
-            Canvas::default().marker(Marker::Braille)
-                .x_bounds([0.0, WIDTH]).y_bounds([0.0, HEIGHT])
-                .paint(|ctx| paint_climb(ctx, &now)),
-            picture,
-        );
+        match Shot::of(playing, &now) {
+            Shot::Pad => draw_pad(frame, picture, playing, &now),
+            Shot::Close => draw_close(frame, picture, playing, &now),
+            Shot::Climb => frame.render_widget(
+                Canvas::default().marker(Marker::Braille)
+                    .x_bounds([0.0, WIDTH]).y_bounds([0.0, HEIGHT])
+                    .paint(|ctx| paint_climb(ctx, &now)),
+                picture,
+            ),
+        }
     }
     let rule = Block::default().borders(Borders::LEFT).border_style(Style::default().fg(Color::DarkGray));
     let text = rule.inner(list);
@@ -95,24 +100,26 @@ fn step_list(playing: &Playing) -> Vec<Line<'static>> {
 }
 
 /// What the picture shows at one moment.
-struct Moment {
-    at: f64,
+pub(super) struct Moment {
+    pub(super) at: f64,
+    /// The same, but no later than when it was destroyed.
+    pub(super) then: f64,
     /// How far along the climb the vehicle is, 0 to 1.
-    climb: f64,
+    pub(super) climb: f64,
     /// Counts left to ignition.
-    countdown: Option<u32>,
+    pub(super) countdown: Option<u32>,
     /// The engines' strength, 0 when they are out.
-    flame: f64,
+    pub(super) flame: f64,
     /// Where along the climb each separation was, and how long ago.
-    dropped: Vec<(f64, f64)>,
+    pub(super) dropped: Vec<(f64, f64)>,
     /// Since the last fault struck.
-    since_fault: Option<f64>,
+    pub(super) since_fault: Option<f64>,
     /// Since the vehicle was destroyed.
-    since_lost: Option<f64>,
+    pub(super) since_lost: Option<f64>,
     /// Since it fell short with nothing destroyed.
     falling: Option<f64>,
     /// Since the engines lit on the pad.
-    smoke: Option<f64>,
+    pub(super) smoke: Option<f64>,
 }
 
 /// How much of the climb a step covers, to the others.
@@ -130,7 +137,7 @@ fn is_loss(c: &FlawConsequence) -> bool {
 }
 
 impl Moment {
-    fn of(playing: &Playing) -> Moment {
+    pub(super) fn of(playing: &Playing) -> Moment {
         let (scene, timeline, at) = (&playing.scene, &playing.timeline, playing.at);
         let lost_at = scene.steps.iter().zip(&timeline.fault_times)
             .find(|(s, _)| s.faults.iter().any(|f| is_loss(&f.consequence)))
@@ -162,7 +169,7 @@ impl Moment {
             flame = 0.0;
         }
         Moment {
-            at, climb, flame,
+            at, then, climb, flame,
             // Three counts, however long that is on the screen.
             countdown: timeline.step_starts.first().filter(|t| **t > at).map(|t| (3.0 * (t - at) / t).ceil() as u32),
             dropped: scene.steps.iter().zip(&timeline.step_starts)
@@ -194,21 +201,21 @@ fn path(p: f64) -> (f64, f64) {
 
 /// The unit direction of travel at `p`, corrected for a character being
 /// twice as high as it is wide.
-fn heading(p: f64) -> (f64, f64) {
+pub(super) fn heading(p: f64) -> (f64, f64) {
     let (dx, dy) = (152.0 * p, 90.0 * (1.0 - p));
     let n = dx.hypot(dy).max(1e-9);
     (dx / n, dy / n)
 }
 
 /// A repeatable scatter: the same for the same `n`, 0 to 1.
-fn scatter(n: u64) -> f64 {
+pub(super) fn scatter(n: u64) -> f64 {
     let mut x = n.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-fn dots(ctx: &mut Context, coords: &[(f64, f64)], color: Color) {
+pub(super) fn dots(ctx: &mut Context, coords: &[(f64, f64)], color: Color) {
     ctx.draw(&Points { coords, color });
 }
 
@@ -347,8 +354,9 @@ mod tests {
     fn show_frames() {
         let cfg = crate::balance_config::AnimationConfig::default();
         let mut p = Playing::new(scene(6, &[], SceneEnding::Good("On its way to Low Earth Orbit".into()), true), &cfg);
-        for t in [0.5, 2.2, 3.5, 5.6, 6.6, 8.6, 9.5] {
-            println!("t={t}\n{}", at(&mut p, t, 100, 28));
+        let last = p.timeline.step_starts.clone();
+        for t in [0.5, last[0] + 0.3, last[0] + 0.7, last[1] - 0.1, last[2] + 0.5, last[3] + 0.4, last[4] + 0.4, last[5] + 0.8] {
+            println!("t={t}\n{}", at(&mut p, t, 100, 30));
         }
         let mut lost = scene(5, &[4], SceneEnding::Lost("Bearing seizes".into()), true);
         lost.steps[4].faults[0].consequence = FlawConsequence::StageLoss;

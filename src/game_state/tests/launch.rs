@@ -1218,6 +1218,13 @@ fn a_launch_leaves_a_scene_and_counts_when_it_is_clean() {
 
     let mut gs = fly(Vec::new(), 0);
     let scene = &gs.scenes[0];
+    let design = &gs.player_company.rocket_projects[0].design;
+    for (shapes, stages) in scene.stack.groups.iter().zip(&design.stage_groups) {
+        let (d, l) = (shapes[0].diameter_m, shapes[0].length_m);
+        assert_eq!((d, shapes[0].engines), (stages[0].body_diameter_m(&gs.balance.bodies), stages[0].engine_count));
+        assert!((l / d - gs.balance.bodies.tank_fineness).abs() < 1e-9);
+    }
+    assert_eq!(scene.stack.groups.len(), design.stage_groups.len());
     assert!(scene.full && !scene.trouble() && scene.record.is_none() && scene.unreached.is_empty());
     assert_eq!(scene.steps[..2].iter().map(|s| s.event).collect::<Vec<_>>(), [FlightEvent::Ignition { group: 0 }, FlightEvent::MaxQ]);
     assert_eq!(runs(&gs), 1);

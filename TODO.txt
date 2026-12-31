@@ -1,1 +1,4 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
+
+- Encourage symmetrical side boosters: how many there are matters now that
+  they can fly back, and nothing steers the player away from an odd number.

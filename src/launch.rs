@@ -260,7 +260,8 @@ impl FlightEvent {
         }
     }
 
-    fn group_index(self) -> usize {
+    /// Which group a launch's event is about.
+    pub(crate) fn group_index(self) -> usize {
         match self {
             FlightEvent::Ignition { group } | FlightEvent::Burn { group } | FlightEvent::Separation { group } => group,
             FlightEvent::MaxQ | FlightEvent::PayloadDeploy

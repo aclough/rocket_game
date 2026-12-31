@@ -2,6 +2,7 @@
 //! the rocket designer, the modals and the editors each have a file, and
 //! `format` holds the number formatters (17_REFACTOR.md E2).
 
+mod closeup;
 mod contracts;
 mod designer;
 mod editors;

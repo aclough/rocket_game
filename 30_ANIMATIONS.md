@@ -157,6 +157,7 @@ Two changes. The second goes into the saves.
 struct Scene {
     vehicle: String,                // "Pusher 3"
     destination: String,
+    stack: Stack,                   // each stage's size, for drawing it
     steps: Vec<SceneStep>,          // in order, up to the one that ended it
     unreached: Vec<FlightEvent>,    // what would have come after
     ending: SceneEnding,            // good, hurt, held on the pad or lost, in words
@@ -322,3 +323,18 @@ way:
   judged only on whether what was left had the delta-v, so a second stage that
   blew up under a third with enough to spare "made it". Fixed on its own: it
   loses the vehicle, as it always has on a later leg.
+
+**Step 2, the close-ups.** In `src/ui/draw/closeup.rs`. The picture now cuts
+between three views:
+
+- **The pad**, from the countdown until the rocket has climbed out of the
+  picture. Every launch has it, routine ones too.
+- **Alongside**, at each separation and ignition on the way up, and whenever a
+  fault strikes, for as long as it is held. Spent stages fall behind and side
+  boosters peel off. A destroyed stage takes the stack apart.
+- **The whole climb**, for max-Q and the burns, as in step 1.
+
+A routine launch has only the pad and the climb: at 2.5 seconds, more cuts
+would only flicker. The stages are in proportion, from the same diameters the
+designer shows. The payload is not drawn, only a nose over it, as wide as the
+fairing if there is one.

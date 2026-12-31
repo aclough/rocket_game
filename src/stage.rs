@@ -424,6 +424,11 @@ impl Stage {
         (4.0 * v / (std::f64::consts::PI * fineness)).cbrt()
     }
 
+    /// The body's length, m: its diameter at the same fineness.
+    pub fn body_length_m(&self, bodies: &crate::balance_config::BodiesConfig) -> f64 {
+        self.body_diameter_m(bodies) * self.entry_fineness(bodies).unwrap_or(bodies.tank_fineness)
+    }
+
     /// The fineness of a stage that enters air: a capsule's, or a Mars
     /// aeroshell's; `None` for a stage that stays in space.
     fn entry_fineness(&self, bodies: &crate::balance_config::BodiesConfig) -> Option<f64> {

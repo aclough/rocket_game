@@ -1,0 +1,467 @@
+//! The rocket itself, drawn from its design (30_ANIMATIONS.md §3.3): on
+//! the pad, and out on the climb when it stages or something breaks.
+//! Everything is in metres and in proportion.
+
+use super::scene::{dots, heading, scatter, Moment};
+use super::*;
+use crate::launch::FlightEvent;
+use crate::scene::{SceneEnding, Stack};
+use crate::ui::Playing;
+use ratatui::symbols::Marker;
+use ratatui::widgets::canvas::{Canvas, Context};
+
+/// What the picture looks at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Shot {
+    /// The rocket on the pad, until it has climbed out of the picture.
+    Pad,
+    /// Alongside it on the climb.
+    Close,
+    /// The whole climb from far off.
+    Climb,
+}
+
+impl Shot {
+    /// A routine launch has no time for close-ups after the pad. A full
+    /// one looks close at every staging, and at a fault while it is read.
+    pub(super) fn of(playing: &Playing, now: &Moment) -> Shot {
+        let (scene, timeline, at) = (&playing.scene, &playing.timeline, playing.at);
+        let Some(i) = timeline.step_at(now.then) else { return Shot::Pad };
+        let event = scene.steps[i].event;
+        if event == (FlightEvent::Ignition { group: 0 }) || matches!(scene.ending, SceneEnding::Held(_)) {
+            return Shot::Pad;
+        }
+        let struck = timeline.fault_times[i].is_some_and(|t| {
+            at >= t && (now.since_lost.is_some() || at < t + timeline.fault_s * scene.steps[i].faults.len() as f64)
+        });
+        let staging = matches!(event, FlightEvent::Separation { .. } | FlightEvent::Ignition { .. });
+        if scene.full && (staging || struck) { Shot::Close } else { Shot::Climb }
+    }
+}
+
+/// Where a piece of the rocket is and which way it points.
+#[derive(Clone, Copy)]
+struct Pose {
+    x: f64,
+    y: f64,
+    /// Unit vector from its tail to its nose.
+    dx: f64,
+    dy: f64,
+}
+
+impl Pose {
+    /// The point `along` it from the tail and `across` to its right.
+    fn at(&self, along: f64, across: f64) -> (f64, f64) {
+        (self.x + self.dx * along + self.dy * across, self.y + self.dy * along - self.dx * across)
+    }
+
+    /// Where a piece of the stack is, for the stack's own pose.
+    fn of(&self, p: &Piece) -> Pose {
+        let (x, y) = self.at(p.along, p.across);
+        Pose { x, y, ..*self }
+    }
+
+    fn turned(self, angle: f64) -> Pose {
+        let (s, c) = angle.sin_cos();
+        Pose { dx: self.dx * c - self.dy * s, dy: self.dy * c + self.dx * s, ..self }
+    }
+}
+
+/// One stage's body, or the nose, on the stack.
+struct Piece {
+    group: usize,
+    /// From the bottom of the stack, and from its middle line.
+    along: f64,
+    across: f64,
+    length: f64,
+    width: f64,
+    /// Comes to a point: the nose, and the tops of side boosters.
+    pointed: bool,
+    engines: bool,
+}
+
+impl Piece {
+    fn paint(&self, ctx: &mut Context, pose: Pose, dot: f64, color: Color) {
+        let mut body = Vec::new();
+        let cone = if !self.pointed { 0.0 } else if self.engines { self.width * 1.5 } else { self.length };
+        // A dot's gap shows where one stage ends and the next begins.
+        let length = (self.length - 1.5 * dot).max(dot);
+        let bell = if self.engines { self.width * 0.45 } else { 0.0 };
+        let mut s = -bell;
+        while s <= length {
+            let half = if s < 0.0 {
+                self.width * (0.2 - 0.25 * s / bell)
+            } else if s > length - cone {
+                self.width / 2.0 * ((length - s) / cone).sqrt()
+            } else {
+                self.width / 2.0
+            };
+            let mut r = -half;
+            while r <= half {
+                body.push(pose.at(s, r));
+                r += dot * 0.5;
+            }
+            s += dot * 0.5;
+        }
+        dots(ctx, &body, color);
+    }
+}
+
+/// The stack's pieces from `from` up, and how long it is.
+fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) {
+    // Nothing is too thin to see.
+    let wide = |d: f64| d.max(2.0 * dot);
+    let mut out = Vec::new();
+    let mut along = 0.0;
+    let mut top = 0.0;
+    for (group, stages) in stack.groups.iter().enumerate().skip(from) {
+        let Some(core) = stages.first() else { continue };
+        let core_width = wide(core.diameter_m);
+        let mut edge = [core_width / 2.0; 2];
+        for (i, s) in stages.iter().enumerate() {
+            let width = wide(s.diameter_m);
+            // The core in the middle, side boosters out to either side.
+            let across = if i == 0 { 0.0 } else {
+                let side = (i - 1) % 2;
+                let middle = edge[side] + dot + width / 2.0;
+                edge[side] = middle + width / 2.0;
+                if side == 0 { -middle } else { middle }
+            };
+            out.push(Piece {
+                group, along, across, width, length: s.length_m.max(3.0 * dot),
+                pointed: i > 0, engines: s.engines > 0,
+            });
+        }
+        along += core.length_m.max(3.0 * dot);
+        top = core_width;
+    }
+    let width = wide(stack.nose_m).max(top);
+    let nose = width * 2.0;
+    out.push(Piece {
+        group: stack.groups.len(), along, across: 0.0, length: nose, width, pointed: true, engines: false,
+    });
+    (out, along + nose)
+}
+
+fn group_color(group: usize) -> Color {
+    if group % 2 == 0 { Color::White } else { Color::Gray }
+}
+
+/// The picture's size in metres, and the size of a dot: Braille has two
+/// across and four down to a character, so a dot is square.
+struct View {
+    width: f64,
+    height: f64,
+    dot: f64,
+}
+
+impl View {
+    /// Room for `high` metres up and `wide` across.
+    fn fitting(area: Rect, wide: f64, high: f64) -> View {
+        let (w, h) = (area.width.max(1) as f64 * 2.0, area.height.max(1) as f64 * 4.0);
+        let dot = (high / h).max(wide / w).max(1e-6);
+        View { width: w * dot, height: h * dot, dot }
+    }
+
+    fn draw(&self, frame: &mut Frame, area: Rect, floor: f64, paint: impl Fn(&mut Context)) {
+        frame.render_widget(
+            Canvas::default().marker(Marker::Braille)
+                .x_bounds([-self.width / 2.0, self.width / 2.0])
+                .y_bounds([floor, floor + self.height])
+                .paint(paint),
+            area,
+        );
+    }
+}
+
+/// Flames behind every engine of the lowest group, spilling along the
+/// ground if there is one at 0.
+fn paint_flames(ctx: &mut Context, all: &[(Piece, Pose)], now: &Moment, ground: bool, dot: f64) {
+    let Some(low) = all.first().map(|(p, _)| p.group) else { return };
+    let tick = (now.at * 25.0) as u64;
+    for (k, (p, at)) in all.iter().filter(|(p, _)| p.group == low && p.engines).enumerate() {
+        let k = k as u64 * 5000;
+        for (color, long, count) in [(Color::Red, 5.0, 90.0), (Color::Yellow, 3.0, 70.0)] {
+            let long = p.width.max(5.0 * dot) * long * now.flame;
+            let flame: Vec<(f64, f64)> = (0..(count * now.flame) as u64).map(|n| {
+                let back = scatter(tick * 97 + n + k) * long;
+                let side = (scatter(tick * 89 + n + k + 500) - 0.5) * p.width * (1.0 - 0.6 * back / long);
+                let (x, y) = at.at(-p.width * 0.45 - back, side);
+                if ground && y < 0.0 { (x + side.signum() * -y, -y * 0.15 * scatter(n + k)) } else { (x, y) }
+            }).collect();
+            dots(ctx, &flame, color);
+        }
+    }
+}
+
+/// The stack coming apart `t` seconds after `group` blew up: each piece
+/// tumbles away from where it was, and a fireball glows, thins and falls.
+fn paint_breakup(ctx: &mut Context, all: &[(Piece, Pose)], group: usize, t: f64, dot: f64, ground: bool) {
+    let length: f64 = all.iter().map(|(p, _)| p.length).sum();
+    let Some((source, at)) = all.iter().find(|(p, _)| p.group == group).or(all.first()) else { return };
+    let (cx, cy) = at.at(source.length * 0.4, 0.0);
+    let out = 1.0 - (-2.5 * t).exp();
+    let above = |y: f64| !ground || y >= 0.0;
+    for (n, (p, was)) in all.iter().enumerate() {
+        // The stage itself is gone.
+        if p.group == group {
+            continue;
+        }
+        let n = n as u64;
+        let (mx, my) = was.at(p.length / 2.0, 0.0);
+        let push = ((mx - cx) * at.dx + (my - cy) * at.dy).signum() * length * 0.12 * out;
+        let aside = (scatter(n + 700) - 0.5) * length * 0.3 * out;
+        let (x, y) = was.at(push, aside);
+        let fallen = Pose { x, y: y - length * 0.05 * t * t, ..*was }.turned((scatter(n + 800) - 0.5) * 2.2 * t);
+        let fallen = Pose { y: if ground { fallen.y.max(0.0) } else { fallen.y }, ..fallen };
+        p.paint(ctx, fallen, dot, group_color(p.group));
+    }
+    ctx.layer();
+    let left = (260.0 * (1.0 - t / 3.5)).max(0.0) as u64;
+    let hot = |n: u64| t < 0.25 || scatter(n + 900) > t / 1.2;
+    let cloud: Vec<(u64, (f64, f64))> = (0..left).map(|n| {
+        let (angle, far) = (scatter(n + 300) * std::f64::consts::TAU, scatter(n + 400).sqrt() * length * 0.45 * out);
+        (n, (cx + angle.cos() * far, cy + angle.sin() * far - length * 0.04 * t * t))
+    }).filter(|(_, (_, y))| above(*y)).collect();
+    for (color, bright) in [(Color::Red, false), (if t < 0.25 { Color::White } else { Color::Yellow }, true)] {
+        let some: Vec<_> = cloud.iter().filter(|(n, _)| hot(*n) == bright).map(|(_, c)| *c).collect();
+        dots(ctx, &some, color);
+    }
+}
+
+/// A flash at the engines when something breaks and it goes on.
+fn paint_flash(ctx: &mut Context, now: &Moment, pose: Pose, dot: f64) {
+    if now.since_fault.is_some_and(|t| t < 1.2 && (t * 8.0) as u64 % 2 == 0) {
+        let (x, y) = pose.at(0.0, 5.0 * dot);
+        ctx.print(x, y, Span::styled("✸", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
+    }
+}
+
+pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment) {
+    let stack = &playing.scene.stack;
+    let (_, length) = pieces(stack, 0, 0.0);
+    let view = View::fitting(area, length * 0.6, length * 1.35);
+    let dot = view.dot;
+    let (all, length) = pieces(stack, 0, dot);
+    let half = all.iter().map(|p| p.across.abs() + p.width / 2.0).fold(0.0, f64::max);
+    // It strains for the first half of the ignition, then goes.
+    let gone = match playing.timeline.step_at(now.then) {
+        Some(i) if !matches!(playing.scene.ending, SceneEnding::Held(_)) =>
+            ((playing.timeline.progress(i, now.then) - 0.5) / 0.5).max(0.0),
+        _ => 0.0,
+    };
+    let clear = all.iter().map(|p| if p.along == 0.0 { p.width * 0.45 } else { 0.0 }).fold(0.0, f64::max) + 2.0 * dot;
+    let pose = Pose { x: 0.0, y: clear + gone * gone * view.height * 1.25, dx: 0.0, dy: 1.0 };
+    let place = |p: Piece| { let at = pose.of(&p); (p, at) };
+    let standing: Vec<(Piece, Pose)> = pieces(stack, 0, dot).0.into_iter().map(place).collect();
+
+    view.draw(frame, area, -view.height * 0.06, |ctx| {
+        let ground: Vec<(f64, f64)> = (0..=(view.width / dot) as i32)
+            .flat_map(|i| [(i as f64 * dot - view.width / 2.0, -dot), (i as f64 * dot - view.width / 2.0, -2.0 * dot)])
+            .collect();
+        dots(ctx, &ground, Color::Blue);
+        // The tower, with an arm to every stage until it lights.
+        let (left, wide, top) = (-half - 9.0 * dot, 4.0 * dot, length * 1.04);
+        let mut tower = Vec::new();
+        for i in 0..=(top / dot) as i32 {
+            let y = i as f64 * dot;
+            let zig = (i % 8 - 4).abs() as f64 / 4.0;
+            tower.extend([(left, y), (left - wide, y), (left - wide * zig, y)]);
+        }
+        if now.countdown.is_some() {
+            for p in all.iter().filter(|p| p.across == 0.0) {
+                for i in 0..((-half - left) / dot) as i32 {
+                    tower.push((left + i as f64 * dot, p.along + p.length * 0.8));
+                }
+            }
+        }
+        dots(ctx, &tower, Color::DarkGray);
+        ctx.layer();
+
+        if let Some(t) = now.since_lost {
+            let group = playing.timeline.step_at(now.then).map_or(0, |i| playing.scene.steps[i].event.group_index());
+            paint_breakup(ctx, &standing, group, t, dot, true);
+        } else {
+            if now.flame > 0.0 {
+                paint_flames(ctx, &standing, now, true, dot);
+                ctx.layer();
+            }
+            for (p, at) in &standing {
+                p.paint(ctx, *at, dot, group_color(p.group));
+            }
+            ctx.layer();
+        }
+        // Smoke rolls out along the ground, and hangs there.
+        if let Some(t) = now.smoke {
+            let spread = view.width * 0.5 * (1.0 - (-t * 1.6).exp());
+            let smoke: Vec<(f64, f64)> = (0..(500.0 * t.min(1.0)) as u64).map(|n| {
+                let across = (scatter(n + 50) - 0.5) * 2.0;
+                let high = length * 0.2 * (1.0 - across * across) * t.min(1.0);
+                (across * spread, scatter(n + 150).powi(2) * high)
+            }).collect();
+            dots(ctx, &smoke, Color::Gray);
+        }
+        paint_flash(ctx, now, pose, dot);
+        if let Some(left) = now.countdown {
+            ctx.print(half + 8.0 * dot, length * 0.6, Span::styled(
+                format!("T-{left}"), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ));
+        }
+    });
+}
+
+pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment) {
+    let (scene, timeline) = (&playing.scene, &playing.timeline);
+    let stack = &scene.stack;
+    let event = timeline.step_at(now.then).map(|i| scene.steps[i].event);
+    // How many groups are gone, and whether the last is still in sight.
+    let gone = scene.steps.iter().zip(&timeline.step_starts)
+        .filter(|(_, &start)| start <= now.then)
+        .filter_map(|(s, _)| match s.event { FlightEvent::Separation { group } => Some(group + 1), _ => None })
+        .max().unwrap_or(0);
+    let staging = matches!(event, Some(FlightEvent::Separation { .. } | FlightEvent::Ignition { .. }));
+    let from = if staging && gone > 0 { gone - 1 } else { gone };
+
+    let (dx, dy) = heading(now.climb);
+    let (_, length) = pieces(stack, from, 0.0);
+    let span = length * 1.5;
+    let view = View::fitting(area, span * dx + length * 0.3, span * dy + length * 0.3);
+    let dot = view.dot;
+    let (all, length) = pieces(stack, from, dot);
+    // The picture follows what flies on; what is dropped falls behind.
+    let pose = Pose { x: -dx * length * 0.45, y: -dy * length * 0.45, dx, dy };
+    // What was dropped stops where it was when all is lost.
+    let ago = now.dropped.last().map_or(0.0, |(_, ago)| *ago) - now.since_lost.unwrap_or(0.0);
+    let on = all.iter().position(|p| p.group >= gone).unwrap_or(0);
+    let placed: Vec<(Piece, Pose)> = all.into_iter().map(|p| {
+        let at = if p.group >= gone { pose.of(&p) } else {
+            // Back, slowly and then faster as the next one lights, and
+            // the boosters outwards.
+            let back = length * (0.05 * ago + 0.22 * ago * ago);
+            let side = if p.across == 0.0 { 0.0 } else { p.across.signum() };
+            let (x, y) = pose.at(p.along - back, p.across + side * length * 0.12 * ago);
+            Pose { x, y, ..pose }.turned(if side < 0.0 { 0.12 } else { -0.12 } * ago * ago)
+        };
+        (p, at)
+    }).collect();
+
+    view.draw(frame, area, -view.height / 2.0, |ctx| {
+        // Stars, or wisps of cloud, going by.
+        let (w, h) = (view.width, view.height);
+        let sky: Vec<(f64, f64)> = (0..45).map(|n| {
+            let by = now.then * length * 0.12;
+            let (x, y) = (scatter(n) * w - dx * by, scatter(n + 1000) * h - dy * by);
+            (x.rem_euclid(w) - w / 2.0, y.rem_euclid(h) - h / 2.0)
+        }).collect();
+        dots(ctx, &sky, Color::DarkGray);
+        ctx.layer();
+
+        if let Some(t) = now.since_lost {
+            let group = event.map_or(gone, |e| e.group_index()).max(from);
+            paint_breakup(ctx, &placed, group, t, dot, false);
+            return;
+        }
+        for (p, at) in &placed[..on] {
+            p.paint(ctx, *at, dot, Color::Gray);
+        }
+        ctx.layer();
+        if now.flame > 0.0 {
+            paint_flames(ctx, &placed[on..], now, false, dot);
+            ctx.layer();
+        }
+        for (p, at) in &placed[on..] {
+            p.paint(ctx, *at, dot, group_color(p.group));
+        }
+        if let Some((_, tail)) = placed.get(on) {
+            paint_flash(ctx, now, *tail, dot);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::tests::scene;
+    use crate::scene::StageShape;
+
+    fn shot(p: &mut Playing, at: f64) -> Shot {
+        p.at = at;
+        Shot::of(p, &Moment::of(p))
+    }
+
+    /// In full it looks close at every staging and at a fault while that
+    /// is read; a routine one only at the pad.
+    #[test]
+    fn the_picture_cuts_to_what_matters() {
+        let cfg = crate::balance_config::AnimationConfig::default();
+        let good = || SceneEnding::Good("Away".into());
+        let shots = |p: &mut Playing| {
+            let starts = p.timeline.step_starts.clone();
+            starts.iter().map(|t| shot(p, t + 0.01)).collect::<Vec<_>>()
+        };
+        use Shot::*;
+        let mut p = Playing::new(scene(6, &[], good(), true), &cfg);
+        assert_eq!(shot(&mut p, 0.0), Pad);
+        assert_eq!(shots(&mut p), [Pad, Climb, Climb, Close, Close, Climb]);
+        let mut p = Playing::new(scene(6, &[], good(), false), &cfg);
+        assert_eq!(shots(&mut p), [Pad, Climb, Climb, Climb, Climb, Climb]);
+
+        let mut p = Playing::new(scene(6, &[2], good(), true), &cfg);
+        let hit = p.timeline.fault_times[2].unwrap();
+        assert_eq!([hit - 0.01, hit + 0.01, hit + cfg.fault_s + 0.01].map(|t| shot(&mut p, t)), [Climb, Close, Climb]);
+
+        // It stays with a wreck, and with one that never left the pad.
+        let mut lost = scene(3, &[2], SceneEnding::Lost("Gone".into()), true);
+        lost.steps[2].faults[0].consequence = crate::flaw::FlawConsequence::StageLoss;
+        let mut p = Playing::new(lost, &cfg);
+        let end = p.timeline.end;
+        assert_eq!(shot(&mut p, end), Close);
+        let mut p = Playing::new(scene(1, &[0], SceneEnding::Held("Held".into()), true), &cfg);
+        let end = p.timeline.end;
+        assert_eq!(shot(&mut p, end), Pad);
+    }
+
+    /// The core stands in the middle with its boosters beside it and
+    /// touching nothing, each group on top of the last.
+    #[test]
+    fn the_stack_is_put_together_in_order() {
+        let shape = |d: f64| StageShape { diameter_m: d, length_m: d * 10.0, engines: 1 };
+        let stack = Stack { groups: vec![vec![shape(4.0), shape(2.0), shape(2.0), shape(1.0)], vec![shape(3.0)]], nose_m: 0.0 };
+        let (all, length) = pieces(&stack, 0, 0.1);
+        let across: Vec<f64> = all.iter().map(|p| p.across).collect();
+        for (got, want) in across.iter().zip([0.0, -3.1, 3.1, -4.7, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{across:?}");
+        }
+        assert_eq!((all[4].along, all[5].along, length), (40.0, 70.0, 76.0));
+        assert_eq!(pieces(&stack, 1, 0.1).0.len(), 2, "without what has gone");
+    }
+
+    /// Any rocket draws at any moment, at any size: one with nothing in
+    /// its tanks, one with no stages, a lost one and one held.
+    #[test]
+    fn every_rocket_can_be_drawn() {
+        let cfg = crate::balance_config::AnimationConfig::default();
+        let flat = StageShape { diameter_m: 0.0, length_m: 0.0, engines: 0 };
+        for groups in [vec![], vec![vec![]], vec![vec![flat.clone()], vec![flat; 5]]] {
+            for (reached, ending) in [
+                (6, SceneEnding::Good("Away".into())), (1, SceneEnding::Held("Held".into())),
+                (1, SceneEnding::Lost("Gone".into())), (4, SceneEnding::Lost("Gone".into())), (5, SceneEnding::Lost("Gone".into())),
+            ] {
+                let lost = matches!(ending, SceneEnding::Lost(_));
+                let mut s = scene(reached, &[reached - 1], ending, true);
+                s.stack.groups = groups.clone();
+                if lost {
+                    s.steps[reached - 1].faults[0].consequence = crate::flaw::FlawConsequence::StageLoss;
+                }
+                let mut p = Playing::new(s, &cfg);
+                for (w, h) in [(28, 1), (80, 24), (200, 60)] {
+                    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                    for i in 0..30 {
+                        p.at = p.timeline.end * i as f64 / 29.0;
+                        terminal.draw(|f| super::super::scene::draw_scene(f, &p, f.area())).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
