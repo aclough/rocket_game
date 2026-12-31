@@ -318,8 +318,7 @@ way:
 - A mission script's first launch happens as you start the mission, not in the
   daily tick, so scenes are picked up after any key as well as after a day.
 - The simulated companies come out exactly as before.
-- **A stage destroyed on the climb can still be a success.** The launch is
-  judged only on whether what is left has the delta-v, so a second stage that
-  blows up under a third with enough to spare "makes it". On a later leg the
-  same fault loses the vehicle. It was so before this. Until it is decided,
-  the explosion is drawn only when the launch is lost.
+- **A stage destroyed on the climb could still be a success.** The launch was
+  judged only on whether what was left had the delta-v, so a second stage that
+  blew up under a third with enough to spare "made it". Fixed on its own: it
+  loses the vehicle, as it always has on a later leg.

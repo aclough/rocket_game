@@ -132,9 +132,7 @@ fn is_loss(c: &FlawConsequence) -> bool {
 impl Moment {
     fn of(playing: &Playing) -> Moment {
         let (scene, timeline, at) = (&playing.scene, &playing.timeline, playing.at);
-        // A stage lost that the rest could do without is not the end.
-        let destroyed = matches!(scene.ending, SceneEnding::Lost(_));
-        let lost_at = scene.steps.iter().zip(&timeline.fault_times).filter(|_| destroyed)
+        let lost_at = scene.steps.iter().zip(&timeline.fault_times)
             .find(|(s, _)| s.faults.iter().any(|f| is_loss(&f.consequence)))
             .and_then(|(_, t)| *t);
         let held = matches!(scene.ending, SceneEnding::Held(_));
@@ -153,7 +151,6 @@ impl Moment {
             if t.is_some_and(|t| at >= t) {
                 for f in &s.faults {
                     match f.consequence {
-                        FlawConsequence::StageLoss => flame = 0.0,
                         FlawConsequence::EngineLoss => flame *= 0.5,
                         FlawConsequence::PerformanceDegradation(_) => flame *= 0.75,
                         _ => {}
@@ -174,7 +171,7 @@ impl Moment {
                 .collect(),
             since_fault: timeline.fault_times.iter().flatten().rfind(|t| **t <= at).map(|t| at - t),
             since_lost: lost_at.filter(|t| *t <= at).map(|t| at - t),
-            falling: (destroyed && lost_at.is_none() && at >= timeline.ending_start)
+            falling: (matches!(scene.ending, SceneEnding::Lost(_)) && lost_at.is_none() && at >= timeline.ending_start)
                 .then_some(at - timeline.ending_start),
             smoke: timeline.step_starts.first().map(|t| at - t).filter(|t| *t >= 0.0),
         }

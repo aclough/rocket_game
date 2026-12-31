@@ -1282,3 +1282,23 @@ fn risky_changes_cost_a_clean_run() {
     assert!(gs.player_company.engine_projects[0].improvements.iter().all(|i| i.actualized), "the revision ends");
     assert_eq!(gs.player_company.rocket_projects[0].clean_runs.launches, 2, "one of the two was risky");
 }
+
+/// A stage destroyed on the climb is the end of the launch, however much
+/// delta-v the stages above it have: judged on that alone, a second stage
+/// blowing up under a third with enough to spare used to be a success.
+#[test]
+fn a_stage_destroyed_on_the_climb_loses_the_vehicle() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::LaunchOutcome;
+    for (phase, group) in [
+        (FlawPhase::Ignition, 0), (FlawPhase::MaxQ, 0), (FlawPhase::Burn, 0), (FlawPhase::Separation, 0),
+        (FlawPhase::Ignition, 1), (FlawPhase::Burn, 1), (FlawPhase::Burn, 2),
+    ] {
+        let mut gs = GameState::new("Test".into(), 1);
+        let item = shelve_rocket(&mut gs, vec![certain_flaw(1, phase, group, FlawConsequence::StageLoss)]);
+        let (_, record) = gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 1_000.0 }], false).expect("launched");
+        let outcome = record.unwrap_or_else(|| panic!("{phase:?} S{} flew on", group + 1)).outcome;
+        assert!(matches!(&outcome, LaunchOutcome::Failure { reason } if reason == "certain flaw 1"), "{phase:?} S{}: {outcome:?}", group + 1);
+        assert!(gs.active_flights.is_empty());
+    }
+}

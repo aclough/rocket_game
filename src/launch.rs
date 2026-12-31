@@ -878,6 +878,8 @@ pub fn simulate_launch_mission(
     let mut rocket_flaw_discoveries: Vec<FlawId> = Vec::new();
     let mut events_reached: Vec<FlightEvent> = Vec::new();
     let mut scrub: Option<(String, u32)> = None;
+    // The words of whatever destroyed a stage, and the vehicle with it.
+    let mut lost: Option<String> = None;
     let mut extra_draw_w = 0.0;
 
     let mut booster_landings: Vec<BoosterLanding> = Vec::new();
@@ -895,6 +897,7 @@ pub fn simulate_launch_mission(
             }
         }
         if roll.lost.is_some() {
+            lost = roll.lost;
             break;
         }
         if roll.scrub.is_some() {
@@ -917,23 +920,30 @@ pub fn simulate_launch_mission(
                 let source = engine_source(&stage.engine.name);
                 let Some(loss) = roll_overexpansion(rng, stage, ambient, nozzle_cfg) else { continue };
                 let total = loss.engines_lost >= loss.engines_before;
+                let flaw_description = if total {
+                    format!(
+                        "All {} engine(s) destroyed by flow separation (exit {:.0} kPa at {:.0} kPa ambient)",
+                        loss.engines_before, loss.exit_pressure_pa / 1000.0, ambient / 1000.0,
+                    )
+                } else {
+                    format!(
+                        "{} of {} engine(s) destroyed by flow separation (exit {:.0} kPa at {:.0} kPa ambient)",
+                        loss.engines_lost, loss.engines_before,
+                        loss.exit_pressure_pa / 1000.0, ambient / 1000.0,
+                    )
+                };
+                if total {
+                    lost.get_or_insert_with(|| flaw_description.clone());
+                }
                 activations.push(FlawActivation {
-                    flaw_description: if total {
-                        format!(
-                            "All {} engine(s) destroyed by flow separation (exit {:.0} kPa at {:.0} kPa ambient)",
-                            loss.engines_before, loss.exit_pressure_pa / 1000.0, ambient / 1000.0,
-                        )
-                    } else {
-                        format!(
-                            "{} of {} engine(s) destroyed by flow separation (exit {:.0} kPa at {:.0} kPa ambient)",
-                            loss.engines_lost, loss.engines_before,
-                            loss.exit_pressure_pa / 1000.0, ambient / 1000.0,
-                        )
-                    },
+                    flaw_description,
                     consequence: if total { FlawConsequence::StageLoss } else { FlawConsequence::EngineLoss },
                     source,
                     event: Some(event),
                 });
+            }
+            if lost.is_some() {
+                break;
             }
         }
     }
@@ -953,6 +963,10 @@ pub fn simulate_launch_mission(
     // arrival event and the launch record.
     let outcome = if let Some((reason, delay_days)) = scrub.clone() {
         LaunchOutcome::Scrubbed { reason, delay_days }
+    } else if let Some(reason) = lost {
+        // A stage destroyed takes the stack with it, whatever the rest
+        // of it could have done alone; as on any later leg.
+        LaunchOutcome::Failure { reason }
     } else if degraded_dv >= required_dv {
         LaunchOutcome::Success
     } else {
