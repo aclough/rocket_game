@@ -51,6 +51,7 @@ impl RocketDesign {
                 stage.engine_count.hash(&mut h);
                 stage.propellant_mass_kg.to_bits().hash(&mut h);
                 stage.structural_mass_kg.to_bits().hash(&mut h);
+                stage.avionics_w.to_bits().hash(&mut h);
                 // Everything else bolted on: shield, legs, canopy, port.
                 stage.dry_mass_kg().to_bits().hash(&mut h);
                 // The way back is part of the identity: its reserve moves

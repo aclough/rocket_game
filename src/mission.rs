@@ -1087,7 +1087,7 @@ pub(crate) mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: vec![PowerSource::new_solar_panel(5_000.0), PowerSource::new_battery(10.4)],
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         }
     }
 

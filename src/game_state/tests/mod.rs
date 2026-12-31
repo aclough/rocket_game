@@ -83,7 +83,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: None, refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
     let stage2 = Stage {
         id: StageId(2),
@@ -96,7 +96,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: None, refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
     // Stage 3 sized so that LEO→GTO (2440 m/s) + GTO→GEO (1500 m/s) = 3940 m/s
     // exceeds its dv, ensuring it gets exhausted and jettisoned mid-flight.
@@ -112,7 +112,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: None, refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
 
     let design = RocketDesign {

@@ -738,7 +738,7 @@ mod tests {
                 engines: 1, on: LocationId::of("earth_surface"), flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
             }),
             heat_shield: None, legs: mode.map(|_| Legs { mass_kg: 400.0 }), recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         for mode in [FlybackMode::Downrange, FlybackMode::ReturnToSite] {
             let mut d = RocketDesign { id: crate::rocket::RocketDesignId(1), name: "Side".into(), stage_groups: vec![
@@ -780,7 +780,7 @@ mod tests {
                 engines: 1, on: LocationId::of("earth_surface"), flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
             }),
             heat_shield: None, legs: mode.map(|_| Legs { mass_kg: 400.0 }), recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let surface = crate::location::DELTA_V_MAP.surface_properties("earth_surface").unwrap();
         for (core, a, b) in [
@@ -830,14 +830,14 @@ mod tests {
                 flyback: mode.map(|mode| Flyback { mode, reserve_kg: 0.0, budget: None }),
             }),
             heat_shield: None, legs: Some(Legs { mass_kg: 900.0 }), recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let upper = Stage {
             id: StageId(2), name: "S2".into(), engine: kerolox_engine(2, 981_000.0, 600.0, 348.0), engine_count: 1,
             propellant_mass_kg: 107_500.0, structural_mass_kg: 3_400.0, fairing: None,
             material: StructuralMaterial::Aluminium, power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let design = |mode: Option<FlybackMode>, material: StructuralMaterial| {
             let mut d = RocketDesign { id: crate::rocket::RocketDesignId(1), name: "F9".into(), stage_groups: vec![vec![booster(mode, material)], vec![upper.clone()]] };
@@ -920,7 +920,7 @@ mod tests {
             propellant_mass_kg: 2_350.0, structural_mass_kg: 2_000.0, fairing: None,
             material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
             landing: landing.map(|n| LandingBurn { engines: n, on: LocationId::of("lunar_surface"), flyback: None }), heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         }
     }
 

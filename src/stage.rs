@@ -306,6 +306,12 @@ pub struct Stage {
     /// turnaround improvement.
     #[serde(default)]
     pub landings: u32,
+    /// What the vehicle's brain draws from this stage, watts: its
+    /// computers, radio and attitude control, whatever the stage weighs.
+    /// `fit_avionics` puts it on the top stage and nowhere else; zero on
+    /// vehicles built before it existed.
+    #[serde(default)]
+    pub avionics_w: f64,
 }
 
 /// Multipliers an improvement leaves on a stage
@@ -516,14 +522,15 @@ impl Stage {
             .sum()
     }
 
-    /// Steady-state housekeeping draw in watts. Approximates ~1 W per 10 kg
-    /// of dry mass (excluding power sources themselves so adding panels
-    /// doesn't increase your own load).
+    /// Steady-state housekeeping draw in watts: ~1 W per 10 kg of dry mass
+    /// (excluding power sources themselves so adding panels doesn't
+    /// increase your own load), plus the avionics if this stage carries
+    /// them.
     pub fn housekeeping_w(&self) -> f64 {
         let engine_mass = self.engine.mass_kg * self.engine_count as f64;
         let fairing_mass = self.fairing.as_ref().map_or(0.0, |f| f.mass_kg);
         let bus_mass = self.structural_mass_kg + engine_mass + fairing_mass;
-        bus_mass * 0.1 // 1 W per 10 kg
+        bus_mass * 0.1 + self.avionics_w // 1 W per 10 kg
     }
 
     /// Volume of the propellant the stage holds, from the engine's mix
@@ -833,10 +840,24 @@ pub fn propellant_step(engine: &EngineDesign, engine_count: u32) -> f64 {
     (raw / 100.0).round().max(1.0) * 100.0
 }
 
-/// Recompute structural masses for all stage groups based on their
-/// position: the aero shell depends on being group 0 (exposed to
-/// airflow), the interstage on whether the group is the last.
+/// Put the avionics on the core of the top group, the last piece of the
+/// vehicle to be let go, and take them off every other stage.
+pub fn fit_avionics(stage_groups: &mut [Vec<Stage>]) {
+    let top = stage_groups.len().saturating_sub(1);
+    for (gi, group) in stage_groups.iter_mut().enumerate() {
+        for (si, stage) in group.iter_mut().enumerate() {
+            stage.avionics_w = if gi == top && si == 0 { crate::power::AVIONICS_W } else { 0.0 };
+        }
+    }
+}
+
+/// Recompute what each stage carries for its place in the stack: the
+/// avionics on the top one, the aero shell on group 0 (exposed to
+/// airflow), an interstage on every group but the last.
 pub fn recompute_structural_masses(stage_groups: &mut [Vec<Stage>]) {
+    // First, since the battery that runs them is part of the wet mass
+    // the interstages below carry.
+    fit_avionics(stage_groups);
     // Top down: a stage's interstage is sized by the wet mass of the
     // stack above it, which needs that stack's structure settled first.
     let n = stage_groups.len();
@@ -880,7 +901,7 @@ mod tests {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 1,
             propellant_mass_kg: 1_000.0, structural_mass_kg: 100.0, fairing: None,
             material: crate::structure::StructuralMaterial::Composite, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let mut json: serde_json::Value = serde_json::to_value(&s).unwrap();
         json.as_object_mut().unwrap().remove("material");
@@ -906,7 +927,7 @@ mod tests {
             propellant_mass_kg: 300.0, structural_mass_kg: 1_500.0, fairing: None,
             material: crate::structure::StructuralMaterial::Steel, power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let bare = capsule.dry_mass_kg();
         let slim = capsule.body_diameter_m(&bodies);
@@ -936,7 +957,7 @@ mod tests {
         let mut s = Stage {
             id: StageId(1), name: "S1".into(), engine: test_engine(), engine_count: 9,
             propellant_mass_kg: 411_000.0, structural_mass_kg: 0.0, fairing: None, material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(), landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         let d = s.diameter_m(10.0);
         assert!((d - 3.7).abs() < 0.15, "F9 S1 {d}");
@@ -978,7 +999,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         }
     }
 
@@ -1066,6 +1087,26 @@ mod tests {
         let dv_light = s.delta_v(1_000.0);
         let dv_heavy = s.delta_v(10_000.0);
         assert!(dv_light > dv_heavy);
+    }
+
+    /// The avionics are on the top group's core and nowhere else, move
+    /// up when a stage goes on top, and draw their power there.
+    #[test]
+    fn the_top_stage_runs_the_avionics() {
+        let fitted = |groups: &[Vec<Stage>]| -> Vec<Vec<f64>> {
+            groups.iter().map(|g| g.iter().map(|s| s.avionics_w).collect()).collect()
+        };
+        let w = crate::power::AVIONICS_W;
+        let mut groups = vec![vec![test_stage(), test_stage()], vec![test_stage(), test_stage()]];
+        recompute_structural_masses(&mut groups);
+        assert_eq!(fitted(&groups), [[0.0, 0.0], [w, 0.0]]);
+        let (top, beside) = (&groups[1][0], &groups[1][1]);
+        assert!((top.housekeeping_w() - beside.housekeeping_w() - w).abs() < 1e-6);
+        assert!(default_battery_mass(top) > default_battery_mass(beside));
+
+        groups.push(vec![test_stage()]);
+        recompute_structural_masses(&mut groups);
+        assert_eq!(fitted(&groups), [vec![0.0, 0.0], vec![0.0, 0.0], vec![w]]);
     }
 
     /// 27_ROCKET_IMPROVEMENTS.md step 1: a structure refinement scales

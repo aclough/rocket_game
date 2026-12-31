@@ -14,6 +14,11 @@ pub const SOLAR_FLUX_1AU_W_M2: f64 = 1361.0;
 /// with a real cruise has to be given real power.
 pub const DEFAULT_BATTERY_DAYS: f64 = 1.0;
 
+/// What a vehicle's computers, radio and attitude control draw, watts,
+/// however small the vehicle is. A small probe's bus runs on one to
+/// three hundred.
+pub const AVIONICS_W: f64 = 150.0;
+
 /// Specific energy of a space-rated battery as a pack: cells, casing,
 /// heaters and electronics. NASA flew nothing better than a lithium-ion
 /// pack of about this in the 2000s (bare cells reach 250, which is what
@@ -624,7 +629,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         }
     }
 

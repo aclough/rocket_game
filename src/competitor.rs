@@ -263,7 +263,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                docking_port: None, refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
             }],
             vec![Stage {
                 id: StageId(20_002),
@@ -276,7 +276,7 @@ pub fn realize_dinosoar(seed: &GameSeed, balance: &BalanceConfig) -> Competitor 
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                docking_port: None, refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0, avionics_w: crate::power::AVIONICS_W,
             }],
         ],
     };

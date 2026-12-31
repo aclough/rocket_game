@@ -308,9 +308,14 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 } else {
                     format!("{} src", stage.power_sources.len())
                 };
+                let avionics = if stage.avionics_w > 0.0 {
+                    format!(" ({:.0} W avionics)", stage.avionics_w)
+                } else {
+                    String::new()
+                };
                 lines.push(hint_line(format!(
-                        "{}      power: {}, {:.0}/{:.0} W @ 1AU, {:.2} kWd",
-                        group_indent, fitted, supply, demand, battery,
+                        "{}      power: {}, {:.0}/{:.0} W @ 1AU{}, {:.2} kWd",
+                        group_indent, fitted, supply, demand, avionics, battery,
                     )));
             }
 

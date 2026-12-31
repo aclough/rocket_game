@@ -74,7 +74,7 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v15: batteries weigh what a pack does rather than its bare cells; the
 /// ones fitted to designs are weighed again.
-pub const SAVE_VERSION: u32 = 15;
+pub const SAVE_VERSION: u32 = 16;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -570,6 +570,26 @@ fn migrate(state: &mut GameState, from: u32) {
             for source in &mut stage.power_sources {
                 if matches!(source.kind, crate::power::PowerSourceKind::Battery) {
                     *source = crate::power::PowerSource::new_battery(source.capacity_kwd);
+                }
+            }
+        }
+    }
+    if from < 16 {
+        // v15 -> v16: a design's top stage runs the avionics, and a panel
+        // fitted there grows to cover them. Vehicles already built or
+        // flying keep the draw they had.
+        let companies = std::iter::once(&mut state.player_company)
+            .chain(state.competitors.iter_mut().map(|c| &mut c.company));
+        for project in companies.flat_map(|c| &mut c.rocket_projects) {
+            crate::stage::fit_avionics(&mut project.design.stage_groups);
+            for stage in project.design.stage_groups.iter_mut().flatten() {
+                let extra_w = stage.avionics_w;
+                let panel = stage.power_sources.iter_mut().find_map(|s| match s.kind {
+                    crate::power::PowerSourceKind::SolarPanel { peak_w_at_1au } if extra_w > 0.0 => Some((peak_w_at_1au, s)),
+                    _ => None,
+                });
+                if let Some((had_w, source)) = panel {
+                    *source = crate::power::PowerSource::new_solar_panel(had_w + extra_w);
                 }
             }
         }
@@ -1365,7 +1385,7 @@ mod tests {
                 material: crate::structure::StructuralMaterial::Aluminium,
                 power_sources: Vec::new(),
                 landing: None, heat_shield: None, legs: None, recovery: None,
-                docking_port: None, refinements: Default::default(), landings: 0,
+                docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
             };
             RocketDesign {
                 id: RocketDesignId(id), name: name.into(),
@@ -1444,6 +1464,23 @@ mod tests {
         let battery_kg = |d: &RocketDesign| d.stage_groups[0][0].power_sources[0].mass_kg;
         assert_eq!(battery_kg(&old.player_company.rocket_projects[0].design), crate::power::PowerSource::new_battery(0.5).mass_kg);
         assert_eq!(battery_kg(&old.spacecraft[0].design), 48.0);
+
+        // v15 -> v16: a design's top stage runs the avionics off a panel
+        // grown to match; one already in space draws what it did.
+        let mut dim: GameState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        for design in [&mut dim.player_company.rocket_projects[0].design, &mut dim.spacecraft[0].design] {
+            let stage = &mut design.stage_groups[0][0];
+            stage.power_sources = vec![crate::power::solar_panel_for_stage_demand(stage)];
+        }
+        let mut raw = serde_json::to_value(&dim).unwrap();
+        raw["save_version"] = serde_json::json!(15);
+        fs::write(&path, raw.to_string()).unwrap();
+        let old = load_game(&path).expect("load failed");
+        let top = &old.player_company.rocket_projects[0].design.stage_groups[0][0];
+        assert_eq!(top.avionics_w, crate::power::AVIONICS_W);
+        assert!((top.supply_w(1.0) - top.housekeeping_w()).abs() < 1e-6);
+        assert_eq!(old.spacecraft[0].design.stage_groups[0][0].avionics_w, 0.0);
+        assert_eq!(old.spacecraft[0].design.total_mass_kg(), dim.spacecraft[0].design.total_mass_kg());
 
         // v12 -> v13: what is out there is numbered by when it left, the
         // next launch goes on from there, and a save of today is left be.
@@ -1595,7 +1632,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         state.player_company.start_rocket_project("Old".into(), vec![vec![stage(1)], vec![stage(2)]], &state.balance);
         let rp = &state.player_company.rocket_projects[0];
@@ -1644,7 +1681,7 @@ mod tests {
             material: crate::structure::StructuralMaterial::Aluminium,
             power_sources: Vec::new(),
             landing: None, heat_shield: None, legs: None, recovery: None,
-            docking_port: None, refinements: Default::default(), landings: 0,
+            docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
         };
         state.player_company.start_rocket_project(
             "Legacy".into(), vec![vec![stage(1)], vec![stage(2)]], &state.balance,

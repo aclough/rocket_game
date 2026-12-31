@@ -31,7 +31,7 @@ fn tiny_payload_spacecraft(
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: None, refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
     let design = RocketDesign {
         id: RocketDesignId(id), name: name.into(),
@@ -266,7 +266,7 @@ fn push_test_spacecraft(gs: &mut GameState, id: u64, name: &str, location: &str)
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: Vec::new(),
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: Some(crate::stage::DockingPort { mass_kg: 0.0 }), refinements: Default::default(), landings: 0,
+        docking_port: Some(crate::stage::DockingPort { mass_kg: 0.0 }), refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
     let design = RocketDesign {
         id: RocketDesignId(id), name: name.into(),
@@ -473,7 +473,7 @@ fn test_mid_flight_stage_loss_destroys_vehicle() {
         material: crate::structure::StructuralMaterial::Aluminium,
         power_sources: vec![PowerSource::from_reactor_design(reactor_design)],
         landing: None, heat_shield: None, legs: None, recovery: None,
-        docking_port: None, refinements: Default::default(), landings: 0,
+        docking_port: None, refinements: Default::default(), landings: 0, avionics_w: 0.0,
     };
     let design = RocketDesign {
         id: RocketDesignId(1), name: "Doomed".into(),
