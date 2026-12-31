@@ -725,29 +725,27 @@ fn fly_booster_back(
 
     // What the way back needs from where this launch actually staged,
     // against what the booster holds.
-    let staging = crate::rocket::design_ascent(design, payload_kg, from);
-    if let Some(state) = staging.first() {
-        let budget = crate::edl::flyback_budget_at(
-            stage, flyback.mode, state, from, surface, flyback.reserve_kg, &bal.edl, &bal.flyback, &bal.bodies,
-        );
-        let ve = stage.engine.exhaust_velocity();
-        let dry = stage.dry_mass_kg();
-        let has_m_s = if dry > 0.0 && ve > 0.0 { ve * ((dry + flyback.reserve_kg) / dry).ln() } else { 0.0 };
-        if budget.total_m_s > has_m_s {
-            // The reserve is solved for this manifest before the flight
-            // (`flown_for`), so this is the one case it could not
-            // solve: not even the whole tank brings the booster home
-            // from where this manifest stages it. Expended.
-            events_reached.push(FlightEvent::BoosterEntry);
-            return Some(BoosterLanding {
-                stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg,
-                outcome: LandingOutcome::Crashed { reason: format!(
-                    "no way back from this manifest: the way back from {:.1} km/s needs {:.0} m/s, the whole tank holds {:.0}",
-                    budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
-                ) },
-                flaws_activated: activations,
-            });
-        }
+    let state = crate::rocket::first_group_separation(design, stage_index, payload_kg, from);
+    let budget = crate::edl::flyback_budget_at(
+        stage, flyback.mode, &state, from, surface, flyback.reserve_kg, &bal.edl, &bal.flyback, &bal.bodies,
+    );
+    let ve = stage.engine.exhaust_velocity();
+    let dry = stage.dry_mass_kg();
+    let has_m_s = if dry > 0.0 && ve > 0.0 { ve * ((dry + flyback.reserve_kg) / dry).ln() } else { 0.0 };
+    if budget.total_m_s > has_m_s {
+        // The reserve is solved for this manifest before the flight
+        // (`flown_for`), so this is the one case it could not
+        // solve: not even the whole tank brings the booster home
+        // from where this manifest stages it. Expended.
+        events_reached.push(FlightEvent::BoosterEntry);
+        return Some(BoosterLanding {
+            stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg,
+            outcome: LandingOutcome::Crashed { reason: format!(
+                "no way back from this manifest: the way back from {:.1} km/s needs {:.0} m/s, the whole tank holds {:.0}",
+                budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
+            ) },
+            flaws_activated: activations,
+        });
     }
 
     // The touchdown it is designed for, at the mass it lands at.

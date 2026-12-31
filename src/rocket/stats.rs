@@ -272,6 +272,28 @@ pub fn design_ascent(
     location::simulate_ascent(props, &groups, design.total_mass_kg() + payload_kg)
 }
 
+/// Where stage `si` of the first group leaves the ascent: at its own
+/// burnout, which for a booster beside a core that burns on is well
+/// before the group's. A stage with nothing to burn never leaves the pad.
+pub fn first_group_separation(
+    design: &RocketDesign, si: usize, payload_kg: f64, launch_from: &str,
+) -> location::AscentGroupResult {
+    let on_the_pad = location::AscentGroupResult {
+        gravity_loss: 0.0, isp_fraction: 1.0, burnout_altitude_m: 0.0,
+        burnout_speed_m_s: 0.0, burnout_pitch_rad: 0.0, downrange_m: 0.0,
+    };
+    let (Some(props), Some(group)) = (DELTA_V_MAP.surface_properties(launch_from), design.stage_groups.first()) else { return on_the_pad };
+    if group.iter().any(|s| s.engine.is_low_thrust()) {
+        return on_the_pad;
+    }
+    let above = design.stage_groups[1..].iter().flatten().map(|s| s.wet_mass_kg()).sum::<f64>() + payload_kg;
+    let phases = design.burn_phases(0, above);
+    let Some(last) = phases.iter().position(|p| p.jettisoned.contains(&si)) else { return on_the_pad };
+    // The climb up to there does not depend on what comes after.
+    let climb: Vec<_> = phases[..=last].iter().map(|p| p.ascent_phase(group)).collect();
+    location::simulate_ascent(props, &[climb], design.total_mass_kg() + payload_kg).pop().unwrap_or(on_the_pad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

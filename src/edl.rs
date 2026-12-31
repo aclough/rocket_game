@@ -393,11 +393,7 @@ pub fn fit_flyback(design: &mut RocketDesign, payload_kg: f64, from: &str, bal: 
             if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
                 f.reserve_kg = reserve;
             }
-            let staging = crate::rocket::design_ascent(design, payload_kg, from);
-            let state = staging.first().copied().unwrap_or(crate::location::AscentGroupResult {
-                gravity_loss: 0.0, isp_fraction: 1.0, burnout_altitude_m: 0.0,
-                burnout_speed_m_s: 0.0, burnout_pitch_rad: 0.0, downrange_m: 0.0,
-            });
+            let state = crate::rocket::first_group_separation(design, si, payload_kg, from);
             let stage = &design.stage_groups[0][si];
             let b = flyback_budget_at(stage, mode, &state, from, surface, reserve, &bal.edl, fb, &bal.bodies);
             let excess = if b.reserve_kg.is_finite() { b.reserve_kg - reserve } else { f64::INFINITY };
@@ -646,6 +642,50 @@ pub fn landing_verdict_at_mass(
 
 #[cfg(test)]
 mod tests {
+    /// A booster beside a core that burns on comes back from where it
+    /// drops off, not from where the core burns out: a shorter-burning
+    /// one leaves slower and lower and keeps less for the way back.
+    #[test]
+    fn a_side_booster_comes_back_from_its_own_separation() {
+        use crate::rocket::{design_ascent, first_group_separation};
+        use crate::stage::{Flyback, FlybackMode, LandingBurn, Legs, Stage, StageId};
+        use crate::structure::StructuralMaterial;
+        use crate::test_util::kerolox_engine;
+        let bal = crate::balance_config::BalanceConfig::default();
+        let stage = |id: u64, engines: u32, propellant: f64, dry: f64, mode: Option<FlybackMode>| Stage {
+            id: StageId(id), name: format!("S{id}"), engine: kerolox_engine(id, 914_000.0, 470.0, 311.0), engine_count: engines,
+            propellant_mass_kg: propellant, structural_mass_kg: dry, fairing: None, material: StructuralMaterial::Aluminium,
+            power_sources: Vec::new(),
+            landing: mode.map(|mode| LandingBurn {
+                engines: 1, on: LocationId::of("earth_surface"), flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
+            }),
+            heat_shield: None, legs: mode.map(|_| Legs { mass_kg: 400.0 }), recovery: None,
+            docking_port: None, refinements: Default::default(), landings: 0,
+        };
+        for mode in [FlybackMode::Downrange, FlybackMode::ReturnToSite] {
+            let mut d = RocketDesign { id: crate::rocket::RocketDesignId(1), name: "Side".into(), stage_groups: vec![
+                vec![stage(1, 5, 300_000.0, 15_000.0, None), stage(2, 5, 130_000.0, 8_000.0, Some(mode))],
+                vec![stage(3, 1, 60_000.0, 3_000.0, None)],
+            ] };
+            fit_flyback(&mut d, 5_000.0, "earth_surface", &bal);
+            let flyback = d.stage_groups[0][1].flyback().unwrap().clone();
+            let b = flyback.budget.unwrap();
+            let core_out = design_ascent(&d, 5_000.0, "earth_surface")[0];
+            assert!(b.fits, "{}", b.summary());
+            assert!(b.staging_speed_m_s < 0.6 * core_out.burnout_speed_m_s, "{:.0} against {:.0}", b.staging_speed_m_s, core_out.burnout_speed_m_s);
+            assert!(b.staging_altitude_m < core_out.burnout_altitude_m && b.downrange_m < core_out.downrange_m);
+            // Priced from the core's burnout it would keep far more.
+            let surface = crate::location::DELTA_V_MAP.surface_properties("earth_surface").unwrap();
+            let from_core = flyback_budget_at(
+                &d.stage_groups[0][1], mode, &core_out, "earth_surface", surface, flyback.reserve_kg, &bal.edl, &bal.flyback, &bal.bodies,
+            );
+            assert!(from_core.reserve_kg > 1.5 * b.reserve_kg, "{:.0} against {:.0}", from_core.reserve_kg, b.reserve_kg);
+
+            // The core is the last to go, so its separation is the group's.
+            assert_eq!(first_group_separation(&d, 0, 5_000.0, "earth_surface"), core_out);
+        }
+    }
+
     /// A Falcon 9 shaped booster with legs and a landing burn pays for
     /// its way back out of its own tanks (25_3_REUSE.md §2.2): the
     /// budget is solved with the staging point, a return to site costs

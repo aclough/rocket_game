@@ -12,7 +12,7 @@ mod stats;
 
 pub use staging::{burn_phases, BurnPhase};
 pub use stats::{
-    compute_stage_stats, design_ascent, group_gravity_losses, AscentLosses, DesignPerformance,
+    compute_stage_stats, design_ascent, first_group_separation, group_gravity_losses, AscentLosses, DesignPerformance,
     GroupPerformance, StageGroupStats,
 };
 
