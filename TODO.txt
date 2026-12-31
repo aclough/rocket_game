@@ -11,7 +11,5 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
 - Booster flyback seems to stage at the same velocity as the main stage
 
-- The ability to remove spacecraft
-
 - The orbital foundary budget seems a bit low for spending so long in LEO and
   returning via capsule.

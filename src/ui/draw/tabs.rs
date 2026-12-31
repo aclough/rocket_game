@@ -825,7 +825,7 @@ fn launches_lines(app: &App) -> (Vec<Line<'static>>, usize) {
 
     // Spacecraft in orbit/on surface
     lines.push(Line::from(Span::styled(
-        "  ── Spacecraft ──",
+        if game.spacecraft.is_empty() { "  ── Spacecraft ──" } else { "  ── Spacecraft ──  [N] Rename  [X] Remove" },
         Style::default().fg(Color::DarkGray),
     )));
 
@@ -833,12 +833,13 @@ fn launches_lines(app: &App) -> (Vec<Line<'static>>, usize) {
     if spacecraft.is_empty() {
         lines.push(Line::from("  (no spacecraft)"));
     } else {
-        for sc in spacecraft.iter() {
+        for (i, sc) in spacecraft.iter().enumerate() {
+            let on = app.selected_spacecraft() == Some(i);
             let loc_name = contract::destination_display_name(sc.location.name());
             let dv = sc.remaining_delta_v();
             let mut spans = vec![
-                Span::styled("  ◆ ", Style::default().fg(Color::Green)),
-                Span::raw(format!("{} @ {}  ", sc.name, loc_name)),
+                Span::styled(if on { "▶ ◆ " } else { "  ◆ " }, Style::default().fg(Color::Green)),
+                Span::styled(format!("{} @ {}  ", sc.name, loc_name), selected_style(on)),
                 mission_tag(game, sc.rocket.id),
                 Span::styled(format!("Δv: {}", format_dv(dv)), Style::default().fg(Color::DarkGray)),
             ];
@@ -896,6 +897,10 @@ fn launches_lines(app: &App) -> (Vec<Line<'static>>, usize) {
                     format!("      Carrying: {}", parts.join(", ")),
                     Style::default().fg(Color::DarkGray),
                 )));
+            }
+            // All of what is said about it on screen.
+            if on {
+                cursor_line = lines.len() - 1;
             }
         }
     }

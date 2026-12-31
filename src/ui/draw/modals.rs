@@ -284,6 +284,27 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
         InputMode::ConfirmLeave { back } => draw_confirm_leave_modal(frame, back, area),
+        InputMode::ConfirmRemoveSpacecraft { id } => {
+            let Some(sc) = app.game.spacecraft.iter().find(|s| s.id == *id) else { return };
+            let mut lines = vec![
+                Line::from(""),
+                Line::from(format!("  Remove {} at {}?", sc.name, sc.location.location().display_name)),
+            ];
+            if !sc.payloads.is_empty() {
+                lines.push(Line::from("  Everything aboard goes with it:"));
+                lines.extend(sc.payloads.iter().map(|p| Line::from(format!("    {}", p.describe()))));
+            }
+            lines.push(Line::from("  It is gone for good, and nothing is paid for it."));
+            lines.push(Line::from(""));
+            lines.push(hint_line("  [Y] Remove  any other key: keep it"));
+            render_modal(frame, modal_area, " Remove Spacecraft ", lines);
+        }
+        InputMode::SpacecraftName { buffer, .. } => render_modal(frame, modal_area, " Rename Spacecraft ", vec![
+            Line::from(""),
+            Line::from(format!("  > {buffer}█")),
+            Line::from(""),
+            hint_line("  [Enter] Rename  [Esc] Cancel"),
+        ]),
         InputMode::ConfirmDeleteScript { index } => {
             let name = app.game.player_company.mission_scripts.get(*index).map_or("", |s| s.name.as_str());
             render_modal(frame, modal_area, " Delete Script ", vec![

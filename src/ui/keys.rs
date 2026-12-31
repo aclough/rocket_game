@@ -159,15 +159,16 @@ const CONTRACTS: &[KeyBinding] = &[
 const LAUNCHES: &[KeyBinding] = &[
     on_item("L / Enter", None, "Launch the selected rocket"),
     on_item("K", None, "Launch, keeping the carrier as a spacecraft on arrival"),
-    on_item("F", None, "Fly a spacecraft to a new destination"),
+    on_item("F", None, "Fly the selected spacecraft, or pick one (also D U C T)"),
     on_item("D", None, "Dock one spacecraft onto another (both need a docking port)"),
     on_item("U", None, "Undock a payload from its carrier"),
     on_item("C", None, "Collect cargo with a spacecraft that is where it is found"),
     on_item("T", None, "Transfer cargo between docked spacecraft, or put it off"),
     always("R", None, "Retrofit every stale rocket and engine on the shelf"),
-    always("P", None, "Plan a mission, on the selected rocket if there is one"),
+    always("P", None, "Plan a mission, with the selected rocket or spacecraft"),
     on_item("Enter", None, "On a mission: its steps, and where everything is"),
-    on_item("X", None, "Clear a mission that is complete or stopped"),
+    on_item("X", None, "Clear a finished mission, or remove a spacecraft"),
+    on_item("N", None, "Rename a spacecraft"),
     always("PgUp PgDn", None, "Scroll down to the flights, spacecraft and history"),
 ];
 

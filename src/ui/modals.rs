@@ -31,6 +31,22 @@ impl App {
                 let index = *index;
                 self.handle_confirm_delete_script_key(index, key);
             }
+            InputMode::ConfirmRemoveSpacecraft { id } => {
+                let id = *id;
+                self.handle_confirm_remove_key(id, key);
+            }
+            InputMode::SpacecraftName { id, buffer } => match edit_text_field(key, buffer, FieldKind::Text) {
+                FieldEdit::Continue => {}
+                FieldEdit::Cancel => self.exit_modal(),
+                FieldEdit::Commit => {
+                    let (id, name) = (*id, buffer.trim().to_string());
+                    self.exit_modal();
+                    self.status_message = Some(match self.game.rename_spacecraft(id, &name) {
+                        Ok(()) => format!("Renamed {name}"),
+                        Err(why) => why,
+                    });
+                }
+            },
             InputMode::ConfirmRetire { target, .. } => {
                 // Only `Y` retires. Deliberately no Enter default —
                 // Enter confirms in half the other modals, and muscle
@@ -402,48 +418,7 @@ impl App {
                     KeyCode::Down => cursor_down(selected, num_spacecraft),
                     KeyCode::Enter => {
                         let selected = *selected;
-                        if self.held_by_mission(selected) {
-                            return;
-                        }
-                        let sc = &self.game.spacecraft[selected];
-                        let remaining_dv = sc.remaining_delta_v();
-                        // Use the live sum of carried payload masses rather than
-                        // the cached `payload_mass_kg`, which may be stale if
-                        // payloads were detached on a previous flight.
-                        let payload_mass: f64 = sc.payloads.iter().map(|p| p.mass_kg()).sum();
-                        let mut destinations = reachable_destinations(sc);
-                        // A surface is reachable on delta-v alone; say
-                        // here how the stage would come down there, so
-                        // "no landing burn" is read before the flight,
-                        // not in the crash report (25_2_EDL_CORE.md §2.3).
-                        for (id, display, _) in destinations.iter_mut() {
-                            if crate::location::DELTA_V_MAP.surface_properties(id).is_none() {
-                                continue;
-                            }
-                            let bal = &self.game.balance;
-                            let mut notes: Vec<String> = Vec::new();
-                            if let Some(entry) = self.game.entry_verdict_for(&sc.design, sc.location.name(), id, payload_mass) {
-                                if !matches!(entry, crate::edl::EntryVerdict::Ok { .. }) {
-                                    notes.push(format!("▲ {}", entry.summary()));
-                                }
-                            }
-                            if let Some(v) = crate::edl::landing_verdict(&sc.design, payload_mass, id, &bal.edl, &bal.bodies) {
-                                notes.push(if v.can_land() { v.summary() } else { format!("▲ {}", v.summary()) });
-                            }
-                            if !notes.is_empty() {
-                                *display = format!("{} — {}", display, notes.join(", "));
-                            }
-                        }
-                        if destinations.is_empty() {
-                            self.status_message = Some("No reachable destinations for this spacecraft".into());
-                            return;
-                        }
-                        self.input_mode = InputMode::FlySelectDestination {
-                            spacecraft_index: selected,
-                            destinations,
-                            remaining_dv,
-                            selected: 0,
-                        };
+                        self.fly_from(selected);
                     }
                     _ => {}
                 }
@@ -462,6 +437,7 @@ impl App {
                             self.game.fly_spacecraft(spacecraft_index, &dest_id);
                             self.status_message = Some("Spacecraft flight departed".into());
                             self.exit_modal();
+                            self.keep_cursor_on_list();
                         }
                     }
                     _ => {}
@@ -475,30 +451,7 @@ impl App {
                     KeyCode::Down => cursor_down(selected, num),
                     KeyCode::Enter => {
                         let selected = *selected;
-                        if self.held_by_mission(selected) {
-                            return;
-                        }
-                        let sc = &self.game.spacecraft[selected];
-                        if !sc.design.has_docking_port() {
-                            self.status_message = Some(crate::mission::no_port_words(&sc.name));
-                            return;
-                        }
-                        // Build candidate list: other spacecraft at the
-                        // same location as the chosen "small" one.
-                        let small_loc = &self.game.spacecraft[selected].location;
-                        let candidates: Vec<usize> = self.game.spacecraft.iter().enumerate()
-                            .filter(|(i, sc)| *i != selected && sc.location == *small_loc)
-                            .map(|(i, _)| i)
-                            .collect();
-                        if candidates.is_empty() {
-                            self.status_message = Some(
-                                "No other spacecraft at this location".into());
-                            self.exit_modal();
-                            return;
-                        }
-                        self.input_mode = InputMode::DockSelectLarge {
-                            small_idx: selected, candidates, selected: 0,
-                        };
+                        self.dock_from(selected);
                     }
                     _ => {}
                 }
@@ -521,6 +474,7 @@ impl App {
                             Err(why) => why,
                         });
                         self.exit_modal();
+                        self.keep_cursor_on_list();
                     }
                     _ => {}
                 }
@@ -535,22 +489,7 @@ impl App {
                     KeyCode::Enter => {
                         let selected = *selected;
                         let carrier_idx = candidates[selected];
-                        if self.held_by_mission(carrier_idx) {
-                            return;
-                        }
-                        let payload_indices: Vec<usize> = self.game.spacecraft[carrier_idx]
-                            .payloads.iter().enumerate()
-                            .filter(|(_, p)| matches!(p, crate::flight::Payload::Spacecraft { .. }))
-                            .map(|(i, _)| i)
-                            .collect();
-                        if payload_indices.is_empty() {
-                            self.status_message = Some("No spacecraft payloads".into());
-                            self.exit_modal();
-                            return;
-                        }
-                        self.input_mode = InputMode::UndockSelectPayload {
-                            carrier_idx, payload_indices, selected: 0,
-                        };
+                        self.undock_from(carrier_idx);
                     }
                     _ => {}
                 }
@@ -579,9 +518,129 @@ impl App {
     }
 }
 
+/// One spacecraft picked, from a list or under the Launches cursor:
+/// what comes next, or why nothing does.
+impl App {
+    /// The next dialog, whether or not one is open.
+    fn go_on_to(&mut self, mode: InputMode) {
+        if matches!(self.input_mode, InputMode::Normal) {
+            self.enter_modal(mode);
+        } else {
+            self.input_mode = mode;
+        }
+    }
+
+    pub(super) fn fly_from(&mut self, index: usize) {
+        if self.held_by_mission(index) {
+            return;
+        }
+        let sc = &self.game.spacecraft[index];
+        let remaining_dv = sc.remaining_delta_v();
+        // Use the live sum of carried payload masses rather than
+        // the cached `payload_mass_kg`, which may be stale if
+        // payloads were detached on a previous flight.
+        let payload_mass: f64 = sc.payloads.iter().map(|p| p.mass_kg()).sum();
+        let mut destinations = reachable_destinations(sc);
+        // A surface is reachable on delta-v alone; say
+        // here how the stage would come down there, so
+        // "no landing burn" is read before the flight,
+        // not in the crash report (25_2_EDL_CORE.md §2.3).
+        for (id, display, _) in destinations.iter_mut() {
+            if crate::location::DELTA_V_MAP.surface_properties(id).is_none() {
+                continue;
+            }
+            let bal = &self.game.balance;
+            let mut notes: Vec<String> = Vec::new();
+            if let Some(entry) = self.game.entry_verdict_for(&sc.design, sc.location.name(), id, payload_mass) {
+                if !matches!(entry, crate::edl::EntryVerdict::Ok { .. }) {
+                    notes.push(format!("▲ {}", entry.summary()));
+                }
+            }
+            if let Some(v) = crate::edl::landing_verdict(&sc.design, payload_mass, id, &bal.edl, &bal.bodies) {
+                notes.push(if v.can_land() { v.summary() } else { format!("▲ {}", v.summary()) });
+            }
+            if !notes.is_empty() {
+                *display = format!("{} — {}", display, notes.join(", "));
+            }
+        }
+        if destinations.is_empty() {
+            self.status_message = Some(format!("{} cannot reach anywhere from here", self.game.spacecraft[index].name));
+            return;
+        }
+        self.go_on_to(InputMode::FlySelectDestination {
+            spacecraft_index: index,
+            destinations,
+            remaining_dv,
+            selected: 0,
+        });
+    }
+
+    pub(super) fn dock_from(&mut self, index: usize) {
+        if self.held_by_mission(index) {
+            return;
+        }
+        let sc = &self.game.spacecraft[index];
+        if !sc.design.has_docking_port() {
+            self.status_message = Some(crate::mission::no_port_words(&sc.name));
+            return;
+        }
+        // Build candidate list: other spacecraft at the
+        // same location as the chosen "small" one.
+        let small_loc = &self.game.spacecraft[index].location;
+        let candidates: Vec<usize> = self.game.spacecraft.iter().enumerate()
+            .filter(|(i, sc)| *i != index && sc.location == *small_loc)
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.is_empty() {
+            self.status_message = Some(
+                "No other spacecraft at this location".into());
+            return;
+        }
+        self.go_on_to(InputMode::DockSelectLarge {
+            small_idx: index, candidates, selected: 0,
+        });
+    }
+
+    pub(super) fn undock_from(&mut self, index: usize) {
+        if self.held_by_mission(index) {
+            return;
+        }
+        let payload_indices: Vec<usize> = self.game.spacecraft[index]
+            .payloads.iter().enumerate()
+            .filter(|(_, p)| matches!(p, crate::flight::Payload::Spacecraft { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        if payload_indices.is_empty() {
+            self.status_message = Some(format!("Nothing is docked to {}", self.game.spacecraft[index].name));
+            return;
+        }
+        self.go_on_to(InputMode::UndockSelectPayload {
+            carrier_idx: index, payload_indices, selected: 0,
+        });
+    }
+
+    /// `[X]` on a spacecraft: `Y` removes it.
+    fn handle_confirm_remove_key(&mut self, id: crate::game_state::SpacecraftId, key: KeyCode) {
+        self.exit_modal();
+        if matches!(key, KeyCode::Char('y') | KeyCode::Char('Y')) {
+            self.remove_spacecraft(id);
+        } else {
+            self.status_message = Some("Cancelled".into());
+        }
+    }
+
+    pub(super) fn remove_spacecraft(&mut self, id: crate::game_state::SpacecraftId) {
+        self.status_message = Some(match self.game.remove_spacecraft(id) {
+            Ok(name) => format!("Removed {name}"),
+            Err(why) => why,
+        });
+        self.keep_cursor_on_list();
+    }
+}
+
 /// Where a parked spacecraft can get to on what it has left, nearest in
 /// delta-v first: id, display name and cost.
-fn reachable_destinations(sc: &crate::game_state::Spacecraft) -> Vec<(String, String, f64)> {
+pub(super) fn reachable_destinations(sc: &crate::game_state::Spacecraft) -> Vec<(String, String, f64)> {
     let from = sc.location.name();
     let remaining_dv = sc.remaining_delta_v();
     let mut dests: Vec<(String, String, f64)> = DELTA_V_MAP.locations().iter().filter(|l| l.id != from)

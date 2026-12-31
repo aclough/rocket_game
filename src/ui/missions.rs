@@ -3,6 +3,7 @@
 //! picks, copying and deleting scripts, and clearing missions that are
 //! over.
 
+use super::modals::reachable_destinations;
 use super::*;
 use crate::contract::ContractId;
 use crate::game_state::SpacecraftId;
@@ -178,10 +179,50 @@ impl App {
     }
 
     /// The mission under the Launches cursor, whose list runs over the
-    /// ready rockets and then the missions.
+    /// ready rockets, the missions and then the spacecraft
+    /// (29_SPACECRAFT_UI.md §3).
     pub fn selected_mission_run(&self) -> Option<usize> {
         let rockets = self.game.player_company.manufacturing.inventory.rockets.len();
         self.selected_item.checked_sub(rockets).filter(|i| *i < self.game.mission_runs.len())
+    }
+
+    /// The spacecraft under the Launches cursor.
+    pub fn selected_spacecraft(&self) -> Option<usize> {
+        let above = self.game.player_company.manufacturing.inventory.rockets.len() + self.game.mission_runs.len();
+        self.selected_item.checked_sub(above).filter(|i| *i < self.game.spacecraft.len())
+    }
+
+    /// Launches keys that act on the spacecraft under the cursor.
+    /// Whether the key was for it.
+    pub(super) fn handle_spacecraft_key(&mut self, index: usize, key: KeyCode) -> bool {
+        let KeyCode::Char(c) = key else { return false };
+        let id = self.game.spacecraft[index].id;
+        match c.to_ascii_lowercase() {
+            'f' => self.fly_from(index),
+            'd' => self.dock_from(index),
+            'u' => self.undock_from(index),
+            'c' => self.open_cargo_loading(Some(index)),
+            't' => self.open_cargo_transfer(Some(index)),
+            'p' => self.plan_with_spacecraft(index),
+            'x' => {
+                if self.held_by_mission(index) {
+                    return true;
+                }
+                // One with nothing aboard and nowhere to go is no loss.
+                let sc = &self.game.spacecraft[index];
+                if sc.payloads.is_empty() && reachable_destinations(sc).is_empty() {
+                    self.remove_spacecraft(id);
+                } else {
+                    self.enter_modal(InputMode::ConfirmRemoveSpacecraft { id });
+                }
+            }
+            'n' => {
+                let buffer = self.game.spacecraft[index].name.clone();
+                self.enter_modal(InputMode::SpacecraftName { id, buffer });
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Launches keys with the cursor on a mission. Whether the key was
@@ -441,5 +482,169 @@ mod tests {
             let screen = render(&app, w, h);
             assert!(screen.contains("CSM was lost") && screen.contains("lost"), "{screen}");
         }
+    }
+
+    /// Launches with the cursor on the spacecraft `down` rows into the
+    /// fleet, and three in LEO: a tug, another, and one on the Moon.
+    fn on_a_spacecraft(down: usize) -> App {
+        let (mut game, _, _) = tug_again();
+        let first = game.spacecraft[0].clone();
+        for (id, name, at) in [(701, "CSM 2", "leo"), (702, "CSM 3", "lunar_surface")] {
+            game.spacecraft.push(crate::game_state::Spacecraft {
+                id: crate::game_state::SpacecraftId(id), name: name.into(),
+                location: crate::location::LocationId::of(at),
+                rocket: first.design.instantiate(crate::rocket::RocketId(id), 0.0), ..first.clone()
+            });
+        }
+        let mut app = App::new(game);
+        app.active_tab = Tab::Launches;
+        app.focused_pane = FocusedPane::Content;
+        let rockets = app.game.player_company.manufacturing.inventory.rockets.len();
+        press(&mut app, &vec![KeyCode::Down; rockets + down]);
+        assert_eq!(app.selected_spacecraft(), Some(down));
+        app
+    }
+
+    fn names(app: &App) -> Vec<&str> {
+        app.game.spacecraft.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    /// With the cursor on a spacecraft the keys act on that one, with no
+    /// asking which (29_SPACECRAFT_UI.md §3).
+    #[test]
+    fn launches_keys_act_on_the_spacecraft_under_the_cursor() {
+        let key = |c| KeyCode::Char(c);
+        let mut app = on_a_spacecraft(1);
+        assert!(render(&app, 120, 40).lines().any(|l| l.contains("▶ ◆ CSM 2")));
+        press(&mut app, &[key('f')]);
+        assert!(matches!(app.input_mode, InputMode::FlySelectDestination { spacecraft_index: 1, .. }));
+        press(&mut app, &[KeyCode::Esc]);
+
+        // Docked, it is gone from the list; the cursor stays on it.
+        press(&mut app, &[key('d')]);
+        assert!(matches!(&app.input_mode, InputMode::DockSelectLarge { small_idx: 1, candidates, .. } if *candidates == [0]));
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(names(&app), ["CSM 1", "CSM 3"]);
+        press(&mut app, &[key('u')]);
+        assert_eq!(app.status_message.as_deref(), Some("Nothing is docked to CSM 3"));
+        press(&mut app, &[KeyCode::Up, key('p')]);
+        assert_eq!(app.status_message.as_deref(), Some("CSM 1 is carrying something, and a mission takes it empty"));
+        press(&mut app, &[key('u')]);
+        assert!(matches!(app.input_mode, InputMode::UndockSelectPayload { carrier_idx: 0, .. }));
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(names(&app), ["CSM 1", "CSM 3", "CSM 2"]);
+
+        // Only what can be collected where it is.
+        press(&mut app, &[key('c')]);
+        assert_eq!(app.status_message.as_deref(), Some("There is no cargo to collect where CSM 1 is"));
+        press(&mut app, &[KeyCode::Down, key('c')]);
+        let InputMode::CargoPick { rows, .. } = &app.input_mode else { panic!("{:?}", app.input_mode) };
+        assert!(!rows.is_empty() && rows.iter().all(|r| r.label.starts_with("CSM 3")));
+        press(&mut app, &[KeyCode::Esc]);
+
+        // Flown off the end of the list, the cursor comes back onto it.
+        press(&mut app, &[KeyCode::Down, key('f'), KeyCode::Enter]);
+        assert_eq!((names(&app).len(), app.selected_spacecraft()), (2, Some(1)));
+
+        // On a rocket, they ask which, as ever.
+        app.selected_item = 0;
+        press(&mut app, &[key('f')]);
+        assert!(matches!(app.input_mode, InputMode::FlySelectSpacecraft { .. }));
+    }
+
+    /// `[P]` on a spacecraft: a mission with it, parked where it is.
+    #[test]
+    fn a_mission_is_planned_with_the_spacecraft_under_the_cursor() {
+        use crate::ui::script_editor::Planning;
+        let mut app = on_a_spacecraft(2);
+        press(&mut app, &[KeyCode::Char('p')]);
+        let InputMode::ScriptEditor { state } = &app.input_mode else { panic!("{:?}", app.input_mode) };
+        assert_eq!(state.script.roles.len(), 1);
+        assert_eq!(state.script.roles[0].start, crate::mission::RoleStart::Parked);
+        assert_eq!(state.planning, [Planning::Spacecraft(crate::game_state::SpacecraftId(702))]);
+        press(&mut app, &[KeyCode::Esc]);
+        assert!(matches!(app.input_mode, InputMode::Normal), "nothing to lose yet");
+    }
+
+    /// `[N]` renames it, and `[X]` removes it with what is docked to it,
+    /// once `[Y]` says so (29_SPACECRAFT_UI.md §4).
+    #[test]
+    fn a_spacecraft_is_renamed_and_removed() {
+        let key = |c| KeyCode::Char(c);
+        let mut app = on_a_spacecraft(1);
+        press(&mut app, &[key('n'), key('b'), KeyCode::Enter]);
+        assert_eq!(names(&app), ["CSM 1", "CSM 2b", "CSM 3"]);
+        press(&mut app, &[key('n')]);
+        press(&mut app, &[KeyCode::Backspace; 6]);
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(names(&app)[1], "CSM 2b", "never without a name");
+
+        press(&mut app, &[key('d'), KeyCode::Enter, KeyCode::Up, key('x')]);
+        let screen = render(&app, 80, 24);
+        assert!(screen.contains("Remove CSM 1 at Low Earth Orbit?") && screen.contains("CSM 2b"), "{screen}");
+        let money = app.game.player_company.money;
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(names(&app), ["CSM 1", "CSM 3"], "only [Y] does it");
+        press(&mut app, &[key('x'), key('y')]);
+        assert_eq!(names(&app), ["CSM 3"]);
+        assert_eq!(app.game.player_company.money, money);
+        assert!(app.game.event_log.recent(1).iter().any(|(_, e)| e.to_string() == "Removed: CSM 1 at Low Earth Orbit"));
+    }
+
+    /// A spent one with nothing aboard goes without asking; with
+    /// something aboard, or somewhere it can still get to, it asks.
+    #[test]
+    fn a_spent_empty_spacecraft_is_removed_without_asking() {
+        let mut app = on_a_spacecraft(1);
+        let spend = |app: &mut App, i: usize| for s in app.game.spacecraft[i].rocket.stage_states.iter_mut().flatten() {
+            s.propellant_remaining_kg = 0.0;
+        };
+        press(&mut app, &[KeyCode::Char('x')]);
+        assert!(matches!(app.input_mode, InputMode::ConfirmRemoveSpacecraft { .. }), "it can still fly");
+        press(&mut app, &[KeyCode::Esc]);
+
+        spend(&mut app, 1);
+        app.game.spacecraft[1].payloads.push(crate::flight::Payload::TestMass { mass_kg: 1.0 });
+        press(&mut app, &[KeyCode::Char('x')]);
+        assert!(matches!(app.input_mode, InputMode::ConfirmRemoveSpacecraft { .. }), "it has something aboard");
+        press(&mut app, &[KeyCode::Esc]);
+
+        app.game.spacecraft[1].payloads.clear();
+        press(&mut app, &[KeyCode::Char('x')]);
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert_eq!(names(&app), ["CSM 1", "CSM 3"]);
+        assert_eq!(app.status_message.as_deref(), Some("Removed CSM 2"));
+    }
+
+    /// One on a running mission stays, and so does one that carries it.
+    #[test]
+    fn a_spacecraft_on_a_mission_is_not_removed() {
+        let mut app = on_missions(apollo());
+        press(&mut app, &[KeyCode::Char('l'), KeyCode::Enter]);
+        let on_mission = |app: &App| app.game.spacecraft.iter()
+            .find(|s| app.game.vehicle_on_mission(s.rocket.id).is_some()).map(|s| s.id);
+        for _ in 0..30 {
+            if on_mission(&app).is_some() {
+                break;
+            }
+            app.game.advance_day();
+        }
+        let id = on_mission(&app).expect("one parks along the way");
+        assert!(app.game.remove_spacecraft(id).unwrap_err().contains("is on a mission"));
+
+        // Aboard one that is not itself on the mission.
+        let i = app.game.spacecraft.iter().position(|s| s.id == id).unwrap();
+        let sc = app.game.spacecraft[i].clone();
+        let carrier = &mut app.game.spacecraft[i];
+        carrier.rocket.id = crate::rocket::RocketId(9_000);
+        carrier.payloads = vec![crate::flight::Payload::Spacecraft {
+            deploy_at: None, design: sc.design, rocket: sc.rocket, nested_payloads: sc.payloads, name: sc.name,
+            rocket_project_id: sc.rocket_project_id, rocket_flaws: sc.rocket_flaws, stage_engine_flaws: sc.stage_engine_flaws,
+        }];
+        assert!(app.game.remove_spacecraft(id).unwrap_err().contains("is on a mission"));
+        app.game.mission_runs[0].state = crate::mission::RunState::Done;
+        let fleet = app.game.spacecraft.len();
+        assert!(app.game.remove_spacecraft(id).is_ok());
+        assert_eq!(app.game.spacecraft.len(), fleet - 1);
     }
 }

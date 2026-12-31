@@ -358,6 +358,11 @@ pub enum InputMode {
     /// "Leave without saving?" over an editor with something to lose:
     /// `Y` leaves, anything else goes back to it.
     ConfirmLeave { back: Box<InputMode> },
+    /// "Are you sure?" before removing a spacecraft
+    /// (29_SPACECRAFT_UI.md §4).
+    ConfirmRemoveSpacecraft { id: crate::game_state::SpacecraftId },
+    /// Typing a spacecraft's new name.
+    SpacecraftName { id: crate::game_state::SpacecraftId, buffer: String },
     /// "Are you sure?" before deleting the script at this row.
     ConfirmDeleteScript {
         index: usize,
@@ -571,6 +576,8 @@ impl App {
     /// terminal.
     pub fn tick(&mut self) {
         let day_events = self.game.advance_day();
+        // What the cursor was on may have flown off or been lost.
+        self.keep_cursor_on_list();
 
         // Autosave at the top of each month. Saves are ~0.2 MB
         // at eight game-years and the log is ring-buffered, so
@@ -699,10 +706,17 @@ impl App {
             // order — same length, different order.
             Tab::Manufacturing => company.manufacturing.orders.len(),
             Tab::Contracts => self.game.available_contracts.len() + company.active_contracts.len(),
-            Tab::Launches => company.manufacturing.inventory.rockets.len() + self.game.mission_runs.len(),
+            Tab::Launches => company.manufacturing.inventory.rockets.len() + self.game.mission_runs.len()
+                + self.game.spacecraft.len(),
             Tab::Missions => company.mission_scripts.len(),
             _ => 0,
         }
+    }
+
+    /// Back onto the list after something left it.
+    fn keep_cursor_on_list(&mut self) {
+        let len = self.list_len_for(self.current_tab());
+        clamp_cursor(&mut self.selected_item, len);
     }
 
     fn handle_up(&mut self) {

@@ -480,6 +480,11 @@ impl App {
                 return;
             }
         }
+        if let Some(index) = self.selected_spacecraft() {
+            if self.handle_spacecraft_key(index, key) {
+                return;
+            }
+        }
         match key {
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 let balance = self.game.balance.clone();
@@ -495,7 +500,10 @@ impl App {
                 });
             }
             KeyCode::Char('x') | KeyCode::Char('X') => {
-                self.status_message = Some("Select a mission to clear".into());
+                self.status_message = Some("Select a mission to clear or a spacecraft to remove".into());
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') => {
+                self.status_message = Some("Select a spacecraft to rename".into());
             }
             KeyCode::Char('f') | KeyCode::Char('F') => {
                 // Fly a spacecraft to a new destination
@@ -515,8 +523,8 @@ impl App {
                 }
                 self.enter_modal(InputMode::DockSelectSmall { selected: 0 });
             }
-            KeyCode::Char('c') | KeyCode::Char('C') => self.open_cargo_loading(),
-            KeyCode::Char('t') | KeyCode::Char('T') => self.open_cargo_transfer(),
+            KeyCode::Char('c') | KeyCode::Char('C') => self.open_cargo_loading(None),
+            KeyCode::Char('t') | KeyCode::Char('T') => self.open_cargo_transfer(None),
             KeyCode::Char('u') | KeyCode::Char('U') => {
                 // Undock a payload from a carrier.
                 let candidates: Vec<usize> = self.game.spacecraft.iter().enumerate()

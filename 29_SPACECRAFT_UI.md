@@ -62,7 +62,8 @@ there is nothing to do to them.
 ## 4. Removing one
 
 `[X]` on a spacecraft asks, naming it and what is aboard, and `[Y]` removes
-it with everything docked to it. No money either way. Refused while it is
+it with everything docked to it. One that carries nothing and cannot reach
+anywhere goes at once, without asking. No money either way. Refused while it is
 on a running mission. A contract whose cargo was aboard stays open until
 its deadline, as it does when cargo is lost. It is logged as an event.
 
@@ -175,6 +176,8 @@ shift a little; the game itself plays the same. Step 2 reruns the bands.
    reactors get the same? I'd leave them out until you miss it.
 
    USER:  Yes, that looks great.
+   CLAUDE: Renaming later was to be in only if it is easy. It is: the name
+   is kept on the design, the units on the shelf and the orders.
 
 ## 8. Record
 
@@ -190,3 +193,11 @@ been ruled out. The count is the project's `flights`, which already meant
 this and was only counted for engines, so there is no new field. A vehicle
 lost on the way up has used its number. A booster is named after its
 rocket: `Launcher 3 booster`.
+
+**Step 3 (the cursor, removing, renaming)** done. A key on a spacecraft
+starts at the second question of the dialog it already had, so there is
+one path for both ways in. If the key cannot do anything, the status line
+says why, by name. `[P]` takes a spacecraft that carries nothing, as a
+mission does. A spacecraft carrying one that is on a running mission is
+refused by `[X]` too. The keys for a spacecraft that had no room in the
+title, `[N]` and `[X]`, are in the section's heading.

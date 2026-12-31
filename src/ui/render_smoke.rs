@@ -196,6 +196,8 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             flaws_activated: record.flaws_activated.clone(), reserve_kg: None,
         } }),
         ("fly select spacecraft", InputMode::FlySelectSpacecraft { selected: 0 }),
+        ("remove spacecraft", InputMode::ConfirmRemoveSpacecraft { id: crate::game_state::SpacecraftId(1) }),
+        ("rename spacecraft", InputMode::SpacecraftName { id: crate::game_state::SpacecraftId(1), buffer: "Old Faithful".into() }),
         ("dock small", InputMode::DockSelectSmall { selected: 0 }),
         ("dock large", InputMode::DockSelectLarge { small_idx: 0, candidates: vec![1], selected: 0 }),
         ("undock carrier", InputMode::UndockSelectCarrier { candidates: vec![0], selected: 0 }),

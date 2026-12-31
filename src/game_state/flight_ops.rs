@@ -1037,6 +1037,39 @@ impl GameState {
         }
     }
 
+    /// Take a spacecraft off the books with everything docked to it, for
+    /// nothing (29_SPACECRAFT_UI.md §4). A contract whose cargo was
+    /// aboard stays open to its deadline. Its name, or why it stays.
+    pub fn remove_spacecraft(&mut self, id: SpacecraftId) -> Result<String, String> {
+        let index = self.spacecraft.iter().position(|s| s.id == id).ok_or("No such spacecraft")?;
+        let sc = &self.spacecraft[index];
+        if let Some(run) = self.vehicle_on_mission(sc.rocket.id).or_else(|| self.mission_aboard(&sc.payloads)) {
+            return Err(format!("{} is on a mission: {}", sc.name, run.script.name));
+        }
+        let sc = self.spacecraft.remove(index);
+        self.log(GameEvent::SpacecraftRemoved {
+            name: sc.name.clone(), location: sc.location.location().display_name.to_string(),
+        });
+        Ok(sc.name)
+    }
+
+    /// The running mission of something in `payloads`, at any depth.
+    fn mission_aboard(&self, payloads: &[Payload]) -> Option<&crate::mission::MissionRun> {
+        payloads.iter().find_map(|p| match p {
+            Payload::Spacecraft { rocket, nested_payloads, .. } =>
+                self.vehicle_on_mission(rocket.id).or_else(|| self.mission_aboard(nested_payloads)),
+            _ => None,
+        })
+    }
+
+    pub fn rename_spacecraft(&mut self, id: SpacecraftId, name: &str) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("Name cannot be empty".into());
+        }
+        self.spacecraft.iter_mut().find(|s| s.id == id).ok_or("No such spacecraft")?.name = name.into();
+        Ok(())
+    }
+
     /// Undock the `payload_idx`-th payload of `carrier_idx` and add it to
     /// the fleet at the carrier's location. The payload must be a
     /// `Payload::Spacecraft`. Returns true on success.

@@ -180,6 +180,16 @@ impl ScriptEditorState {
         state
     }
 
+    /// On a new script with one vehicle in it that is out there already.
+    fn one_spacecraft(game: &GameState, name: String, sc: &crate::game_state::Spacecraft, design: &str) -> Self {
+        let mut state = Self::new(name);
+        let role = state.set_role(game, None, sc.rocket_project_id, design, RoleStart::Parked);
+        state.planning[role.0] = Planning::Spacecraft(sc.id);
+        state.pane = EditorPane::Steps;
+        state.opened = state.script.clone();
+        state
+    }
+
     pub(super) fn changed(&self) -> bool {
         self.script != self.opened
     }
@@ -772,6 +782,25 @@ impl App {
         let state = ScriptEditorState::one_vehicle(
             &self.game, self.unused_mission_name(), rocket.rocket_project_id, &rocket.rocket_name,
         );
+        self.enter_modal(InputMode::ScriptEditor { state: Box::new(state) });
+    }
+
+    /// `[P]` on a spacecraft: a mission that begins with it where it is.
+    pub(super) fn plan_with_spacecraft(&mut self, index: usize) {
+        if self.held_by_mission(index) {
+            return;
+        }
+        let sc = &self.game.spacecraft[index];
+        let project = self.game.player_company.rocket_projects.iter().find(|rp| rp.project_id == sc.rocket_project_id);
+        let Some(design) = project.map(|rp| rp.design.name.clone()) else {
+            self.status_message = Some(format!("{} has no design to plan with", sc.name));
+            return;
+        };
+        if !sc.payloads.is_empty() {
+            self.status_message = Some(format!("{} is carrying something, and a mission takes it empty", sc.name));
+            return;
+        }
+        let state = ScriptEditorState::one_spacecraft(&self.game, self.unused_mission_name(), sc, &design);
         self.enter_modal(InputMode::ScriptEditor { state: Box::new(state) });
     }
 

@@ -26,9 +26,16 @@ pub struct CargoRow {
     pub action: CargoAction,
 }
 
-fn load_rows(game: &GameState) -> Vec<CargoRow> {
+/// The spacecraft whose cargo the player handles: those on no mission,
+/// or of them the one asked about.
+fn at_hand(game: &GameState, only: Option<usize>) -> impl Iterator<Item = (usize, &crate::game_state::Spacecraft)> {
+    game.spacecraft.iter().enumerate()
+        .filter(move |(i, sc)| only.is_none_or(|o| o == *i) && game.vehicle_on_mission(sc.rocket.id).is_none())
+}
+
+fn load_rows(game: &GameState, only: Option<usize>) -> Vec<CargoRow> {
     let mut rows = Vec::new();
-    for (spacecraft, sc) in game.spacecraft.iter().enumerate().filter(|(_, sc)| game.vehicle_on_mission(sc.rocket.id).is_none()) {
+    for (spacecraft, sc) in at_hand(game, only) {
         for &kind in sc.location.cargo_offered() {
             let wanted = game.contracts_collecting(kind, sc.location).into_iter()
                 .filter_map(|id| game.player_company.active_contracts.iter().find(|c| c.id == id));
@@ -45,10 +52,10 @@ fn load_rows(game: &GameState) -> Vec<CargoRow> {
     rows
 }
 
-fn transfer_rows(game: &GameState) -> Vec<CargoRow> {
+fn transfer_rows(game: &GameState, only: Option<usize>) -> Vec<CargoRow> {
     let mut rows = Vec::new();
     let mut put_off = Vec::new();
-    for (spacecraft, sc) in game.spacecraft.iter().enumerate().filter(|(_, sc)| game.vehicle_on_mission(sc.rocket.id).is_none()) {
+    for (spacecraft, sc) in at_hand(game, only) {
         let mut leave = |name: &str, docked: Option<usize>, hold: &[Payload]| {
             put_off.extend(hold.iter().enumerate().filter(|(_, p)| matches!(p, Payload::Cargo { .. })).map(|(item, p)| CargoRow {
                 label: format!("Put off {} from {name}", p.describe()),
@@ -72,19 +79,31 @@ fn transfer_rows(game: &GameState) -> Vec<CargoRow> {
 }
 
 impl App {
-    pub(super) fn open_cargo_loading(&mut self) {
-        let rows = load_rows(&self.game);
+    pub(super) fn open_cargo_loading(&mut self, only: Option<usize>) {
+        if only.is_some_and(|i| self.held_by_mission(i)) {
+            return;
+        }
+        let rows = load_rows(&self.game, only);
         if rows.is_empty() {
-            self.status_message = Some("No spacecraft of yours is where there is cargo to collect".into());
+            self.status_message = Some(match only {
+                Some(i) => format!("There is no cargo to collect where {} is", self.game.spacecraft[i].name),
+                None => "No spacecraft of yours is where there is cargo to collect".into(),
+            });
             return;
         }
         self.enter_modal(InputMode::CargoPick { title: "Collect Cargo", rows, selected: 0 });
     }
 
-    pub(super) fn open_cargo_transfer(&mut self) {
-        let rows = transfer_rows(&self.game);
+    pub(super) fn open_cargo_transfer(&mut self, only: Option<usize>) {
+        if only.is_some_and(|i| self.held_by_mission(i)) {
+            return;
+        }
+        let rows = transfer_rows(&self.game, only);
         if rows.is_empty() {
-            self.status_message = Some("No spacecraft of yours has cargo to move".into());
+            self.status_message = Some(match only {
+                Some(i) => format!("{} has no cargo to move", self.game.spacecraft[i].name),
+                None => "No spacecraft of yours has cargo to move".into(),
+            });
             return;
         }
         self.enter_modal(InputMode::CargoPick { title: "Transfer Cargo", rows, selected: 0 });

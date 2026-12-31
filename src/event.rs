@@ -99,6 +99,8 @@ pub enum GameEvent {
     SpacecraftDeployed { spacecraft_name: String, location: String },
     SpacecraftDocked { small: String, large: String, location: String },
     SpacecraftUndocked { payload: String, carrier: String, location: String },
+    /// The player took one off the books.
+    SpacecraftRemoved { name: String, location: String },
     SpacecraftStranded { rocket_name: String, location: String },
     /// A mission script was launched (28_NONLINEAR_STAGING.md §7.3).
     MissionStarted { mission: String },
@@ -366,6 +368,7 @@ impl fmt::Display for GameEvent {
                 write!(f, "Deployed: {} at {}", spacecraft_name, location),
             GameEvent::SpacecraftDocked { small, large, location } =>
                 write!(f, "Docked: {} onto {} at {}", small, large, location),
+            GameEvent::SpacecraftRemoved { name, location } => write!(f, "Removed: {} at {}", name, location),
             GameEvent::SpacecraftUndocked { payload, carrier, location } =>
                 write!(f, "Undocked: {} from {} at {}", payload, carrier, location),
             GameEvent::SpacecraftStranded { rocket_name, location } =>
@@ -503,6 +506,7 @@ impl GameEvent {
             | GameEvent::SpacecraftDeployed { .. }
             | GameEvent::SpacecraftDocked { .. }
             | GameEvent::SpacecraftUndocked { .. }
+            | GameEvent::SpacecraftRemoved { .. }
             | GameEvent::SpacecraftStranded { .. }
             | GameEvent::MissionStarted { .. }
             | GameEvent::MissionCompleted { .. }
