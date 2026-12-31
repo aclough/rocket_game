@@ -167,14 +167,14 @@ impl RocketDesignerState {
     }
 
     /// Open the designer on a variant of `project` (26_1_VARIANTS.md):
-    /// pre-filled the same way, every edit open, named after the parent
-    /// until the player renames it.
+    /// pre-filled the same way, every edit open.
     pub fn variant_of(
         project: &crate::rocket_project::RocketProject,
+        name: String,
         company: &crate::game_state::Company,
     ) -> Self {
         let mut state = Self::on_project(project, company, DesignerMode::Variant { parent: project.project_id });
-        state.rocket_name = format!("{} B", project.design.name);
+        state.rocket_name = name;
         state
     }
 

@@ -115,6 +115,7 @@ const REACTORS: &[KeyBinding] = &[
 
 const ROCKETS: &[KeyBinding] = &[
     always("N", Some("[N] New"), "New rocket design (opens the designer)"),
+    on_item("Shift+N", None, "Rename this design"),
     on_item("+", Some("[+/-] Team"), "Assign a team"),
     on_item("-", None, "Release a team"),
     on_item("R", Some("[R] Revise"), "Revise discovered flaws"),

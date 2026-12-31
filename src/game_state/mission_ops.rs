@@ -109,6 +109,20 @@ impl GameState {
         }).collect()
     }
 
+    /// Rename a rocket design with every unit that has not launched,
+    /// those a mission is keeping for later included.
+    pub fn rename_rocket(&mut self, id: RocketProjectId, name: &str) -> Result<(), String> {
+        self.player_company.rename_rocket(id, name)?;
+        for role in self.mission_runs.iter_mut().flat_map(|r| &mut r.roles) {
+            if let Bound::Held(unit) = &mut role.bound {
+                if unit.rocket_project_id == id {
+                    unit.rocket_name = name.into();
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The running mission a vehicle belongs to.
     pub fn vehicle_on_mission(&self, id: RocketId) -> Option<&MissionRun> {
         self.mission_runs.iter().filter(|r| r.is_running())

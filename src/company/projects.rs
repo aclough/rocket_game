@@ -181,6 +181,45 @@ impl Company {
         Some(GameEvent::project(crate::project::ProjectKind::Rocket, name, ProjectEvent::DesignStarted))
     }
 
+    /// Why a rocket design cannot be called `name`; `except` is the one
+    /// being renamed. Units are numbered by their design's name, so two
+    /// designs with one name could not be told apart
+    /// (29_SPACECRAFT_UI.md §4c).
+    pub fn rocket_name_problem(&self, name: &str, except: Option<RocketProjectId>) -> Option<String> {
+        if name.is_empty() {
+            return Some("Name cannot be empty".into());
+        }
+        let taken = self.rocket_projects.iter().find(|p| p.design.name == name && Some(p.project_id) != except)?;
+        Some(format!("There is already a {}design called {name}", if taken.retired { "retired " } else { "" }))
+    }
+
+    /// What to call a variant of `parent` unless the player says
+    /// otherwise: the family's name and the next free letter.
+    pub fn next_variant_name(&self, parent: &RocketProject) -> String {
+        let name = parent.design.name.as_str();
+        let family = match name.rsplit_once(' ') {
+            Some((family, letter)) if parent.variant_of.is_some()
+                && letter.len() == 1 && letter.starts_with(|c: char| c.is_ascii_uppercase()) => family,
+            _ => name,
+        };
+        ('B'..='Z').map(|c| c.to_string()).chain((2..).map(|n: u32| format!("mk {n}")))
+            .map(|suffix| format!("{family} {suffix}"))
+            .find(|n| self.rocket_name_problem(n, None).is_none()).expect("numbers do not run out")
+    }
+
+    /// Rename a rocket design, and what of it has not launched: units
+    /// and stages on the shelf and in the works. Vehicles that have
+    /// launched keep the name they flew under.
+    pub fn rename_rocket(&mut self, id: RocketProjectId, name: &str) -> Result<(), String> {
+        if let Some(why) = self.rocket_name_problem(name, Some(id)) {
+            return Err(why);
+        }
+        let project = self.rocket_projects.iter_mut().find(|p| p.project_id == id).ok_or("No such design")?;
+        let old = std::mem::replace(&mut project.design.name, name.into());
+        self.manufacturing.rename_rocket(id, &old, name);
+        Ok(())
+    }
+
     /// Rocket projects that should be visible in the Rockets pane —
     /// everything the player hasn't retired, and no drafts, which belong
     /// to the mission scripts. Mirrors `visible_engine_projects`.

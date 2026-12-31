@@ -93,7 +93,7 @@ fn test_build_launch_payloads_validates_before_consuming() {
 }
 
 /// A rocket flaw with a given consequence, certain to fire at its event.
-fn certain_flaw(id: u64, phase: crate::flaw::FlawPhase, group: usize, consequence: crate::flaw::FlawConsequence) -> crate::flaw::Flaw {
+pub(super) fn certain_flaw(id: u64, phase: crate::flaw::FlawPhase, group: usize, consequence: crate::flaw::FlawConsequence) -> crate::flaw::Flaw {
     crate::flaw::Flaw {
         id: crate::flaw::FlawId(id), description: format!("certain flaw {id}"), consequence,
         activation_chance: 1.0, discovery_roll: 0.0, discovered: false,

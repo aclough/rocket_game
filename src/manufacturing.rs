@@ -588,6 +588,38 @@ impl InventoryRocket {
     }
 }
 
+impl Manufacturing {
+    /// Give what is built or being built of a rocket design its new
+    /// name. A stage is called after its rocket: `Explorer S1`.
+    pub(crate) fn rename_rocket(&mut self, id: RocketProjectId, old: &str, new: &str) {
+        let stage = |name: &mut String| {
+            if let Some(rest) = name.strip_prefix(old).filter(|rest| rest.starts_with(" S")) {
+                *name = format!("{new}{rest}");
+            }
+        };
+        for r in self.inventory.rockets.iter_mut().filter(|r| r.rocket_project_id == id) {
+            r.rocket_name = new.into();
+        }
+        for s in self.inventory.stages.iter_mut().filter(|s| s.rocket_project_id == id) {
+            stage(&mut s.stage_name);
+        }
+        for order in &mut self.orders {
+            match &mut order.order_type {
+                ManufacturingOrderType::Stage { rocket_project_id, stage_name, .. } if *rocket_project_id == id => stage(stage_name),
+                ManufacturingOrderType::RocketIntegration { rocket_project_id, rocket_name, .. } if *rocket_project_id == id =>
+                    *rocket_name = new.into(),
+                ManufacturingOrderType::Retrofit { name, item: RetrofitItem::Rocket { rocket, .. }, .. } if rocket.rocket_project_id == id => {
+                    *name = new.into();
+                    rocket.rocket_name = new.into();
+                }
+                ManufacturingOrderType::Refurbish { rocket_project_id, stage: unit } if *rocket_project_id == id =>
+                    stage(&mut unit.stage_name),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Inventory of manufactured items.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inventory {

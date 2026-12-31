@@ -244,9 +244,19 @@ impl App {
                 }
             }
             // ── Rockets ──
-            (ProjectKind::Rocket, KeyCode::Char('n') | KeyCode::Char('N')) => {
+            (ProjectKind::Rocket, KeyCode::Char('n')) => {
                 // Start new rocket design flow
-                self.enter_modal(InputMode::RocketName { buffer: String::new() });
+                self.enter_modal(InputMode::RocketName { buffer: String::new(), naming: Naming::New });
+            }
+            (ProjectKind::Rocket, KeyCode::Char('N')) => {
+                let Some(ProjectRef::Rocket(pid)) = selected else {
+                    self.status_message = Some("Select a design to rename".into());
+                    return;
+                };
+                let Some(project) = self.game.player_company.rocket_projects.iter()
+                    .find(|p| p.project_id == pid) else { return };
+                let buffer = project.design.name.clone();
+                self.enter_modal(InputMode::RocketName { buffer, naming: Naming::Rename(pid) });
             }
             (ProjectKind::Rocket, KeyCode::Char('o') | KeyCode::Char('O')) => {
                 // Order rocket build
@@ -275,7 +285,8 @@ impl App {
             }
             (ProjectKind::Rocket, KeyCode::Char('V')) => {
                 // A variant of the selected project (26_1_VARIANTS.md):
-                // the designer on its drawings with every edit open.
+                // its name, then the designer on its parent's drawings
+                // with every edit open.
                 let Some(ProjectRef::Rocket(pid)) = selected else { return };
                 let Some(project) = self.game.player_company.rocket_projects.iter()
                     .find(|p| p.project_id == pid) else { return };
@@ -283,8 +294,8 @@ impl App {
                     self.status_message = Some("A variant needs a complete design to inherit from".into());
                     return;
                 }
-                let state = RocketDesignerState::variant_of(project, &self.game.player_company);
-                self.enter_modal(self.designer_on(state));
+                let buffer = self.game.player_company.next_variant_name(project);
+                self.enter_modal(InputMode::RocketName { buffer, naming: Naming::Variant(pid) });
             }
             (ProjectKind::Rocket, KeyCode::Char('m')) if index.is_some() => {
                 // Cycle auto-build target: 0 → 1 → 2 → 3 → 0

@@ -323,18 +323,13 @@ impl App {
                     }
                 }
             }
-            InputMode::RocketName { buffer } => {
+            InputMode::RocketName { buffer, naming } => {
                 match edit_text_field(key, buffer, FieldKind::Text) {
                     FieldEdit::Continue => {}
                     FieldEdit::Cancel => { self.exit_modal(); }
                     FieldEdit::Commit => {
-                        if buffer.is_empty() {
-                            self.status_message = Some("Name cannot be empty".into());
-                            self.exit_modal();
-                        } else {
-                            let name = buffer.clone();
-                            self.input_mode = self.designer_on(RocketDesignerState::new(name));
-                        }
+                        let (name, naming) = (buffer.trim().to_string(), *naming);
+                        self.name_rocket(name, naming);
                     }
                 }
             }
@@ -515,6 +510,35 @@ impl App {
                 }
             }
         }
+    }
+}
+
+impl App {
+    /// A rocket design's name as typed: on to the designer with it, or
+    /// the design renamed. One that will not do is asked for again.
+    fn name_rocket(&mut self, name: String, naming: Naming) {
+        let renamed = if let Naming::Rename(id) = naming { Some(id) } else { None };
+        let company = &self.game.player_company;
+        if let Some(why) = company.rocket_name_problem(&name, renamed) {
+            self.status_message = Some(why);
+            return;
+        }
+        let state = match naming {
+            Naming::New => RocketDesignerState::new(name),
+            Naming::Variant(parent) => {
+                let Some(project) = company.rocket_projects.iter().find(|p| p.project_id == parent) else { return self.exit_modal() };
+                RocketDesignerState::variant_of(project, name, company)
+            }
+            Naming::Rename(id) => {
+                self.exit_modal();
+                self.status_message = Some(match self.game.rename_rocket(id, &name) {
+                    Ok(()) => format!("Renamed {name}"),
+                    Err(why) => why,
+                });
+                return;
+            }
+        };
+        self.input_mode = self.designer_on(state);
     }
 }
 
@@ -881,6 +905,7 @@ pub(super) mod help_tests {
                 let key = match label {
                     "Shift+M" => KeyCode::Char('M'),
                     "Shift+V" => KeyCode::Char('V'),
+                    "Shift+N" => KeyCode::Char('N'),
                     "+" => KeyCode::Char('+'),
                     "-" => KeyCode::Char('-'),
                     l if l.chars().count() == 1 => {
@@ -905,6 +930,51 @@ pub(super) mod help_tests {
                 );
             }
         }
+    }
+
+    /// `[Shift+V]` asks for the variant's name, with the family's next
+    /// free letter filled in, and `[Shift+N]` renames a design later
+    /// (29_SPACECRAFT_UI.md §4c).
+    #[test]
+    fn a_variant_is_named_and_a_design_renamed() {
+        fn keys(a: &mut App, keys: &str) {
+            for c in keys.chars() {
+                a.handle_key(match c { '⏎' => KeyCode::Enter, '⎋' => KeyCode::Esc, '⌫' => KeyCode::Backspace, c => KeyCode::Char(c) });
+            }
+        }
+        let typed = |a: &App| match &a.input_mode {
+            InputMode::RocketName { buffer, .. } => buffer.clone(),
+            other => panic!("{other:?}"),
+        };
+        let designs = |a: &App| a.game.player_company.rocket_projects.iter().map(|p| p.design.name.clone()).collect::<Vec<_>>();
+        let mut a = app();
+        a.active_tab = Tab::Rockets;
+        a.focused_pane = FocusedPane::Content;
+        a.game.player_company.rocket_projects[0].flaws_drawn = true;
+
+        keys(&mut a, "V");
+        assert_eq!(typed(&a), "Fixture-1 B");
+        keys(&mut a, "⎋");
+        assert_eq!(designs(&a), ["Fixture-1"], "nothing made");
+        // A variant of a variant is the family's next letter.
+        keys(&mut a, "V⏎d");
+        assert_eq!(designs(&a), ["Fixture-1", "Fixture-1 B"]);
+        a.game.player_company.rocket_projects[1].flaws_drawn = true;
+        a.selected_item = 1;
+        keys(&mut a, "V");
+        assert_eq!(typed(&a), "Fixture-1 C");
+        // A name that is taken is asked for again.
+        keys(&mut a, "⌫B⏎");
+        assert_eq!(a.status_message.as_deref(), Some("There is already a design called Fixture-1 B"));
+        assert_eq!(typed(&a), "Fixture-1 B");
+        keys(&mut a, "⎋");
+
+        keys(&mut a, "N");
+        assert_eq!(typed(&a), "Fixture-1 B");
+        assert!(render(&a, 80, 24).contains("[Enter] Rename"));
+        keys(&mut a, "ig⏎");
+        assert!(matches!(a.input_mode, InputMode::Normal));
+        assert_eq!(designs(&a), ["Fixture-1", "Fixture-1 Big"]);
     }
 
     /// `?` opens the reference, and it describes the tab you were on.

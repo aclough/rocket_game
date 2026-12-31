@@ -380,14 +380,24 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             lines.push(hint_line("  Enter writes the report and a save · Esc cancels"));
             render_modal(frame, modal_area, " Bug Report ", lines);
         }
-        InputMode::RocketName { buffer } => {
-            let lines = vec![
+        InputMode::RocketName { buffer, naming } => {
+            let (title, enter) = match naming {
+                crate::ui::Naming::New => (" New Rocket Design ", "Design it"),
+                crate::ui::Naming::Variant(_) => (" New Variant ", "Design it"),
+                crate::ui::Naming::Rename(_) => (" Rename Rocket Design ", "Rename"),
+            };
+            let mut lines = vec![
                 Line::from(""),
                 Line::from("  Enter rocket name:"),
                 Line::from(""),
                 Line::from(format!("  > {}█", buffer)),
+                Line::from(""),
             ];
-            render_modal(frame, modal_area, " New Rocket Design ", lines);
+            if matches!(naming, crate::ui::Naming::Rename(_)) {
+                lines.push(hint_line("  What has launched keeps the name it flew under."));
+            }
+            lines.push(hint_line(format!("  [Enter] {enter}  [Esc] Cancel")));
+            render_modal(frame, modal_area, title, lines);
         }
         InputMode::BidEntry { contract_index, buffer, basis } => {
             draw_bid_entry_modal(frame, app, *contract_index, buffer, basis, area);

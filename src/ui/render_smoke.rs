@@ -134,7 +134,7 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
         ("help", InputMode::Help { tab: Tab::Overview }),
         ("designer help", InputMode::designer_with(state(), DesignerSubMode::Help)),
         ("designer variant", InputMode::designer(Box::new(RocketDesignerState::variant_of(
-            &company.rocket_projects[0], company,
+            &company.rocket_projects[0], "Smoke B".into(), company,
         )))),
         ("intro", InputMode::Intro),
         ("guide first", InputMode::Guide { achieved: None, next: crate::guide::StepId::FirstEngine }),
@@ -161,7 +161,10 @@ fn modes(app: &App, bid_basis: crate::game_state::BidBasis) -> Vec<(&'static str
             project_id: rpid, cursor: 1, field: EditorField::Scale, buffer: "2".into(),
         }),
         ("third party", InputMode::SelectThirdParty { selected: 0 }),
-        ("rocket name", InputMode::RocketName { buffer: "Smoke".into() }),
+        ("rocket name", InputMode::RocketName { buffer: "Smoke".into(), naming: crate::ui::Naming::New }),
+        ("rename rocket", InputMode::RocketName {
+            buffer: "Smoke".into(), naming: crate::ui::Naming::Rename(company.rocket_projects[0].project_id),
+        }),
         ("report note", InputMode::ReportNote {
             buffer: "The ullage flaw fired but no screen shows it on the rocket or the engine".into(),
             back: None,

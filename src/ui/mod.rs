@@ -234,7 +234,7 @@ pub enum InputMode {
     /// Selecting from third-party catalog.
     SelectThirdParty { selected: usize },
     /// Typing rocket name.
-    RocketName { buffer: String },
+    RocketName { buffer: String, naming: Naming },
     /// F12: the player describes what went wrong before the report is
     /// written. `back` is the modal F12 was pressed over, restored after
     /// (`None` when it was pressed from the main screen).
@@ -378,6 +378,17 @@ pub enum InputMode {
         target: crate::company::ProjectRef,
         effects: crate::company::RetirementEffects,
     },
+}
+
+/// Which rocket design a name is being typed for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Naming {
+    /// A new one; the designer opens on it next.
+    New,
+    /// A variant of this one; the same.
+    Variant(crate::rocket_project::RocketProjectId),
+    /// This one, which exists.
+    Rename(crate::rocket_project::RocketProjectId),
 }
 
 /// Which RocketDesignerState field a location picker should update.

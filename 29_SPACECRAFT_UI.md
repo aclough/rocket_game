@@ -201,3 +201,9 @@ says why, by name. `[P]` takes a spacecraft that carries nothing, as a
 mission does. A spacecraft carrying one that is on a running mission is
 refused by `[X]` too. The keys for a spacecraft that had no room in the
 title, `[N]` and `[X]`, are in the section's heading.
+
+**Step 4 (naming rocket designs)** done, as §4c has it. A new design's
+name is checked too, so no two designs share one from here on; a save that
+has two of a name keeps them. A mission's units waiting for their launch
+are renamed with the rest. `[N]` on the Rockets tab is now the small
+letter only.

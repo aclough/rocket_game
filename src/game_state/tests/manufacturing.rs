@@ -1064,3 +1064,60 @@ fn auto_build_refurbishes_a_flown_stage_before_it_builds() {
     assert_eq!(rockets[0].stage_flights.first(), Some(&1));
     assert!(gs.player_company.manufacturing.inventory.stages.is_empty(), "the refurbished unit went into the rocket");
 }
+
+/// A renamed design takes everything of it on the ground along: on the
+/// shelf, in the works and held by a mission; a vehicle that flew keeps
+/// its name, and the count goes on (29_SPACECRAFT_UI.md §4c).
+#[test]
+fn renaming_a_design_renames_what_has_not_launched() {
+    use crate::manufacturing::{InventoryItemId, ManufacturingOrderType, StageCondition};
+    let mut gs = GameState::with_money("Test".into(), 5_000_000_000.0, 42);
+    setup_buildable_rocket(&mut gs);
+    let old = gs.player_company.rocket_projects[0].design.name.clone();
+    let id = gs.player_company.rocket_projects[0].project_id;
+    gs.player_company.order_rocket_build(0, &gs.balance).unwrap();
+    run_manufacturing_to_rocket(&mut gs);
+    let unit = gs.player_company.manufacturing.inventory.rockets[0].clone();
+    let copy = |n| crate::manufacturing::InventoryRocket { item_id: InventoryItemId(n), ..unit.clone() };
+    gs.player_company.manufacturing.inventory.rockets.extend([copy(9_001), copy(9_002)]);
+    gs.launch_rocket(unit.item_id, "leo", vec![Payload::TestMass { mass_kg: 0.0 }], true).expect("launched");
+    // One in for a retrofit, one on the shelf, one being built.
+    gs.player_company.rocket_projects[0].flaws.clear();
+    gs.player_company.manufacturing.inventory.rockets[0].rocket_flaws = vec![super::launch::certain_flaw(
+        77, crate::flaw::FlawPhase::Ignition, 0, crate::flaw::FlawConsequence::PerformanceDegradation(0.1),
+    )];
+    gs.player_company.manufacturing.inventory.rockets[0].rocket_flaws[0].discovered = true;
+    let stale = gs.player_company.manufacturing.inventory.rockets[0].item_id;
+    gs.player_company.order_retrofit_rocket(stale, &gs.balance).expect("stale");
+    shelve_flown_stage(&mut gs, StageCondition::Ready, 1);
+    gs.player_company.order_rocket_build(0, &gs.balance).unwrap();
+    let flown = gs.active_flights.first().map(|f| f.rocket_name.clone());
+    let launches = gs.player_company.rocket_projects[0].flights;
+
+    gs.rename_rocket(id, "Condor").unwrap();
+    let company = &gs.player_company;
+    assert_eq!(company.rocket_projects[0].design.name, "Condor");
+    assert!(company.manufacturing.inventory.rockets.iter().all(|r| r.rocket_name == "Condor"));
+    let mut kinds = [0; 3];
+    for o in &company.manufacturing.orders {
+        match &o.order_type {
+            ManufacturingOrderType::Stage { stage_name, .. } => { kinds[0] += 1; assert!(stage_name.starts_with("Condor S"), "{stage_name}"); }
+            ManufacturingOrderType::RocketIntegration { rocket_name, .. } => { kinds[1] += 1; assert_eq!(rocket_name, "Condor"); }
+            ManufacturingOrderType::Retrofit { name, .. } => { kinds[2] += 1; assert_eq!(name, "Condor"); }
+            _ => {}
+        }
+    }
+    assert!(kinds.iter().all(|n| *n > 0), "the test has one of each: {kinds:?}");
+    assert_eq!(gs.active_flights.first().map(|f| f.rocket_name.clone()), flown);
+    assert_eq!(gs.player_company.rocket_projects[0].flights, launches);
+
+    // One name, one design.
+    let groups = gs.player_company.rocket_projects[0].design.stage_groups.clone();
+    gs.player_company.start_rocket_project(old, groups, &gs.balance);
+    // The fixture's id was not minted, so this one's is the same.
+    let other = RocketProjectId(50);
+    gs.player_company.rocket_projects.last_mut().unwrap().project_id = other;
+    assert_eq!(gs.rename_rocket(other, "Condor").unwrap_err(), "There is already a design called Condor");
+    assert!(gs.rename_rocket(other, "").is_err());
+    assert!(gs.rename_rocket(id, "Condor").is_ok(), "its own name is no clash");
+}
