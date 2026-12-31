@@ -463,6 +463,21 @@ pub fn default_archetypes() -> Vec<MarketArchetype> {
 mod edl_tests {
     use super::*;
 
+    /// Landing on the Moon pays well over delivering the same mass to
+    /// lunar orbit, and the foundry a whole launch but less than NASA's
+    /// cargo.
+    #[test]
+    fn the_landing_programs_pay_for_the_vehicle_they_need() {
+        let markets: Vec<Market> = default_archetypes().into_iter().map(|a| a.template).collect();
+        let dest = |id: MarketId, at: &str| markets.iter().find(|m| m.id == id).unwrap()
+            .destinations.iter().find(|d| d.location_id == at).unwrap().clone();
+        let landed = dest(MARKET_LUNAR_SURFACE, "lunar_surface");
+        assert!(landed.rate_per_kg > 2.0 * dest(MARKET_GOV_SCIENCE, "lunar_orbit").rate_per_kg);
+        let foundry = dest(MARKET_ORBITAL_FOUNDRY, "earth_surface");
+        let nasa = dest(MARKET_COTS_DOWNMASS, "earth_surface");
+        assert!(foundry.min_payment > 40.0e6 && foundry.min_payment < nasa.min_payment);
+    }
+
     /// The four EDL programs are archetypes appended after every older
     /// one, campaign-only (no steady volume), each with a lead; the
     /// return programs' destinations carry their stop.

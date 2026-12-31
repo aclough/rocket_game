@@ -152,7 +152,9 @@ pub fn initial_markets() -> Vec<Market> {
         },
         // A government lander program, there from the start and the first
         // reason to build a landing stage (25_2_EDL_CORE.md §2.5).
-        // Campaign-only: no steady volume.
+        // Campaign-only: no steady volume. Priced over what the same launch
+        // earns from GEO — a kilogram landed takes some 3.5 to lunar
+        // orbit — with a lander's research spread on 3-5 flights.
         Market {
             id: MARKET_LUNAR_SURFACE,
             name: "Lunar Surface Program".into(),
@@ -164,7 +166,7 @@ pub fn initial_markets() -> Vec<Market> {
                 MarketDestination {
                     location_id: "lunar_surface".into(), display_name: "Lunar Surface".into(),
                     min_payload_kg: 500.0, max_payload_kg: 2_000.0,
-                    rate_per_kg: 100_000.0, weight: 1.0, min_payment: 120_000_000.0,
+                    rate_per_kg: 350_000.0, weight: 1.0, min_payment: 200_000_000.0,
                     return_via: None, sample: None,
                 },
             ],
@@ -358,7 +360,9 @@ pub fn event_market_templates() -> Vec<Market> {
         },
         // The return programs (25_2_EDL_CORE.md §2.5): campaign-only
         // markets whose missions come back, so the contract's
-        // destination is the surface and the stop is the itinerary.
+        // destination is the surface and the stop is the itinerary. The
+        // foundry's floor pays for a whole launch, a capsule and its
+        // research over 3-6 flights, and stays under NASA Cargo Return.
         Market {
             id: MARKET_ORBITAL_FOUNDRY,
             name: "Orbital Foundry".into(),
@@ -370,7 +374,7 @@ pub fn event_market_templates() -> Vec<Market> {
                 MarketDestination {
                     location_id: "earth_surface".into(), display_name: "LEO and back".into(),
                     min_payload_kg: 200.0, max_payload_kg: 600.0,
-                    rate_per_kg: 40_000.0, weight: 1.0, min_payment: 12_000_000.0,
+                    rate_per_kg: 100_000.0, weight: 1.0, min_payment: 45_000_000.0,
                     return_via: Some(ReturnLeg { via: "leo".into(), dwell_days_range: (30, 60) }), sample: None,
                 },
             ],
