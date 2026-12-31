@@ -1,6 +1,4 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
-- Double check realism on solar panel mass for spacecraft.
-
 - Add an easier UI affordance to provision more solar panels for traveling
   further from the sun.

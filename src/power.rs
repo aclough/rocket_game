@@ -14,17 +14,19 @@ pub const SOLAR_FLUX_1AU_W_M2: f64 = 1361.0;
 /// with a real cruise has to be given real power.
 pub const DEFAULT_BATTERY_DAYS: f64 = 1.0;
 
-/// Specific energy of a space-rated battery, at cell level. Modern
-/// lithium-ion; the game has no era scaling for this yet.
-pub const BATTERY_WH_PER_KG: f64 = 250.0;
+/// Specific energy of a space-rated battery as a pack: cells, casing,
+/// heaters and electronics. NASA flew nothing better than a lithium-ion
+/// pack of about this in the 2000s (bare cells reach 250, which is what
+/// this used to be); the game has no era scaling for it yet.
+pub const BATTERY_WH_PER_KG: f64 = 130.0;
 
 /// Kilograms of battery per kilowatt-day of capacity.
 ///
-/// A kilowatt-day is 24 kWh, so this is `24_000 / BATTERY_WH_PER_KG` — 96
-/// kg for every kWd. Capacity in this game is quoted in kilowatt-*days*
+/// A kilowatt-day is 24 kWh, so this is `24_000 / BATTERY_WH_PER_KG` — some
+/// 185 kg for every kWd. Capacity in this game is quoted in kilowatt-*days*
 /// because the power balance ticks daily, which makes a "1 kWd battery" a
 /// far bigger object than the number suggests: a 10 kWd pack is 240 kWh
-/// and very nearly a tonne.
+/// and not far short of two tonnes.
 pub const BATTERY_KG_PER_KWD: f64 = 24_000.0 / BATTERY_WH_PER_KG;
 
 /// Reactant a hydrogen/oxygen fuel cell burns per kilowatt-day of output.
@@ -144,7 +146,7 @@ impl PowerSource {
     }
 
     /// Build a freshly-charged battery of a given capacity. Mass comes
-    /// from `BATTERY_KG_PER_KWD` — 96 kg per kilowatt-day, so a battery
+    /// from `BATTERY_KG_PER_KWD` — some 185 kg per kilowatt-day, so a battery
     /// big enough to run a bus for days is a substantial piece of the
     /// stage, not a rounding error.
     pub fn new_battery(capacity_kwd: f64) -> Self {
@@ -394,15 +396,22 @@ pub fn solar_panel_for_stage_demand(stage: &crate::stage::Stage) -> PowerSource 
     PowerSource::new_solar_panel(demand.max(1.0))
 }
 
-/// True if the engine's propellant mix is something a fuel cell can
-/// burn (any liquid hydrocarbon or hydrolox). Solid and ion stages can
-/// have a fuel cell installed but it won't produce anything.
+/// True if the stage's tanks hold what a fuel cell burns: hydrogen and
+/// oxygen both. A cell on any other stage can be fitted but produces
+/// nothing; kerosene, methane and hypergolics would need a reformer no
+/// spacecraft carries, and a nuclear stage's hydrogen has no oxygen.
 pub fn fuel_cell_can_run_on(engine: &crate::engine::EngineDesign) -> bool {
     use crate::propellant::Propellant;
-    !engine.propellant_mix.iter().any(|f| matches!(
-        f.propellant,
-        Propellant::SolidMix | Propellant::Xenon,
-    ))
+    let holds = |p| engine.propellant_mix.iter().any(|f| f.propellant == p && f.mass_fraction > 0.0);
+    holds(Propellant::LH2) && holds(Propellant::LOX)
+}
+
+/// What to say beside a power source that can do nothing on this stage.
+pub fn fitting_problem(kind: &PowerSourceKind, engine: &crate::engine::EngineDesign) -> Option<&'static str> {
+    match kind {
+        PowerSourceKind::FuelCell { .. } if !fuel_cell_can_run_on(engine) => Some("needs a hydrogen/oxygen stage"),
+        _ => None,
+    }
 }
 
 /// Short summary label for the equipped-list display.
@@ -470,8 +479,8 @@ mod tests {
                 b.mass_kg,
             );
         }
-        // The headline number: a 10 kWd pack is 240 kWh and close to a tonne.
-        assert!((PowerSource::new_battery(10.0).mass_kg - 960.0).abs() < 1e-6);
+        // The headline number: a 10 kWd pack is 240 kWh and 1.8 tonnes.
+        assert!((PowerSource::new_battery(10.0).mass_kg - 240_000.0 / 130.0).abs() < 1e-6);
     }
 
     /// A fuel cell cannot extract more energy from H2/O2 than the reaction
@@ -494,6 +503,28 @@ mod tests {
             "{kg_per_kwd} kg/kWd is below the Gibbs limit of \
              {GIBBS_LIMIT_KG_PER_KWD} — that is a cell producing free energy",
         );
+    }
+
+    /// A cell burns hydrogen with oxygen, so it runs on a hydrolox stage
+    /// and nothing else, and the editor says so on the others.
+    #[test]
+    fn a_fuel_cell_runs_only_on_hydrogen_and_oxygen() {
+        use crate::engine_project::{engine_baseline, PropellantPreset as P};
+        use crate::engine::EngineCycle as C;
+        let cell = PowerSource::new_fuel_cell(1_000.0);
+        let nozzle = crate::balance_config::BalanceConfig::default().nozzle;
+        for (cycle, preset, runs) in [
+            (C::GasGenerator, P::Hydrolox, true), (C::GasGenerator, P::Kerolox, false),
+            (C::GasGenerator, P::Methalox, false), (C::PressureFed, P::Hypergolic, false),
+            (C::PressureFed, P::Solid, false), (C::NuclearThermal, P::Hydrogen, false),
+            (C::ElectricPropulsion, P::Xenon, false),
+        ] {
+            let engine = engine_baseline(cycle, preset).expect("a family")
+                .design(crate::engine::EngineId(1), "E".into(), cycle, preset, 1.0, true, &nozzle);
+            assert_eq!(fuel_cell_can_run_on(&engine), runs, "{preset:?}");
+            assert_eq!(fitting_problem(&cell.kind, &engine).is_none(), runs, "{preset:?}");
+            assert!(fitting_problem(&PowerSource::new_battery(1.0).kind, &engine).is_none());
+        }
     }
 
     #[test]

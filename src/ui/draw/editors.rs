@@ -358,6 +358,10 @@ pub(super) fn draw_power_editor_modal(
         .collect();
     let mut row = 0usize;
 
+    // A source that can do nothing on this stage says why.
+    let problem = |kind: &crate::power::PowerSourceKind| crate::power::fitting_problem(kind, &stage.engine)
+        .map_or(String::new(), |why| format!("  ({why})"));
+
     // Equipped sources
     lines.push(hint_line("  ── Equipped ──"));
     if n_equipped == 0 {
@@ -371,7 +375,7 @@ pub(super) fn draw_power_editor_modal(
         let mark = if cursor == row { " ▶ " } else { "   " };
         let style = selected_style(cursor == row);
         lines.push(Line::from(Span::styled(
-            format!("{}{}", mark, source_summary(src)),
+            format!("{}{}{}", mark, source_summary(src), problem(&src.kind)),
             style,
         )));
         row += 1;
@@ -404,7 +408,7 @@ pub(super) fn draw_power_editor_modal(
         let mark = if cursor == row { " ▶ " } else { "   " };
         let style = selected_style(cursor == row);
         lines.push(Line::from(Span::styled(
-            format!("{}{}", mark, preset.label),
+            format!("{}{}{}", mark, preset.label, problem(&(preset.build)(&app.game.balance.costs).kind)),
             style,
         )));
         row += 1;

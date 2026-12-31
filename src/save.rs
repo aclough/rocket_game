@@ -68,7 +68,13 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v13: a vehicle is numbered when it launches, and those already out
 /// there are numbered in the order they left (29_SPACECRAFT_UI.md §2).
-pub const SAVE_VERSION: u32 = 14;
+///
+/// v14: a launch record holds every flyback booster
+/// (`migrate_launch_boosters_to_v14`).
+///
+/// v15: batteries weigh what a pack does rather than its bare cells; the
+/// ones fitted to designs are weighed again.
+pub const SAVE_VERSION: u32 = 15;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -555,6 +561,19 @@ fn migrate_project_to_v2(project: &mut serde_json::Value) {
 /// Version-gated migrations that need the typed state; shape changes
 /// belong in `migrate_json`. `from` is the version the file was written at.
 fn migrate(state: &mut GameState, from: u32) {
+    if from < 15 {
+        // v14 -> v15: designs are weighed again with pack-level batteries;
+        // vehicles already built or flying keep the ones they have.
+        let companies = std::iter::once(&mut state.player_company)
+            .chain(state.competitors.iter_mut().map(|c| &mut c.company));
+        for stage in companies.flat_map(|c| &mut c.rocket_projects).flat_map(|p| p.design.stage_groups.iter_mut().flatten()) {
+            for source in &mut stage.power_sources {
+                if matches!(source.kind, crate::power::PowerSourceKind::Battery) {
+                    *source = crate::power::PowerSource::new_battery(source.capacity_kwd);
+                }
+            }
+        }
+    }
     if from < 13 {
         number_launched_vehicles(state);
     }
@@ -1411,6 +1430,20 @@ mod tests {
         assert!(matches!(&ship.payloads[0], Payload::Spacecraft { design, .. } if ported(design)));
         assert_eq!(ship.design.total_mass_kg(), state.spacecraft[0].design.total_mass_kg());
         assert!(!old.player_company.rocket_projects[0].design.has_docking_port());
+
+        // v14 -> v15: a battery on a design weighs what a pack does; one
+        // already in space is the one that was built.
+        let mut heavier: GameState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        let bare_cells = crate::power::PowerSource { mass_kg: 48.0, ..crate::power::PowerSource::new_battery(0.5) };
+        heavier.player_company.rocket_projects[0].design.stage_groups[0][0].power_sources = vec![bare_cells.clone()];
+        heavier.spacecraft[0].design.stage_groups[0][0].power_sources = vec![bare_cells];
+        let mut raw = serde_json::to_value(&heavier).unwrap();
+        raw["save_version"] = serde_json::json!(14);
+        fs::write(&path, raw.to_string()).unwrap();
+        let old = load_game(&path).expect("load failed");
+        let battery_kg = |d: &RocketDesign| d.stage_groups[0][0].power_sources[0].mass_kg;
+        assert_eq!(battery_kg(&old.player_company.rocket_projects[0].design), crate::power::PowerSource::new_battery(0.5).mass_kg);
+        assert_eq!(battery_kg(&old.spacecraft[0].design), 48.0);
 
         // v12 -> v13: what is out there is numbered by when it left, the
         // next launch goes on from there, and a save of today is left be.

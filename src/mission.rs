@@ -1085,7 +1085,7 @@ pub(crate) mod tests {
             engine: kerolox_engine(id, thrust_n, thrust_n / 1_000.0, isp), engine_count: engines,
             propellant_mass_kg: prop, structural_mass_kg: structure, fairing: None,
             material: crate::structure::StructuralMaterial::Aluminium,
-            power_sources: vec![PowerSource::new_solar_panel(5_000.0), PowerSource::new_battery(20.0)],
+            power_sources: vec![PowerSource::new_solar_panel(5_000.0), PowerSource::new_battery(10.4)],
             landing: None, heat_shield: None, legs: None, recovery: None,
             docking_port: None, refinements: Default::default(), landings: 0,
         }
@@ -1376,7 +1376,7 @@ pub(crate) mod tests {
     fn a_waiting_vehicle_runs_its_power_down() {
         let (mut script, mut vehicles) = apollo();
         let mut dim = csm();
-        dim.stage_groups[0][0].power_sources = vec![PowerSource::new_battery(20.0)];
+        dim.stage_groups[0][0].power_sources = vec![PowerSource::new_battery(10.4)];
         vehicles[1] = Some(RoleVehicle::fresh(&dim));
         assert!(dry_run(&script, &vehicles, &[], loc("earth_surface"), &bal()).closes(), "three days is within the battery");
         script.steps[6] = Step::Wait { days: 400 };

@@ -18,8 +18,7 @@ pub struct PowerDay {
 
 /// Effective steady-state output of one power source on a given stage.
 /// Same as `PowerSource::steady_output_w` except fuel cells return 0 if
-/// the host stage's engine has propellant the cell can't burn (solid
-/// or xenon).
+/// the host stage does not burn hydrogen and oxygen.
 /// The power totals over a set of stages — the design's whole stack, or
 /// a flying rocket's attached stages — accumulated source by source in
 /// stage order, which is how both used to do it (17_3_PHYSICS.md D2).
@@ -76,8 +75,7 @@ impl RocketDesign {
     /// Total electrical power supply (watts) at the given heliocentric
     /// distance. Sums steady output of every power source on every stage
     /// — assumes all stages full / attached / charged. Fuel cells only
-    /// count if their host stage's engine uses propellants the cell can
-    /// burn (no solid, no xenon).
+    /// count if their host stage burns hydrogen and oxygen.
     pub fn total_power_supply_w(&self, sun_distance_au: f64) -> f64 {
         total_supply_w(self.stage_groups.iter().flatten(), sun_distance_au)
     }
@@ -95,20 +93,60 @@ impl RocketDesign {
 
     /// How many days this design can run its own housekeeping at
     /// `sun_distance_au` before the batteries are flat. `INFINITY` when
-    /// steady supply covers demand — panels, RTGs and reactors don't run
-    /// down.
+    /// panels, RTGs and reactors cover demand: those don't run down. Fuel
+    /// cells do. They run in the daily tick's order until their stages'
+    /// tanks are empty, counted from full, so any burn shortens it.
     ///
     /// Counts every stage, i.e. the design as built before any staging.
     /// This is the figure the designer quotes and the one contract
     /// readiness checks a route against; a craft partway through a flight
     /// has already dropped stages, so ask its `Rocket` instead.
     pub fn endurance_days(&self, sun_distance_au: f64) -> f64 {
-        let deficit_w = self.total_housekeeping_w()
-            - self.total_power_supply_w(sun_distance_au);
-        if deficit_w <= 0.0 {
+        let deficit_kw = (self.total_housekeeping_w()
+            - free_supply_w(self.stage_groups.iter().flatten(), sun_distance_au)) / 1000.0;
+        if deficit_kw <= 0.0 {
             return f64::INFINITY;
         }
-        self.total_battery_kwd() / (deficit_w / 1000.0)
+        // Each cell-bearing stage: its cells' (kW, kg per kWd), and the
+        // propellant they share.
+        let mut stages: Vec<(Vec<(f64, f64)>, f64)> = self.stage_groups.iter().flatten()
+            .filter(|s| crate::power::fuel_cell_can_run_on(&s.engine))
+            .map(|s| (s.power_sources.iter().filter_map(|p| match p.kind {
+                crate::power::PowerSourceKind::FuelCell { peak_w, kg_per_kwd } if peak_w > 0.0 && kg_per_kwd > 0.0
+                    => Some((peak_w / 1000.0, kg_per_kwd)),
+                _ => None,
+            }).collect::<Vec<_>>(), s.propellant_mass_kg))
+            .filter(|(cells, kg)| !cells.is_empty() && *kg > 0.0)
+            .collect();
+        let mut battery_kwd = self.total_battery_kwd();
+        let mut days = 0.0;
+        // One pass per change of supply: until a stage runs dry or the
+        // battery does.
+        loop {
+            let mut uncovered_kw = deficit_kw;
+            let burn_kg_per_day: Vec<f64> = stages.iter().map(|(cells, _)| cells.iter().map(|&(kw, kg_per_kwd)| {
+                let run_kw = kw.min(uncovered_kw);
+                uncovered_kw -= run_kw;
+                run_kw * kg_per_kwd
+            }).sum()).collect();
+            let battery_days = if uncovered_kw > 1e-9 { battery_kwd / uncovered_kw } else { f64::INFINITY };
+            let dry = stages.iter().zip(&burn_kg_per_day)
+                .map(|((_, kg), burn)| if *burn > 0.0 { kg / burn } else { f64::INFINITY })
+                .enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+            match dry {
+                Some((next, dry_days)) if dry_days < battery_days => {
+                    days += dry_days;
+                    if uncovered_kw > 1e-9 {
+                        battery_kwd -= dry_days * uncovered_kw;
+                    }
+                    for ((_, kg), burn) in stages.iter_mut().zip(&burn_kg_per_day) {
+                        *kg -= burn * dry_days;
+                    }
+                    stages.remove(next);
+                }
+                _ => return days + battery_days,
+            }
+        }
     }
 
     /// Power available for engines (after housekeeping is subtracted) at
@@ -398,6 +436,29 @@ mod tests {
         assert!(far.is_finite() && far > 0.0, "expected a finite reserve, got {far}");
     }
 
+    /// A fuel cell lasts as long as its propellant, then the battery, and
+    /// the designer's figure is the day the daily tick goes dark.
+    #[test]
+    fn a_fuel_cells_endurance_is_its_propellant() {
+        use crate::power::PowerSource;
+        let mut design = fuel_celled_hydrolox_stage(1_000.0, 50.0);
+        design.stage_groups[0][0].power_sources.push(PowerSource::new_battery(0.5));
+        let kw = design.total_housekeeping_w() / 1000.0;
+        let expected = 50.0 / (kw * crate::power::FUEL_CELL_KG_PER_KWD) + 0.5 / kw;
+        let days = design.endurance_days(1.0);
+        assert!((days - expected).abs() < 1e-6, "{days} against {expected}");
+        let mut rocket = design.instantiate(RocketId(1), 0.0);
+        let lit = (0..10_000).take_while(|_| !rocket.run_daily_power_tick(&design, 1.0)).count() as f64;
+        assert_eq!(lit, days.floor(), "the tick agrees");
+
+        // A cell too small for the load shares it with the battery, and
+        // two cells on one stage drink from the same tanks.
+        design.stage_groups[0][0].power_sources[0] = PowerSource::new_fuel_cell(kw * 500.0);
+        assert!((design.endurance_days(1.0) - 1.0 / kw).abs() < 1e-6);
+        design.stage_groups[0][0].power_sources.push(PowerSource::new_fuel_cell(kw * 500.0));
+        assert!((design.endurance_days(1.0) - expected).abs() < 1e-6);
+    }
+
     #[test]
     fn a_stage_with_no_power_sources_still_carries_its_default_battery() {
         // A bare stage used to be exempt from the power system entirely,
@@ -621,7 +682,7 @@ mod tests {
     #[test]
     fn fuel_cell_on_xenon_stage_does_nothing() {
         // Put a fuel cell on an ion stage. Engine burns xenon — no
-        // hydrocarbon for the cell. Cell produces nothing → battery
+        // hydrogen or oxygen for the cell. Cell produces nothing → battery
         // would have to cover (none here) → brownout.
         use crate::power::PowerSource;
         let stage = Stage {
