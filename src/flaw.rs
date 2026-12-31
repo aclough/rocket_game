@@ -277,6 +277,15 @@ impl Flaw {
         stage_groups > 1 && self.stage_group == Some(0) && self.phase.is_edl()
     }
 
+    /// The piece of EDL hardware this flaw on the way down is about
+    /// (`edl::edl_items`); `None` for any other flaw, a booster's own
+    /// way back included.
+    pub fn edl_item(&self) -> Option<Feature> {
+        const ITEMS: [Feature; 4] = [Feature::LandingBurn, Feature::Legs, Feature::HeatShield, Feature::Parachute];
+        let entry = entry_for_description(&self.description).filter(|_| self.phase.is_edl())?;
+        entry.requires.iter().copied().find(|r| ITEMS.contains(r))
+    }
+
     /// For PerDay flaws, convert activation_chance to a daily rate.
     /// For PerFlight flaws, returns activation_chance unchanged.
     pub fn daily_rate(&self) -> f64 {
@@ -433,6 +442,15 @@ pub fn generate_booster_flaws(
     rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
 ) -> Vec<Flaw> {
     generate_flaws_from(domain, booster_complexity, stage_groups, features, Words::Booster, rng, next_flaw_id, cfg)
+}
+
+/// EDL hardware fitted to a finished design: `edl_complexity` flaws on
+/// the way down, worded from `items` alone.
+pub fn generate_edl_flaws(
+    domain: FlawDomain, edl_complexity: u32, stage_groups: usize, items: &[Feature],
+    rng: &mut StdRng, next_flaw_id: &mut crate::id::IdAllocator<FlawId>, cfg: &FlawsConfig,
+) -> Vec<Flaw> {
+    generate_flaws_from(domain, edl_complexity, stage_groups, items, Words::Edl, rng, next_flaw_id, cfg)
 }
 
 /// A docking port's own count (28_2_DOCKING_AND_CARGO.md §2):
@@ -1942,6 +1960,23 @@ mod description_pool_tests {
                 let needs = entry.requires.iter().any(|r| ALL_EDL_FEATURES.contains(r) || *r == Feature::BoostBack);
                 assert_eq!(edl, needs, "{:?}: an EDL phase and EDL hardware go together", entry.text);
             }
+        }
+    }
+
+    /// Every word on the way down names one piece of hardware, so a flaw
+    /// comes and goes with it (`Flaw::edl_item`).
+    #[test]
+    fn every_flaw_on_the_way_down_belongs_to_its_hardware() {
+        let cfg = cfg();
+        let mut rng = crate::test_util::test_rng();
+        let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(0);
+        for item in [Feature::LandingBurn, Feature::Legs, Feature::HeatShield, Feature::Parachute] {
+            for f in generate_edl_flaws(FlawDomain::Rocket, 100, 2, &[item], &mut rng, &mut ids, &cfg) {
+                assert_eq!(f.edl_item(), Some(item), "{}", f.description);
+            }
+        }
+        for f in generate_booster_flaws(FlawDomain::Rocket, 100, 2, &[Feature::BoostBack], &mut rng, &mut ids, &cfg) {
+            assert_eq!(f.edl_item(), None, "a booster's: {}", f.description);
         }
     }
 

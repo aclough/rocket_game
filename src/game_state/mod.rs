@@ -330,6 +330,17 @@ fn return_kept(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>
     flies_back(old) && flies_back(new)
 }
 
+/// The EDL hardware `new` has that `old` had not, and what became of
+/// the rest: `(fitted, kept)`. Fitted hardware draws its own flaws in
+/// full, as a docking port does, and what comes off takes its flaws
+/// along. On a new top stage all of it is new.
+fn edl_hardware_changes(
+    old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
+) -> (Vec<crate::flaw::Feature>, Vec<crate::flaw::Feature>) {
+    let had = if old.len() == new.len() { crate::edl::edl_items(old) } else { Vec::new() };
+    crate::edl::edl_items(new).into_iter().partition(|item| !had.contains(item))
+}
+
 /// What a modification changed, one entry per change.
 fn modification_changes(
     old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
@@ -530,8 +541,9 @@ impl GameState {
     /// `modification_flaw_prob_per_change` for each change it makes — a
     /// stage added, removed, re-engined or given a different engine
     /// count, half a chance for a stage merely resized — to introduce
-    /// a new undiscovered flaw (22_FLAWS.md §3.8). A docking port or a
-    /// flyback fitted here draws its own flaws in full. Caller is responsible
+    /// a new undiscovered flaw (22_FLAWS.md §3.8). A docking port, a
+    /// flyback or EDL hardware fitted here draws its own flaws in full.
+    /// Caller is responsible
     /// for only invoking this when the project's status is `InDesign` or
     /// `Testing`; Revising is rejected. Returns Some(event) on success.
     pub fn apply_rocket_modification(
@@ -551,6 +563,7 @@ impl GameState {
         let changes = modification_changes(&project.design.stage_groups, &new_stage_groups);
         let port_kept = port_kept(&project.design.stage_groups, &new_stage_groups);
         let return_kept = return_kept(&project.design.stage_groups, &new_stage_groups);
+        let (edl_fitted, edl_kept) = edl_hardware_changes(&project.design.stage_groups, &new_stage_groups);
         project.design.stage_groups = new_stage_groups;
         let port_complexity = crate::project::Designable::rendezvous_flaw_complexity(&project.design, &self.balance);
         let booster_complexity = crate::project::Designable::booster_flaw_complexity(&project.design, &self.balance);
@@ -576,6 +589,13 @@ impl GameState {
             project.flaws.retain(|f| f.phase != crate::flaw::FlawPhase::Rendezvous);
             project.flaws.extend(crate::flaw::generate_rendezvous_flaws(
                 crate::flaw::FlawDomain::Rocket, port_complexity, stage_groups, &features,
+                &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
+            ));
+        }
+        if project.flaws_drawn {
+            project.flaws.retain(|f| f.edl_item().is_none_or(|item| edl_kept.contains(&item)));
+            project.flaws.extend(crate::flaw::generate_edl_flaws(
+                crate::flaw::FlawDomain::Rocket, crate::edl::edl_items_complexity(&edl_fitted, &self.balance.edl), stage_groups, &edl_fitted,
                 &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
             ));
         }
@@ -628,7 +648,9 @@ impl GameState {
     /// flaws as a new design would (the new design's own draw, kept for
     /// those groups); every other group carries the parent's, found or
     /// hidden, with their ids, and a group only resized rolls the
-    /// modification's chance of one more. Endurance flaws carry. `None`
+    /// modification's chance of one more. A docking port, a flyback or
+    /// EDL hardware the parent had not draws its own flaws in full, and
+    /// one taken off leaves its behind. Endurance flaws carry. `None`
     /// when the parent's design is not complete: nothing to inherit.
     pub fn start_rocket_variant(
         &mut self,
@@ -653,6 +675,7 @@ impl GameState {
         let changes = modification_changes(&parent_groups, &stage_groups);
         let port_kept = port_kept(&parent_groups, &stage_groups);
         let return_kept = return_kept(&parent_groups, &stage_groups);
+        let (edl_fitted, edl_kept) = edl_hardware_changes(&parent_groups, &stage_groups);
         // A group is new hardware when a stage in it changed engine or
         // count, or it was added; one past the parent's groups is new.
         let fresh: Vec<bool> = (0..stage_groups.len()).map(|gi| {
@@ -695,9 +718,18 @@ impl GameState {
         flaws.extend(parent_flaws.into_iter().filter(|f| match f.stage_group {
             _ if is_port(f) => port_kept,
             _ if f.is_booster_return(parent_groups.len()) && !return_kept => false,
+            _ if f.edl_item().is_some_and(|item| !edl_kept.contains(&item)) => false,
             None => true,
             Some(gi) => gi < groups && !fresh[gi],
         }));
+        // EDL hardware fitted to a top stage that is otherwise the
+        // parent's; a new top stage drew its own above.
+        if !is_fresh(groups.checked_sub(1)) {
+            flaws.extend(crate::flaw::generate_edl_flaws(
+                crate::flaw::FlawDomain::Rocket, crate::edl::edl_items_complexity(&edl_fitted, &self.balance.edl), groups, &edl_fitted,
+                &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
+            ));
+        }
         // A group only resized: the modification's chance of one more.
         let resized: Vec<Change> = changes.into_iter().filter(|(gi, ..)| !fresh.get(*gi).copied().unwrap_or(true)).collect();
         flaws.extend(self.roll_modification_flaws(&resized, groups, &features));

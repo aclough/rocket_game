@@ -60,13 +60,30 @@ pub fn booster_complexity(design: &RocketDesign, cfg: &EdlConfig) -> u32 {
 /// The complexity a design's flaws on the way down are drawn from: each
 /// EDL item on the top stage at its configured worth.
 pub fn edl_complexity(design: &RocketDesign, cfg: &EdlConfig) -> u32 {
-    design.stage_groups.last().and_then(|g| g.first()).map_or(0, |s| {
-        let w = &cfg.edl_complexity;
-        s.landing.is_some() as u32 * w.landing_burn
-            + s.legs.is_some() as u32 * w.legs
-            + s.heat_shield.is_some() as u32 * w.heat_shield
-            + s.recovery.is_some() as u32 * w.canopy
-    })
+    edl_items_complexity(&edl_items(&design.stage_groups), cfg)
+}
+
+/// The EDL items on the top stage, each as the feature its flaws need.
+pub fn edl_items(stage_groups: &[Vec<crate::stage::Stage>]) -> Vec<crate::flaw::Feature> {
+    use crate::flaw::Feature;
+    let Some(s) = stage_groups.last().and_then(|g| g.first()) else { return Vec::new() };
+    [
+        (s.landing.is_some(), Feature::LandingBurn), (s.legs.is_some(), Feature::Legs),
+        (s.heat_shield.is_some(), Feature::HeatShield), (s.recovery.is_some(), Feature::Parachute),
+    ].into_iter().filter(|(fitted, _)| *fitted).map(|(_, item)| item).collect()
+}
+
+/// What `items` are worth in flaws on the way down.
+pub fn edl_items_complexity(items: &[crate::flaw::Feature], cfg: &EdlConfig) -> u32 {
+    use crate::flaw::Feature;
+    let w = &cfg.edl_complexity;
+    items.iter().map(|item| match item {
+        Feature::LandingBurn => w.landing_burn,
+        Feature::Legs => w.legs,
+        Feature::HeatShield => w.heat_shield,
+        Feature::Parachute => w.canopy,
+        _ => 0,
+    }).sum()
 }
 
 /// The entry speed an aerobraked leg `from → to` would start at for a

@@ -579,3 +579,67 @@ fn a_flyback_fitted_later_draws_its_own_flaws() {
     gs.apply_rocket_modification(id, design.stage_groups).unwrap();
     assert!(back(&gs.player_company.rocket_projects[0]).is_empty(), "gone with the flyback");
 }
+
+/// And so is hardware for the way down, piece by piece: legs fitted to
+/// a stage that already lands draw the legs' flaws and leave the
+/// burn's as they were, found or not.
+#[test]
+fn edl_hardware_fitted_later_draws_its_own_flaws() {
+    use crate::flaw::Feature;
+    use crate::stage::{EntryRating, HeatShield, LandingBurn, Legs, Recovery, RecoveryKind};
+    let mut gs = GameState::with_money("T".into(), 1.0e9, 3);
+    gs.balance.flaws.modification_flaw_prob_per_change = 0.0;
+    let w = &mut gs.balance.edl.edl_complexity;
+    (w.landing_burn, w.legs, w.heat_shield, w.canopy) = (20, 20, 20, 20);
+    let (design, _) = make_three_stage_design();
+    let id = RocketProjectId(77);
+    let mut rp = RocketProject::new(id, design.clone(), &gs.balance);
+    rp.flaws_drawn = true;
+    rp.status = crate::rocket_project::RocketDesignStatus::Testing { work_completed: 0.0 };
+    gs.player_company.rocket_projects.push(rp);
+    let on = |rp: &RocketProject, item: Feature| -> Vec<crate::flaw::FlawId> {
+        rp.flaws.iter().filter(|f| f.edl_item() == Some(item)).map(|f| f.id).collect()
+    };
+    let last = |gs: &GameState| gs.player_company.rocket_projects.last().unwrap().clone();
+    let first = |gs: &GameState| gs.player_company.rocket_projects[0].clone();
+
+    let mut lands = design.stage_groups.clone();
+    lands[2][0].landing = Some(LandingBurn { engines: 1, on: crate::location::LocationId::of("lunar_surface"), flyback: None });
+    gs.start_rocket_variant(id, "Lander".into(), lands.clone()).unwrap();
+    assert!(on(&last(&gs), Feature::LandingBurn).len() > 10, "a variant that adds a burn draws its flaws");
+    assert!(last(&gs).flaws.iter().all(|f| f.stage_group == Some(2)), "on the stage that lands, and nothing on the rest");
+    gs.apply_rocket_modification(id, lands.clone()).unwrap();
+    let burn = on(&first(&gs), Feature::LandingBurn);
+    assert!(burn.len() > 10 && on(&first(&gs), Feature::Legs).is_empty(), "so does a modification, and only the burn's");
+
+    let mut legs = lands.clone();
+    legs[2][0].legs = Some(Legs { mass_kg: 20.0 });
+    gs.player_company.rocket_projects[0].flaws.iter_mut().find(|f| f.id == burn[0]).unwrap().discovered = true;
+    gs.start_rocket_variant(id, "Legged".into(), legs.clone()).unwrap();
+    gs.apply_rocket_modification(id, legs.clone()).unwrap();
+    for rp in [last(&gs), first(&gs)] {
+        assert!(on(&rp, Feature::Legs).len() > 10, "{}: the legs' own", rp.design.name);
+        assert_eq!(on(&rp, Feature::LandingBurn), burn, "{}: the burn is the same hardware", rp.design.name);
+        assert!(rp.flaws.iter().any(|f| f.id == burn[0] && f.discovered), "{}: and what was found stays found", rp.design.name);
+    }
+
+    // A new top stage has its hardware's flaws once, from its own draw.
+    let mut re_engined = legs.clone();
+    re_engined[2][0].engine_count += 1;
+    gs.start_rocket_variant(id, "Re-engined".into(), re_engined).unwrap();
+    let rp = last(&gs);
+    let both = on(&rp, Feature::LandingBurn).len() + on(&rp, Feature::Legs).len();
+    assert!((30..60).contains(&both), "forty and the ascent's few: {both}");
+    assert!(on(&rp, Feature::LandingBurn).iter().all(|f| !burn.contains(f)), "none of them the parent's");
+
+    // Off with the burn and the legs, on with a capsule's.
+    let mut capsule = design.stage_groups.clone();
+    capsule[2][0].heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+    capsule[2][0].recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+    gs.start_rocket_variant(id, "Capsule".into(), capsule.clone()).unwrap();
+    gs.apply_rocket_modification(id, capsule).unwrap();
+    for rp in [last(&gs), first(&gs)] {
+        assert!(on(&rp, Feature::LandingBurn).is_empty() && on(&rp, Feature::Legs).is_empty(), "{}: gone with the hardware", rp.design.name);
+        assert!(!on(&rp, Feature::HeatShield).is_empty() && !on(&rp, Feature::Parachute).is_empty(), "{}", rp.design.name);
+    }
+}
