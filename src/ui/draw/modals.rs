@@ -1022,6 +1022,8 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
                 draw_rocket_pick_engine_modal(frame, app, state, pick.selected, modal_area);
             }
             DesignerSubMode::PowerEditor { group_index, stage_index, cursor } => {
+                let modal_area = centered_rect(88, 84, area);
+                frame.render_widget(Clear, modal_area);
                 draw_power_editor_modal(
                     frame, app, state, *group_index, *stage_index, *cursor, modal_area,
                 );

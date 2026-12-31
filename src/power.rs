@@ -337,11 +337,11 @@ pub fn power_presets() -> &'static [PowerPreset] {
             build: |_| PowerSource::new_battery(10.0),
             tech_required: None, auto_size_solar: false },
         // Solar panels are sized by the editor to cover the current
-        // stage's demand at 1 AU; the player tunes them up/down with
-        // +/- once installed. The `build` here is a sentinel that
+        // stage's demand at the far end of the mission; the player tunes
+        // them up/down with +/- once installed. The `build` here is a sentinel that
         // returns a placeholder; the editor swaps it for a properly
         // sized panel at add time.
-        PowerPreset { label: "Solar Panel (auto-sized to stage demand)",
+        PowerPreset { label: "Solar Panel, auto-sized",
             build: |_| PowerSource::new_solar_panel(1.0),
             tech_required: None, auto_size_solar: true },
         PowerPreset { label: "Small RTG (40 W)",
@@ -396,9 +396,35 @@ pub fn preset_available(
 /// `power_sources` vec. The player adjusts its size from there via the
 /// editor's +/- controls.
 pub fn solar_panel_for_stage_demand(stage: &crate::stage::Stage) -> PowerSource {
-    let demand = stage.housekeeping_w()
+    solar_panel_for_stage_at(stage, 1.0)
+}
+
+/// `solar_panel_for_stage_demand` for a trip that goes out to
+/// `sun_distance_au`: the housekeeping is covered out there, where a
+/// shortfall is the end of the vehicle. The engines' draw is covered at
+/// 1 AU only; an electric stage throttles down with the sunlight, as the
+/// real ones do, unless the player adds more panel.
+pub fn solar_panel_for_stage_at(stage: &crate::stage::Stage, sun_distance_au: f64) -> PowerSource {
+    let demand = stage.housekeeping_w() * sun_distance_au * sun_distance_au
         + stage.engine.power_draw_w() * stage.engine_count as f64;
     PowerSource::new_solar_panel(demand.max(1.0))
+}
+
+/// Keep a stage's auto-sized panels auto-sized when the stage has
+/// changed from `before`: a panel that was exactly what
+/// `solar_panel_for_stage_at` gives for somewhere on the map becomes
+/// what it gives now. A panel sized by hand is left as it is.
+pub fn refit_auto_panels(before: &crate::stage::Stage, stage: &mut crate::stage::Stage) {
+    let refitted: Vec<PowerSource> = stage.power_sources.iter().map(|src| {
+        let PowerSourceKind::SolarPanel { peak_w_at_1au: had } = src.kind else { return src.clone() };
+        crate::location::DELTA_V_MAP.locations().iter().map(|l| l.sun_distance_au())
+            .find(|&au| match solar_panel_for_stage_at(before, au).kind {
+                PowerSourceKind::SolarPanel { peak_w_at_1au: auto } => (had - auto).abs() <= 1e-9 * auto.max(1.0),
+                _ => false,
+            })
+            .map_or_else(|| src.clone(), |au| solar_panel_for_stage_at(stage, au))
+    }).collect();
+    stage.power_sources = refitted;
 }
 
 /// True if the stage's tanks hold what a fuel cell burns: hydrogen and
@@ -663,6 +689,39 @@ mod tests {
         }
         // Should produce enough at 1 AU to power the engine.
         assert!(panel.steady_output_w(1.0) >= 150_000.0);
+    }
+
+    /// Sized for a trip out, a panel runs the housekeeping there with
+    /// nothing to spare, and carries no more for an electric engine than
+    /// one sized for home.
+    #[test]
+    fn a_panel_for_a_trip_covers_the_housekeeping_out_there() {
+        for draw_w in [0.0, 10_000.0] {
+            let stage = make_stage(draw_w, 1);
+            for au in [0.72, 1.0, 1.52, 2.77] {
+                let supply = solar_panel_for_stage_at(&stage, au).steady_output_w(au);
+                assert!((supply - stage.housekeeping_w() - draw_w / (au * au)).abs() < 1e-6, "{draw_w} W at {au} AU: {supply}");
+            }
+        }
+    }
+
+    /// An auto-sized panel follows its stage's demand wherever it was
+    /// sized for; one sized by hand and a battery stay as they are.
+    #[test]
+    fn auto_panels_follow_the_stage() {
+        let mut before = make_stage(0.0, 1);
+        before.power_sources = vec![
+            solar_panel_for_stage_at(&before, 1.0), solar_panel_for_stage_at(&before, 1.52),
+            PowerSource::new_solar_panel(1_234.0), PowerSource::new_battery(0.5),
+        ];
+        let mut stage = before.clone();
+        stage.structural_mass_kg *= 1.5;
+        refit_auto_panels(&before, &mut stage);
+        let summary: Vec<String> = stage.power_sources.iter().map(|p| format!("{p:?}")).collect();
+        assert_eq!(summary, [
+            solar_panel_for_stage_at(&stage, 1.0), solar_panel_for_stage_at(&stage, 1.52),
+            before.power_sources[2].clone(), before.power_sources[3].clone(),
+        ].map(|p| format!("{p:?}")));
     }
 
     #[test]

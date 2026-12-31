@@ -1,4 +1,1 @@
 Short-lived bugs and notes only — planning lives in ROADMAP.md.
-
-- Add an easier UI affordance to provision more solar panels for traveling
-  further from the sun.

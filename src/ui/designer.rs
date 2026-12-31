@@ -136,6 +136,16 @@ pub struct RocketDesignerState {
 }
 
 impl RocketDesignerState {
+    /// The end of the mission further from the Sun, by name, and how far
+    /// out it is: where a solar panel gives least.
+    pub(super) fn dimmest_end(&self) -> (&'static str, f64) {
+        [self.launch_from, self.destination].into_iter()
+            .filter_map(|id| DELTA_V_MAP.location(id))
+            .map(|l| (l.display_name, l.sun_distance_au()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or((self.destination, 1.0))
+    }
+
     pub(super) fn new(name: String) -> Self {
         Self {
             mode: DesignerMode::New,

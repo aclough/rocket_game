@@ -323,7 +323,7 @@ pub(super) fn draw_power_editor_modal(
         .filter_map(|p| match p.kind {
             crate::power::PowerSourceKind::Battery => Some(p.capacity_kwd),
             _ => None,
-        }).sum();
+        }).sum::<f64>() + 0.0; // an empty sum is -0.0
 
     let supply_color = if supply_w < idle_demand_w {
         Color::Red
@@ -338,16 +338,30 @@ pub(super) fn draw_power_editor_modal(
         Line::from(format!("  Power editor — stage {}", stage_label)),
         Line::from(Span::styled(
             format!(
-                "  Supply @ 1 AU: {}    Idle demand: {}    Thrust demand: {}    Battery: {:.2} kWd",
+                "  Supply @ 1 AU: {}    Idle demand: {}    Battery: {:.2} kWd",
                 format_power_w(supply_w),
                 format_power_w(idle_demand_w),
-                format_power_w(thrust_demand_w),
                 battery_kwd,
             ),
             Style::default().fg(supply_color),
         )),
-        Line::from(""),
     ];
+    if engine_draw_w > 0.0 {
+        lines.push(hint_line(format!("  Thrust demand: {}", format_power_w(thrust_demand_w))));
+    }
+    // The same at the end of the mission where the sunlight is weakest.
+    let (far_name, far_au) = state.dimmest_end();
+    if far_au != 1.0 {
+        let far_supply_w = stage.supply_w(far_au);
+        // A panel sized for exactly this place is not short of it.
+        let short = far_supply_w < idle_demand_w - 1e-6;
+        lines.push(Line::from(Span::styled(
+            format!("  Supply at {far_name}, {far_au:.2} AU: {}{}", format_power_w(far_supply_w),
+                if short { " — short of idle demand" } else { "" }),
+            Style::default().fg(if short { Color::Red } else { Color::DarkGray }),
+        )));
+    }
+    lines.push(Line::from(""));
 
     let n_equipped = stage.power_sources.len();
     let player_reactors: Vec<&crate::reactor_project::ReactorProject> =
@@ -357,6 +371,9 @@ pub(super) fn draw_power_editor_modal(
         .filter(|p| preset_available(p, &app.game.technologies))
         .collect();
     let mut row = 0usize;
+    // The list scrolls; what heads or follows a row goes with the next.
+    let head = std::mem::take(&mut lines);
+    let mut entries: Vec<Vec<Line<'static>>> = Vec::new();
 
     // A source that can do nothing on this stage says why.
     let problem = |kind: &crate::power::PowerSourceKind| crate::power::fitting_problem(kind, &stage.engine)
@@ -378,6 +395,7 @@ pub(super) fn draw_power_editor_modal(
             format!("{}{}{}", mark, source_summary(src), problem(&src.kind)),
             style,
         )));
+        entries.push(std::mem::take(&mut lines));
         row += 1;
     }
     lines.push(Line::from(""));
@@ -397,6 +415,7 @@ pub(super) fn draw_power_editor_modal(
                 ),
                 style,
             )));
+            entries.push(std::mem::take(&mut lines));
             row += 1;
         }
         lines.push(Line::from(""));
@@ -408,15 +427,21 @@ pub(super) fn draw_power_editor_modal(
         let mark = if cursor == row { " ▶ " } else { "   " };
         let style = selected_style(cursor == row);
         lines.push(Line::from(Span::styled(
-            format!("{}{}{}", mark, preset.label, problem(&(preset.build)(&app.game.balance.costs).kind)),
+            format!("{}{}{}{}", mark, preset.label,
+                if preset.auto_size_solar { format!(" for {far_name}, {far_au:.2} AU") } else { String::new() },
+                problem(&(preset.build)(&app.game.balance.costs).kind)),
             style,
         )));
+        entries.push(std::mem::take(&mut lines));
         row += 1;
     }
-    lines.push(Line::from(""));
-    lines.push(hint_line("  [↑↓] Navigate  [Space] Add  [+/-] Resize Panel  [X/Del] Remove  [Esc] Back"));
+    let foot = vec![
+        Line::from(""),
+        hint_line("  Panel: [A] Auto-size  [+/-] Resize"),
+        hint_line("  [↑↓] Navigate  [Space] Add  [X/Del] Remove  [Esc] Back"),
+    ];
 
-    render_modal(frame, area, format!(" Power Editor — {} ", stage_label), lines);
+    render_list_modal(frame, area, format!(" Power Editor — {} ", stage_label), head, entries, cursor, foot);
 }
 
 /// The landing editor (25_2_EDL_CORE.md §5.2): a row for the material,

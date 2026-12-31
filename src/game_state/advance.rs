@@ -175,23 +175,13 @@ impl GameState {
                         base + crate::structure::aero_shell_mass_kg(base, crate::structure::is_exposed_to_airflow(gi))
                     };
                     let delta = thrust_structure(&current) - thrust_structure(&stage.engine);
-                    // A panel sized to exactly this stage's demand (the
-                    // designer's and the bot's default) follows the new
-                    // demand; a panel sized by hand is left as it is.
-                    let auto_before = crate::power::solar_panel_for_stage_demand(stage);
+                    // Panels sized to exactly this stage's demand (the
+                    // designer's and the bot's default) follow the new
+                    // demand; one sized by hand is left as it is.
+                    let before = stage.clone();
                     stage.structural_mass_kg = (stage.structural_mass_kg + delta).max(0.0);
                     stage.engine = current;
-                    let auto_after = crate::power::solar_panel_for_stage_demand(stage);
-                    for src in stage.power_sources.iter_mut() {
-                        if let (
-                            crate::power::PowerSourceKind::SolarPanel { peak_w_at_1au: had },
-                            crate::power::PowerSourceKind::SolarPanel { peak_w_at_1au: auto },
-                        ) = (&src.kind, &auto_before.kind) {
-                            if (had - auto).abs() <= 1e-9 * auto.abs().max(1.0) {
-                                *src = auto_after.clone();
-                            }
-                        }
-                    }
+                    crate::power::refit_auto_panels(&before, stage);
                     changed = true;
                     if !refit.contains(&ri) {
                         refit.push(ri);

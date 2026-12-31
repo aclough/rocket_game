@@ -301,7 +301,7 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                     .filter_map(|p| match p.kind {
                         crate::power::PowerSourceKind::Battery => Some(p.capacity_kwd),
                         _ => None,
-                    }).sum();
+                    }).sum::<f64>() + 0.0; // an empty sum is -0.0
                 let demand = stage.housekeeping_w();
                 let fitted = if stage.power_sources.is_empty() {
                     "default battery".to_string()
@@ -409,11 +409,8 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
         // Mars. Quote how long it lasts and flag only the case that cannot
         // survive its own first day.
         let endurance = temp_design.endurance_days(1.0);
-        let endurance_text = if endurance.is_infinite() {
-            "indefinite".to_string()
-        } else {
-            format!("{endurance:.1} d")
-        };
+        let days = |d: f64| if d.is_infinite() { "indefinite".to_string() } else { format!("{d:.1} d") };
+        let endurance_text = days(endurance);
         let summary = format!(
             "  Power: {:.0} W supply (@ 1 AU)  /  {:.0} W demand  battery: {:.2} kWd  endurance: {}",
             total_supply_1au, total_housekeeping, total_battery_kwd, endurance_text,
@@ -426,6 +423,18 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
                 Style::default().fg(Color::DarkGray)
             },
         )));
+        // Out where the sunlight is weakest the lower stages are usually
+        // gone, so that figure is for the top of the stack by itself.
+        let (far_name, far_au) = state.dimmest_end();
+        if far_au != 1.0 {
+            let top = rocket::RocketDesign {
+                stage_groups: temp_design.stage_groups.last().cloned().into_iter().collect(),
+                ..temp_design.clone()
+            };
+            lines.push(hint_line(format!(
+                "  Top stage alone at {far_name}, {far_au:.2} AU: endurance {}", days(top.endurance_days(far_au)),
+            )));
+        }
         lines.push(Line::from(""));
 
         // Payload feasibility for destinations served by active markets

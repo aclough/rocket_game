@@ -524,10 +524,11 @@ impl App {
                     let pi = cursor - preset_start;
                     let preset = available_presets[pi];
                     // Solar-panel preset: size to the current stage's
-                    // demand instead of using the placeholder closure.
+                    // demand at the far end of the mission instead of
+                    // using the placeholder closure.
                     let new_src = if preset.auto_size_solar {
-                        crate::power::solar_panel_for_stage_demand(
-                            &state.stage_groups[group_index][stage_index],
+                        crate::power::solar_panel_for_stage_at(
+                            &state.stage_groups[group_index][stage_index], state.dimmest_end().1,
                         )
                     } else {
                         (preset.build)(&self.game.balance.costs)
@@ -552,6 +553,17 @@ impl App {
                         .power_sources.len();
                     if cursor >= new_n_equipped && cursor > 0 {
                         cursor -= 1;
+                    }
+                }
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                // Size the panel under the cursor as a new one would be.
+                let auto = crate::power::solar_panel_for_stage_at(
+                    &state.stage_groups[group_index][stage_index], state.dimmest_end().1,
+                );
+                if let Some(src) = state.stage_groups[group_index][stage_index].power_sources.get_mut(cursor) {
+                    if matches!(src.kind, crate::power::PowerSourceKind::SolarPanel { .. }) {
+                        *src = auto;
                     }
                 }
             }

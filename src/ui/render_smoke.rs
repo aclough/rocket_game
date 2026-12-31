@@ -335,6 +335,38 @@ fn designer_sub_modals_draw_over_the_designer() {
     assert!(!render(&app, 120, 40).contains(title));
 }
 
+/// The power editor sizes panels for the far end of the mission: a new
+/// one is, and `[A]` brings an old one up to it. At 80 columns too.
+#[test]
+fn the_power_editor_sizes_panels_for_the_destination() {
+    let mut app = rich_app();
+    let mut state = designer_state(&app);
+    state.launch_from = "earth_surface";
+    state.destination = "mars_surface";
+    let (gi, au) = (state.stage_groups.len() - 1, state.dimmest_end().1);
+    assert_eq!(au, 1.52);
+    state.stage_groups[gi][0].power_sources =
+        vec![crate::power::solar_panel_for_stage_demand(&state.stage_groups[gi][0])];
+    app.input_mode = InputMode::designer_with(state, DesignerSubMode::PowerEditor { group_index: gi, stage_index: 0, cursor: 0 });
+    for (width, height) in [(80, 24), (120, 40)] {
+        let screen = render(&app, width, height);
+        assert!(screen.contains("1.52 AU"), "{screen}");
+        assert!(screen.contains("short of idle demand"), "{screen}");
+        assert!(screen.contains("[A] Auto-size"), "{screen}");
+        assert!(screen.contains("[Esc] Back"), "{screen}");
+    }
+    app.handle_key(KeyCode::Char('a'));
+    assert!(!render(&app, 120, 40).contains("short of idle demand"));
+    let InputMode::RocketDesigner { state, .. } = &app.input_mode else { panic!("still in the designer") };
+    let stage = &state.stage_groups[gi][0];
+    assert_eq!(stage.power_sources.len(), 1);
+    assert!((stage.supply_w(au) - stage.housekeeping_w()).abs() < 1e-6);
+    // The designer behind it says the top stage now lasts out there.
+    app.handle_key(KeyCode::Esc);
+    let screen = render(&app, 120, 40);
+    assert!(screen.contains("Top stage alone at Mars Surface, 1.52 AU: endurance indefinite"), "{screen}");
+}
+
 /// Every guide popup shows the whole of the step's name — the long ones
 /// wrap instead of running off the box — at 80 columns as well as 120.
 #[test]
