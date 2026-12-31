@@ -1131,6 +1131,10 @@ pub struct FlawsConfig {
     /// landing's flight review covers it. 0 treats EDL flaws like any
     /// other; the knob the landing curves are tuned with.
     pub edl_discovery_penalty: f64,
+    /// The same for a flyback booster's way back (25_3_REUSE.md §2.7),
+    /// on top of `edl_discovery_penalty`: no stand flips a stage at
+    /// two km/s, so what is wrong with it is mostly found by flying it.
+    pub booster_discovery_penalty: f64,
 }
 
 impl FlawsConfig {
@@ -1235,6 +1239,7 @@ impl Default for FlawsConfig {
             discovery_exponent_flight_review: 0.5,
             flight_review_min_days: 30,
             edl_discovery_penalty: 0.0,
+            booster_discovery_penalty: 5.0,
         }
     }
 }

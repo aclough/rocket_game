@@ -207,6 +207,32 @@ pub fn auto_revise_default() -> bool {
     true
 }
 
+/// What turned a flaw up, for the events log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FoundBy {
+    /// A log from before this was recorded.
+    #[default]
+    Unknown,
+    /// A testing cycle on the ground.
+    GroundTest,
+    /// A testing cycle going through the last flight's data.
+    FlightReview,
+    /// It fired in flight.
+    Flight,
+}
+
+impl FoundBy {
+    /// As it follows a design's name.
+    pub fn words(self) -> &'static str {
+        match self {
+            FoundBy::Unknown => "",
+            FoundBy::GroundTest => ", found by ground testing",
+            FoundBy::FlightReview => ", found in the flight review",
+            FoundBy::Flight => ", found in flight",
+        }
+    }
+}
+
 /// A latent defect in a design that may activate in flight.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Flaw {
@@ -245,6 +271,12 @@ pub struct Flaw {
 }
 
 impl Flaw {
+    /// Whether this is a flyback booster's flaw on its way back: a way
+    /// down on the first group of several. A lander's are on its last.
+    pub fn is_booster_return(&self, stage_groups: usize) -> bool {
+        stage_groups > 1 && self.stage_group == Some(0) && self.phase.is_edl()
+    }
+
     /// For PerDay flaws, convert activation_chance to a daily rate.
     /// For PerFlight flaws, returns activation_chance unchanged.
     pub fn daily_rate(&self) -> f64 {
@@ -1911,6 +1943,28 @@ mod description_pool_tests {
                 assert_eq!(edl, needs, "{:?}: an EDL phase and EDL hardware go together", entry.text);
             }
         }
+    }
+
+    /// The ground sees a booster's way back more dimly than a lander's
+    /// way down, and a flight that flew it sees both alike.
+    #[test]
+    fn the_ground_sees_a_boosters_way_back_dimly() {
+        use crate::project::DesignProject;
+        type Rocket = DesignProject<crate::rocket::RocketDesign>;
+        let cfg = cfg();
+        assert!(cfg.booster_discovery_penalty > 0.0);
+        let mut rng = crate::test_util::test_rng();
+        let mut ids = crate::id::IdAllocator::<FlawId>::starting_at(0);
+        let mut flaw = generate_booster_flaws(FlawDomain::Rocket, 8, 2, &[Feature::BoostBack], &mut rng, &mut ids, &cfg).remove(0);
+        let review = FlightReview { cycles_left: 1, exercised: vec![(flaw.phase, 0), (flaw.phase, 1)], endurance: false };
+        let ground = |f: &Flaw| Rocket::discovery_exponent_for(f, None, 2, 0, &cfg);
+        let flown = |f: &Flaw| Rocket::discovery_exponent_for(f, Some(&review), 2, 0, &cfg);
+        assert!(flaw.is_booster_return(2));
+        let (dim, seen) = (ground(&flaw), flown(&flaw));
+        flaw.stage_group = Some(1);
+        assert!(!flaw.is_booster_return(2), "a lander's");
+        assert_eq!(dim, ground(&flaw) + cfg.booster_discovery_penalty);
+        assert_eq!(seen, flown(&flaw));
     }
 
     /// A flyback booster's words (25_3_REUSE.md §2.7) need

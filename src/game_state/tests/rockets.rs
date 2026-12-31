@@ -535,3 +535,47 @@ fn a_port_fitted_later_draws_its_own_flaws() {
     gs.start_rocket_variant(id, "Docker".into(), ported).unwrap();
     assert!(port_flaws(gs.player_company.rocket_projects.last().unwrap()).len() > 10, "a variant that adds one draws them");
 }
+
+/// So is a flyback: fitted to a rocket that never came back, by
+/// modification or as a variant, it draws a booster's flaws in full.
+/// A 10 % chance of one let the first booster land on its first try.
+#[test]
+fn a_flyback_fitted_later_draws_its_own_flaws() {
+    use crate::stage::{Flyback, FlybackMode, LandingBurn, Legs};
+    let mut gs = GameState::with_money("T".into(), 1.0e9, 3);
+    gs.balance.flaws.modification_flaw_prob_per_change = 0.0;
+    let (design, _) = make_three_stage_design();
+    let id = RocketProjectId(77);
+    let mut rp = RocketProject::new(id, design.clone(), &gs.balance);
+    rp.flaws_drawn = true;
+    rp.status = crate::rocket_project::RocketDesignStatus::Testing { work_completed: 0.0 };
+    gs.player_company.rocket_projects.push(rp);
+    let back = |rp: &RocketProject| -> Vec<crate::flaw::FlawId> {
+        rp.flaws.iter().filter(|f| f.is_booster_return(3)).map(|f| f.id).collect()
+    };
+    let full = gs.balance.edl.edl_complexity.boost_back as usize / 2;
+
+    let mut returning = design.stage_groups.clone();
+    returning[0][0].legs = Some(Legs { mass_kg: 300.0 });
+    returning[0][0].landing = Some(LandingBurn {
+        engines: 1, on: crate::location::LocationId::of("earth_surface"),
+        flyback: Some(Flyback { mode: FlybackMode::Downrange, reserve_kg: 0.0, budget: None }),
+    });
+    gs.start_rocket_variant(id, "Reusable".into(), returning.clone()).unwrap();
+    assert!(back(gs.player_company.rocket_projects.last().unwrap()).len() > full, "a variant that adds one draws them");
+    assert!(back(&gs.player_company.rocket_projects[0]).is_empty(), "the parent is as it was");
+
+    gs.apply_rocket_modification(id, returning.clone()).unwrap();
+    let first = back(&gs.player_company.rocket_projects[0]);
+    assert!(first.len() > full, "{}", first.len());
+
+    let mut resized = returning.clone();
+    resized[0][0].propellant_mass_kg *= 1.1;
+    gs.apply_rocket_modification(id, resized.clone()).unwrap();
+    assert_eq!(back(&gs.player_company.rocket_projects[0]), first, "the same way back");
+    gs.start_rocket_variant(id, "Twin".into(), resized).unwrap();
+    assert_eq!(back(gs.player_company.rocket_projects.last().unwrap()), first, "and on a variant");
+
+    gs.apply_rocket_modification(id, design.stage_groups).unwrap();
+    assert!(back(&gs.player_company.rocket_projects[0]).is_empty(), "gone with the flyback");
+}

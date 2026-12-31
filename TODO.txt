@@ -2,11 +2,6 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
 - Double check realism on solar panel mass for spacecraft.
 
-- Reuse is too easy to get working. Ground tests find descent and landing
-  flaws at the full rate, before a booster has ever flown
-  (edl_discovery_penalty is 0): measure it on the reuse bot. The events log
-  also doesn't say when a flaw bites, or whether a flight or a test found it.
-
 - Lunar landing payoff should be higher
 
 - The orbital foundary budget seems a bit low for spending so long in LEO and

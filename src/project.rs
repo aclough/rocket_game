@@ -187,7 +187,7 @@ pub struct NoSpec {}
 pub enum WorkEvent {
     DesignComplete,
     TestingCycleComplete,
-    FlawDiscovered { flaw_description: String },
+    FlawDiscovered { flaw_description: String, found_by: flaw::FoundBy },
     ImprovementDiscovered { description: String },
     ImprovementActualized { description: String },
     RevisionComplete,
@@ -575,8 +575,10 @@ impl<D: Designable> DesignProject<D> {
                         self.quiet_cycles = 0;
                     }
                     for idx in discovered {
+                        let reviewed = review.as_ref().is_some_and(|r| r.covers(&self.flaws[idx], groups));
                         events.push(WorkEvent::FlawDiscovered {
                             flaw_description: self.flaws[idx].description.clone(),
+                            found_by: if reviewed { flaw::FoundBy::FlightReview } else { flaw::FoundBy::GroundTest },
                         });
                     }
                     if let Some(base_chance) = D::improvement_chance(&balance_cfg.flaws) {
@@ -745,7 +747,8 @@ impl<D: Designable> DesignProject<D> {
     /// The discovery exponent a testing cycle rolls `flaw` at: the
     /// flight-review exponent while an open review covers it, else its
     /// exposure class's (plus `edl_discovery_penalty` for a flaw on the
-    /// way down, which the ground sees dimly) — plus the project's
+    /// way down and `booster_discovery_penalty` for one on a booster's
+    /// way back, which the ground sees dimly) — plus the project's
     /// `test_difficulty`, a hard-to-test technology's flaws hiding
     /// longer either way.
     pub fn discovery_exponent_for(
@@ -753,7 +756,9 @@ impl<D: Designable> DesignProject<D> {
     ) -> f64 {
         let base = match review {
             Some(r) if r.covers(flaw, stage_groups) => cfg.discovery_exponent_flight_review,
-            _ => cfg.discovery_exponent(flaw.exposure) + if flaw.phase.is_edl() { cfg.edl_discovery_penalty } else { 0.0 },
+            _ => cfg.discovery_exponent(flaw.exposure)
+                + if flaw.phase.is_edl() { cfg.edl_discovery_penalty } else { 0.0 }
+                + if flaw.is_booster_return(stage_groups) { cfg.booster_discovery_penalty } else { 0.0 },
         };
         base + test_difficulty as f64
     }

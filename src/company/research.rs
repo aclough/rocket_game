@@ -35,8 +35,8 @@ fn report_work<D: Designable>(
                 ProjectEvent::DesignComplete
             }
             WorkEvent::TestingCycleComplete => continue,
-            WorkEvent::FlawDiscovered { flaw_description } =>
-                ProjectEvent::FlawDiscovered { description: flaw_description },
+            WorkEvent::FlawDiscovered { flaw_description, found_by } =>
+                ProjectEvent::FlawDiscovered { description: flaw_description, found_by },
             WorkEvent::RevisionComplete => ProjectEvent::RevisionComplete,
             WorkEvent::ImprovementDiscovered { description } =>
                 ProjectEvent::ImprovementDiscovered { description },

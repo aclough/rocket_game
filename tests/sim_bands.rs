@@ -328,7 +328,11 @@ fn lander_bands_200_seeds() {
 /// in 199/200 worlds, 81.9 % of flybacks recovered — the first 16 %,
 /// the second 27 %, the third 48 %, the fourth and later 94 %; unit
 /// cost $12.7M against $25.7M a flight. The ceiling on the recovery
-/// rate keeps the way back a risk.
+/// rate keeps the way back a risk. With `booster_discovery_penalty` at
+/// 5: bankrupt 4/200, profitable year 197/200, median 18, 81.7 % of
+/// flybacks recovered, the first 16 % and always damaged; the first
+/// clean landing never comes on the first try, and on the fifth or later
+/// in three worlds of four, which is the difficulty wanted.
 #[test]
 #[ignore = "200-seed reuse bands; run with `cargo test -- --ignored`"]
 fn reuse_bands_200_seeds() {

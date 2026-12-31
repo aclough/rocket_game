@@ -136,6 +136,10 @@ pub enum GameEvent {
         source: String,
         flaw_description: String,
         consequence: String,
+        /// The moment of the flight it bit at ("booster entry"); empty
+        /// for wear, which has none, and in logs from before this.
+        #[serde(default)]
+        when: String,
     },
     /// Major economic shift affecting the launch market.
     EconomicShift { condition: String, description: String },
@@ -206,7 +210,11 @@ pub enum GameEvent {
 pub enum ProjectEvent {
     DesignStarted,
     DesignComplete,
-    FlawDiscovered { description: String },
+    FlawDiscovered {
+        description: String,
+        #[serde(default)]
+        found_by: crate::flaw::FoundBy,
+    },
     RevisionComplete,
     ImprovementDiscovered { description: String },
     ImprovementActualized { description: String },
@@ -245,8 +253,8 @@ impl fmt::Display for GameEvent {
                         write!(f, "Started {} design: {}, a variant of {}", kind.noun(), name, parent),
                     ProjectEvent::DesignComplete =>
                         write!(f, "{} design complete: {}", k, name),
-                    ProjectEvent::FlawDiscovered { description } =>
-                        write!(f, "{} flaw in {}: {}", k, name, description),
+                    ProjectEvent::FlawDiscovered { description, found_by } =>
+                        write!(f, "{} flaw in {}{}: {}", k, name, found_by.words(), description),
                     ProjectEvent::RevisionComplete =>
                         write!(f, "{} revision complete: {}", k, name),
                     ProjectEvent::ImprovementDiscovered { description } =>
@@ -396,11 +404,12 @@ impl fmt::Display for GameEvent {
                 write!(f, "Put off at {}: {} from {}", location, cargo, spacecraft),
             GameEvent::StageShedForPower { rocket_name, stage_name } =>
                 write!(f, "{}: {} shed to keep the lights on", rocket_name, stage_name),
-            GameEvent::MidFlightFlawActivated { rocket_name, source, flaw_description, consequence } => {
+            GameEvent::MidFlightFlawActivated { rocket_name, source, flaw_description, consequence, when } => {
+                let at = if when.is_empty() { String::new() } else { format!(" at {when}") };
                 if source.is_empty() {
-                    write!(f, "In-flight flaw on {}: {} ({})", rocket_name, flaw_description, consequence)
+                    write!(f, "In-flight flaw on {}{}: {} ({})", rocket_name, at, flaw_description, consequence)
                 } else {
-                    write!(f, "In-flight flaw on {} — {}: {} ({})", rocket_name, source, flaw_description, consequence)
+                    write!(f, "In-flight flaw on {}{} — {}: {} ({})", rocket_name, at, source, flaw_description, consequence)
                 }
             }
             GameEvent::EconomicShift { condition, description } =>

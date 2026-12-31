@@ -321,6 +321,15 @@ fn port_kept(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>])
     old.len() == new.len() && has(old) && has(new)
 }
 
+/// Whether the first stage's way back on `new` is one `old` had. A
+/// flyback fitted to a rocket that had none is new hardware and draws
+/// its own flaws in full, as a docking port does: the flip, the entry
+/// burn and the deck are no easier for the rocket having flown before.
+fn return_kept(old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>]) -> bool {
+    let flies_back = |groups: &[Vec<crate::stage::Stage>]| groups.first().is_some_and(|g| g.iter().any(|s| s.flyback().is_some()));
+    flies_back(old) && flies_back(new)
+}
+
 /// What a modification changed, one entry per change.
 fn modification_changes(
     old: &[Vec<crate::stage::Stage>], new: &[Vec<crate::stage::Stage>],
@@ -521,7 +530,8 @@ impl GameState {
     /// `modification_flaw_prob_per_change` for each change it makes — a
     /// stage added, removed, re-engined or given a different engine
     /// count, half a chance for a stage merely resized — to introduce
-    /// a new undiscovered flaw (22_FLAWS.md §3.8). Caller is responsible
+    /// a new undiscovered flaw (22_FLAWS.md §3.8). A docking port or a
+    /// flyback fitted here draws its own flaws in full. Caller is responsible
     /// for only invoking this when the project's status is `InDesign` or
     /// `Testing`; Revising is rejected. Returns Some(event) on success.
     pub fn apply_rocket_modification(
@@ -540,10 +550,13 @@ impl GameState {
             * self.balance.work.rocket_modification_work_fraction;
         let changes = modification_changes(&project.design.stage_groups, &new_stage_groups);
         let port_kept = port_kept(&project.design.stage_groups, &new_stage_groups);
+        let return_kept = return_kept(&project.design.stage_groups, &new_stage_groups);
         project.design.stage_groups = new_stage_groups;
         let port_complexity = crate::project::Designable::rendezvous_flaw_complexity(&project.design, &self.balance);
+        let booster_complexity = crate::project::Designable::booster_flaw_complexity(&project.design, &self.balance);
         // One still on the drawing board draws every flaw when it is done.
         let draw_port = project.flaws_drawn && !port_kept;
+        let draw_return = project.flaws_drawn && !return_kept;
         let stage_groups = project.design.stage_groups.len();
         let features = crate::flaw::rocket_features(&project.design);
         project.status = RocketDesignStatus::InDesign {
@@ -563,6 +576,13 @@ impl GameState {
             project.flaws.retain(|f| f.phase != crate::flaw::FlawPhase::Rendezvous);
             project.flaws.extend(crate::flaw::generate_rendezvous_flaws(
                 crate::flaw::FlawDomain::Rocket, port_complexity, stage_groups, &features,
+                &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
+            ));
+        }
+        if draw_return {
+            project.flaws.retain(|f| !f.is_booster_return(stage_groups));
+            project.flaws.extend(crate::flaw::generate_booster_flaws(
+                crate::flaw::FlawDomain::Rocket, booster_complexity, stage_groups, &features,
                 &mut self.seed.contingent_rng, &mut self.player_company.next_flaw_id, &self.balance.flaws,
             ));
         }
@@ -632,6 +652,7 @@ impl GameState {
 
         let changes = modification_changes(&parent_groups, &stage_groups);
         let port_kept = port_kept(&parent_groups, &stage_groups);
+        let return_kept = return_kept(&parent_groups, &stage_groups);
         // A group is new hardware when a stage in it changed engine or
         // count, or it was added; one past the parent's groups is new.
         let fresh: Vec<bool> = (0..stage_groups.len()).map(|gi| {
@@ -664,11 +685,16 @@ impl GameState {
         );
         let is_port = |f: &crate::flaw::Flaw| f.phase == crate::flaw::FlawPhase::Rendezvous;
         let mut flaws: Vec<crate::flaw::Flaw> = drawn.into_iter()
-            .filter(|f| if is_port(f) { !port_kept } else { is_fresh(f.stage_group) })
+            .filter(|f| match f {
+                f if is_port(f) => !port_kept,
+                f if f.is_booster_return(groups) => !return_kept || is_fresh(f.stage_group),
+                f => is_fresh(f.stage_group),
+            })
             .collect();
         // The parent's, for the hardware that is the same.
         flaws.extend(parent_flaws.into_iter().filter(|f| match f.stage_group {
             _ if is_port(f) => port_kept,
+            _ if f.is_booster_return(parent_groups.len()) && !return_kept => false,
             None => true,
             Some(gi) => gi < groups && !fresh[gi],
         }));

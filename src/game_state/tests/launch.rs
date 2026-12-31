@@ -1081,6 +1081,11 @@ fn a_booster_can_be_lost_on_its_way_back() {
     assert!(gs.player_company.rocket_projects[0].flaws[0].discovered, "the way back found it");
     assert_eq!(landing.flaws_activated.len(), 1);
     assert_eq!(landing.flaws_activated[0].event, Some(crate::launch::FlightEvent::BoosterLanding));
+    // The log says when it bit, on what, and that the flight found it.
+    let log: Vec<String> = events.iter().map(|e| e.to_string()).collect();
+    let bit = log.iter().position(|l| l.contains("Shelf 1 booster at booster landing") && l.contains("certain flaw 1"));
+    let found = log.iter().position(|l| l.contains("found in flight: certain flaw 1"));
+    assert!(bit.is_some() && bit < found, "{log:#?}");
 
     // The design's reserve is a figure (25_4_FLIGHT_RESERVE.md §2.1):
     // fitted at 10 t and flown with a 10 kg test mass, the flight

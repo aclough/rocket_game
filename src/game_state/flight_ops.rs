@@ -8,6 +8,7 @@ use crate::flight::{Flight, FlightStatus, Payload};
 use crate::contract::Mission;
 use crate::event::{GameEvent, ProjectEvent};
 use crate::project::ProjectKind;
+use crate::flaw::FoundBy;
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
 
 use super::*;
@@ -223,13 +224,13 @@ impl GameState {
         };
         let mut discovered = Vec::new();
         self.apply_flaw_discoveries(discoveries, &mut discovered);
-        self.emit_all(&mut events, discovered);
 
         // Scrubbed at first ignition: the flaw is found (above), the
         // vehicle goes back on the shelf grounded for the stand-down,
         // nothing flew. The record carries the scrub so the popup and
         // the launch history show it.
         if let LaunchOutcome::Scrubbed { reason, delay_days } = &sim.outcome {
+            self.emit_all(&mut events, discovered);
             let until = self.date.add_days(*delay_days);
             let mut grounded = inv_rocket;
             grounded.grounded_until = Some(until);
@@ -261,6 +262,16 @@ impl GameState {
         // numbers.
         let mut payloads = payloads;
         self.number_vehicle(inv_rocket.rocket_project_id, &mut inv_rocket.rocket_name, &mut payloads);
+
+        // What bit on the way up and on each booster's way back, by the
+        // name it flew under, then what that taught.
+        let mut bites = Vec::new();
+        push_activation_events(&mut bites, &inv_rocket.rocket_name, &sim.flaws_activated);
+        for b in &sim.booster_landings {
+            push_activation_events(&mut bites, &format!("{} {}", inv_rocket.rocket_name, b.label), &b.flaws_activated);
+        }
+        self.emit_all(&mut events, bites);
+        self.emit_all(&mut events, discovered);
 
         // Flight heritage: every player engine design on this rocket has
         // flown once more, whatever the outcome (21_ENGINES.md step 7).
@@ -565,7 +576,7 @@ impl GameState {
                             let description = flaw.description.clone();
                             news.push(GameEvent::project(
                                 ProjectKind::Engine, ep.design.name.clone(),
-                                ProjectEvent::FlawDiscovered { description },
+                                ProjectEvent::FlawDiscovered { description, found_by: FoundBy::Flight },
                             ));
                         }
                     }
@@ -594,7 +605,7 @@ impl GameState {
                     news.push(GameEvent::project(
                         ProjectKind::Rocket, rp.design.name.clone(),
                         ProjectEvent::FlawDiscovered {
-                            description,
+                            description, found_by: FoundBy::Flight,
                         },
                     ));
                 }
@@ -609,7 +620,7 @@ impl GameState {
                     news.push(GameEvent::project(
                         ProjectKind::Reactor, rp.design.name.clone(),
                         ProjectEvent::FlawDiscovered {
-                            description: rp.flaws[*flaw_index].description.clone(),
+                            description: rp.flaws[*flaw_index].description.clone(), found_by: FoundBy::Flight,
                         },
                     ));
                 }
@@ -839,7 +850,7 @@ impl GameState {
         let engines = launch::engine_flaw_table_from(&sc.stage_engine_flaws);
         let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
         sc.rocket.extra_draw_w += roll.extra_draw_w;
-        push_activation_events(&mut news, &sc.name, &roll);
+        push_activation_events(&mut news, &sc.name, &roll.activations);
         // The flight that brought it here has its review open already;
         // the deploy is one more thing that flight showed.
         let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
@@ -1023,7 +1034,7 @@ impl GameState {
             let rockets = launch::rocket_flaw_table(sc.rocket_project_id, &sc.rocket_flaws);
             let engines = launch::engine_flaw_table_from(&sc.stage_engine_flaws);
             let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
-            push_activation_events(&mut news, &sc.name, &roll);
+            push_activation_events(&mut news, &sc.name, &roll.activations);
             discoveries.record(&roll);
             extra_dv += roll.extra_dv_m_s;
             let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
@@ -1300,6 +1311,7 @@ impl GameState {
                     source: activation.source.clone(),
                     flaw_description: activation.flaw_description.clone(),
                     consequence: activation.consequence.to_string(),
+                    when: activation.event.map_or(String::new(), |e| e.word()),
                 });
             }
             discoveries.record(&roll);
@@ -1474,7 +1486,7 @@ fn roll_arrival_event_in(
     let roll = launch::roll_event_flaws_in(rng, &mut flight.design, event, &engines, &rockets, false, landing, None);
     flight.rocket.extra_draw_w += roll.extra_draw_w;
     flight.flaws_activated.extend(roll.activations.iter().cloned());
-    push_activation_events(events, &flight.rocket_name, &roll);
+    push_activation_events(events, &flight.rocket_name, &roll.activations);
     discoveries.record(&roll);
     roll
 }
@@ -1501,13 +1513,14 @@ impl FlawDiscoveries {
 }
 
 /// The news for each flaw a roll set off.
-fn push_activation_events(events: &mut Vec<GameEvent>, rocket_name: &str, roll: &FlawRoll) {
-    for a in &roll.activations {
+fn push_activation_events(events: &mut Vec<GameEvent>, rocket_name: &str, activations: &[launch::FlawActivation]) {
+    for a in activations {
         events.push(GameEvent::MidFlightFlawActivated {
             rocket_name: rocket_name.to_string(),
             source: a.source.clone(),
             flaw_description: a.flaw_description.clone(),
             consequence: a.consequence.to_string(),
+            when: a.event.map_or(String::new(), |e| e.word()),
         });
     }
 }
@@ -1595,7 +1608,7 @@ fn tick_flight(
     let roll = launch::roll_endurance_flaws(
         rng, &mut flight.design, &flight.rocket, flight.rocket_project_id, &tables.rockets,
     );
-    push_activation_events(events, &flight.rocket_name, &roll);
+    push_activation_events(events, &flight.rocket_name, &roll.activations);
     discoveries.record(&roll);
     let mut flight_lost = roll.lost;
 
@@ -1605,7 +1618,7 @@ fn tick_flight(
                 rng, &mut flight.design, &flight.rocket,
                 !flight.reactor_flaws_rolled, &tables.reactors,
             );
-            push_activation_events(events, &flight.rocket_name, &roll);
+            push_activation_events(events, &flight.rocket_name, &roll.activations);
             flight.rocket.extra_draw_w += roll.extra_draw_w;
             discoveries.record(&roll);
             flight_lost = roll.lost;
@@ -1650,6 +1663,7 @@ fn tick_flight(
                                             loss.engines_lost,
                                         ),
                                         consequence: "Engine destruction".to_string(),
+                                        when: launch::FlightEvent::Ignition { group: gi }.word(),
                                     });
                                 }
                             }
@@ -1676,7 +1690,7 @@ fn tick_flight(
                     let roll = launch::roll_event_flaws(rng, &mut flight.design, event, &engines, &rockets, false);
                     flight.rocket.extra_draw_w += roll.extra_draw_w;
                     flight.flaws_activated.extend(roll.activations.iter().cloned());
-                    push_activation_events(events, &flight.rocket_name, &roll);
+                    push_activation_events(events, &flight.rocket_name, &roll.activations);
                     discoveries.record(&roll);
                     if let Some(reason) = roll.lost {
                         flight.status = FlightStatus::Failed { reason };
@@ -1778,7 +1792,7 @@ fn tick_flight(
             let roll = launch::roll_event_flaws(rng, &mut flight.design, event, &engines, &rockets, false);
             flight.rocket.extra_draw_w += roll.extra_draw_w;
             flight.flaws_activated.extend(roll.activations.iter().cloned());
-            push_activation_events(events, &flight.rocket_name, &roll);
+            push_activation_events(events, &flight.rocket_name, &roll.activations);
             discoveries.record(&roll);
             if let Some(reason) = roll.lost {
                 flight.status = FlightStatus::Failed { reason };
