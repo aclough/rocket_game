@@ -52,6 +52,10 @@ A snapshot of what exists, for orientation — not a task list.
   transfer, deliver. Docking takes a port on both vehicles and has flaws
   of its own. Asteroid Prospecting orders samples brought home as well as
   landings.
+- **A fleet you can keep track of (29):** vehicles numbered as they
+  launch, flown, docked, planned with, renamed and removed from the
+  Launches cursor; variants named and designs renamed. What lands on
+  Earth goes back to the shelf to be refurbished, as boosters do.
 - **Technology:** seed-generated tech deficiencies (Methalox, NTR,
   fission reactor), yearly unlock rolls, deficiency-fix flow through
   revisions. (The old Phase 6 "tech tree + research teams" design is

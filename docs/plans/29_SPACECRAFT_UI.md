@@ -4,6 +4,8 @@ From TODO: *spacecraft in flight should get a number to distinguish it
 from others of the same design*, *the ability to remove spacecraft*, and
 *the list of destinations doesn't scroll when doing free flight*.
 
+Done, all five steps: the record is in §8.
+
 ## 1. What is wrong today
 
 Your save of June 2011 has eight spacecraft with two names between them:
