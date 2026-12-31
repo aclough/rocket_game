@@ -68,7 +68,7 @@ pub fn save_game(state: &GameState, path: &Path) -> io::Result<()> {
 ///
 /// v13: a vehicle is numbered when it launches, and those already out
 /// there are numbered in the order they left (29_SPACECRAFT_UI.md §2).
-pub const SAVE_VERSION: u32 = 13;
+pub const SAVE_VERSION: u32 = 14;
 
 /// Load game state from a JSON file, running any migrations the file
 /// needs, then stamping it with the current version.
@@ -232,6 +232,34 @@ fn migrate_json(root: &mut serde_json::Value, from: u32) {
     }
     if from < 12 {
         migrate_contract_slots_to_v12(root);
+    }
+    if from < 14 {
+        migrate_launch_boosters_to_v14(root);
+    }
+}
+
+/// v13 -> v14: a launch record's one flyback booster (`booster`,
+/// `booster_reserve_kg`) becomes the list `boosters`.
+fn migrate_launch_boosters_to_v14(root: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+    fn migrate_company(company: &mut Value) {
+        let records = company.get_mut("launch_history").and_then(Value::as_array_mut).into_iter().flatten();
+        for record in records.filter_map(Value::as_object_mut) {
+            let outcome = record.remove("booster").unwrap_or(Value::Null);
+            let reserve = record.remove("booster_reserve_kg").unwrap_or(Value::Null);
+            let boosters = if outcome.is_null() { json!([]) } else {
+                json!([{ "label": "booster", "outcome": outcome, "reserve_kg": reserve }])
+            };
+            record.insert("boosters".into(), boosters);
+        }
+    }
+    if let Some(company) = root.get_mut("player_company") {
+        migrate_company(company);
+    }
+    for comp in root.get_mut("competitors").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(company) = comp.get_mut("company") {
+            migrate_company(company);
+        }
     }
 }
 
@@ -1762,5 +1790,23 @@ mod autosave_tests {
         assert_eq!(loaded.mission_runs[0].script.contracts[0].start, SlotStart::Aboard(RoleId(1)));
         assert_eq!(loaded.mission_runs[0].contracts[0].aboard, Some(RoleId(1)));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// v13 -> v14: the one booster of a launch record becomes a list.
+    #[test]
+    fn a_launch_records_booster_becomes_a_list() {
+        let mut root = serde_json::json!({ "player_company": { "launch_history": [
+            { "booster": "Landed", "booster_reserve_kg": 1200.0 },
+            { "booster": { "Crashed": { "reason": "tipped over" } } },
+            { "booster": null, "booster_reserve_kg": null },
+            {},
+        ] } });
+        migrate_json(&mut root, 13);
+        let lists: Vec<Vec<crate::launch::BoosterRecord>> = root["player_company"]["launch_history"].as_array().unwrap().iter()
+            .map(|r| serde_json::from_value(r["boosters"].clone()).unwrap())
+            .collect();
+        assert_eq!((lists[0].len(), lists[0][0].reserve_kg, lists[0][0].label.as_str()), (1, Some(1200.0), "booster"));
+        assert_eq!(lists[1][0].outcome, crate::launch::LandingOutcome::Crashed { reason: "tipped over".into() });
+        assert!(lists[2].is_empty() && lists[3].is_empty());
     }
 }

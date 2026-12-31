@@ -985,6 +985,81 @@ fn a_flyback_booster_comes_back_after_separation() {
     assert!(gs.launch_blocker(second).is_none());
 }
 
+/// The flyback fixture with a second booster like the first.
+fn shelve_twin_booster_rocket(gs: &mut GameState) -> crate::manufacturing::InventoryItemId {
+    let item = shelve_flyback_rocket(gs, Vec::new());
+    let design = &mut gs.player_company.rocket_projects[0].design;
+    let mut twin = design.stage_groups[0][0].clone();
+    twin.id = crate::stage::StageId(99);
+    design.stage_groups[0].push(twin);
+    crate::edl::fit_flyback(design, 10.0, "earth_surface", &gs.balance);
+    item
+}
+
+/// Two downrange boosters need a ship each, and the refusal counts them;
+/// with two, both come home, each with its own record, event, ship and
+/// place on the shelf.
+#[test]
+fn two_boosters_both_come_back() {
+    use crate::launch::LandingOutcome;
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_twin_booster_rocket(&mut gs);
+    gs.player_company.money = 1e9;
+    assert!(gs.launch_blocker(item).is_some_and(|w| w.contains("Its 2 downrange boosters") && w.contains("buy 2 more")), "{:?}", gs.launch_blocker(item));
+    gs.player_company.buy_recovery_ship(&gs.balance);
+    assert!(gs.launch_blocker(item).is_some_and(|w| w.contains("you have 1") && w.contains("buy 1 more")), "{:?}", gs.launch_blocker(item));
+    assert!(gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).is_none(), "refused a ship short");
+    gs.player_company.buy_recovery_ship(&gs.balance);
+    // Both owned, one still out: the day both are in.
+    let back = gs.date.add_days(5);
+    gs.player_company.recovery_ships[0].busy_until = Some(back);
+    assert!(gs.launch_blocker(item).is_some_and(|w| w.contains("1 free") && w.contains(&back.to_string())), "{:?}", gs.launch_blocker(item));
+    gs.player_company.recovery_ships[0].busy_until = None;
+    assert_eq!(gs.launch_blocker(item), None);
+
+    let (events, record) = gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
+    assert!(record.is_none(), "a clean ascent: {record:?}");
+    let landings = &gs.player_company.landing_history;
+    let names: Vec<&str> = landings.iter().map(|l| l.rocket_name.as_str()).collect();
+    assert_eq!(names, ["Shelf 1 booster 1", "Shelf 1 booster 2"]);
+    assert!(landings.iter().all(|l| l.outcome == LandingOutcome::Landed), "{landings:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })).count(), 2);
+    let mut shelf: Vec<_> = gs.player_company.manufacturing.inventory.stages.iter().map(|s| (s.group_index, s.stage_index, s.flights)).collect();
+    shelf.sort();
+    assert_eq!(shelf, [(0, 0, 1), (0, 1, 1)]);
+    let until = Some(gs.date.add_days(gs.balance.flyback.ship_turnaround_days));
+    assert!(gs.player_company.recovery_ships.iter().all(|s| s.busy_until == until));
+    // The review covers the way back once, however many flew it.
+    let reached = &gs.active_flights[0].events_reached;
+    assert_eq!(reached.iter().filter(|e| **e == crate::launch::FlightEvent::BoosterLanding).count(), 1);
+}
+
+/// A booster on its way back answers for its own engines only: a flaw
+/// on one booster's engine loses that one, and the other comes home.
+#[test]
+fn a_booster_is_lost_to_its_own_engine_alone() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::{simulate_launch, LandingOutcome};
+    use crate::manufacturing::StageEngineFlaws;
+    use rand::SeedableRng;
+    let mut gs = GameState::new("Test".into(), 1);
+    shelve_twin_booster_rocket(&mut gs);
+    let design = gs.player_company.rocket_projects[0].design.clone();
+    let source = crate::engine_project::EngineSource::PlayerDesign(gs.player_company.engine_projects[0].project_id);
+    for lost in [0, 1] {
+        let flaws = [StageEngineFlaws {
+            group_index: 0, stage_index: lost, source, engine_id: design.stage_groups[0][lost].engine.id, revision: 0,
+            flaws: vec![certain_flaw(1, FlawPhase::Landing, 0, FlawConsequence::StageLoss)],
+        }];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let sim = simulate_launch(&design, "leo", 10.0, &flaws, &[], &mut rng, &gs.balance);
+        assert_eq!(sim.booster_landings.len(), 2);
+        for b in &sim.booster_landings {
+            assert_eq!(matches!(b.outcome, LandingOutcome::Crashed { .. }), b.stage_index == lost, "{}: {:?}", b.label, b.outcome);
+        }
+    }
+}
+
 /// A booster flaw on the way back is rolled on the first group and can
 /// lose the booster alone: the record says so, nothing is shelved, and
 /// the launch is still a success. A reserve too small for the way back

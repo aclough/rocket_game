@@ -362,12 +362,14 @@ pub fn roll_event_flaws(
     rockets: &[FlawRef],
     on_pad: bool,
 ) -> FlawRoll {
-    roll_event_flaws_in(rng, design, event, engines, rockets, on_pad, None)
+    roll_event_flaws_in(rng, design, event, engines, rockets, on_pad, None, None)
 }
 
 /// `roll_event_flaws` on a landing: `landing` is the burn being flown,
 /// which arms the hoverslam flaws and scales them (25_2_EDL_CORE.md
-/// §5.1); `None` leaves them unarmed.
+/// §5.1); `None` leaves them unarmed. `alone` is a stage of the event's
+/// group flying by itself, a booster on its way back: only its engines
+/// roll, and whatever fires lands on it.
 #[allow(clippy::too_many_arguments)] // the plain roll plus the landing
 pub fn roll_event_flaws_in(
     rng: &mut StdRng,
@@ -377,6 +379,7 @@ pub fn roll_event_flaws_in(
     rockets: &[FlawRef],
     on_pad: bool,
     landing: Option<LandingRoll>,
+    alone: Option<usize>,
 ) -> FlawRoll {
     let mut roll = FlawRoll::default();
     let phase = event.phase();
@@ -390,7 +393,7 @@ pub fn roll_event_flaws_in(
     }
     let last_group = design.stage_groups.len() - 1;
 
-    for si in 0..stage_count {
+    for si in (0..stage_count).filter(|si| alone.is_none_or(|a| a == *si)) {
         let (engine_id, engine_count, engine_name) = {
             let stage = &design.stage_groups[gi][si];
             (stage.engine.id, stage.engine_count, stage.engine.name.clone())
@@ -429,7 +432,11 @@ pub fn roll_event_flaws_in(
         if rng.gen::<f64>() >= chance {
             continue;
         }
-        let si = if stage_count > 1 { rng.gen_range(0..stage_count) } else { 0 };
+        let si = match alone {
+            Some(si) => si,
+            None if stage_count > 1 => rng.gen_range(0..stage_count),
+            None => 0,
+        };
         let source = rocket_source(&design.stage_groups[gi][si].name);
         roll.activations.push(FlawActivation {
             flaw_description: flaw.description.clone(),
@@ -591,15 +598,21 @@ pub struct LaunchRecord {
     pub payload_kg: f64,
     pub outcome: LaunchOutcome,
     pub flaws_activated: Vec<FlawActivation>,
-    /// How the flyback booster's way back ended, when the first stage
-    /// had one (25_3_REUSE.md §2.3); its own `LandingRecord` is in the
-    /// landing history.
+    /// How each flyback booster's way back ended (25_3_REUSE.md §2.3);
+    /// their own `LandingRecord`s are in the landing history.
     #[serde(default)]
-    pub booster: Option<LandingOutcome>,
-    /// What that booster held back for its way home, kg
-    /// (25_4_FLIGHT_RESERVE.md §2.3).
-    #[serde(default)]
-    pub booster_reserve_kg: Option<f64>,
+    pub boosters: Vec<BoosterRecord>,
+}
+
+/// One flyback booster's line in a [`LaunchRecord`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoosterRecord {
+    /// "booster", or "booster 2" where several fly back.
+    pub label: String,
+    pub outcome: LandingOutcome,
+    /// What it held back for its way home, kg (25_4_FLIGHT_RESERVE.md
+    /// §2.3); `None` on a launch from before that was recorded.
+    pub reserve_kg: Option<f64>,
 }
 
 /// Record of a landing on a surface: how the entry, descent and
@@ -682,9 +695,9 @@ pub struct LaunchSimResult {
     /// Set when the launch was scrubbed: the flaw's words and the
     /// stand-down.
     pub scrub: Option<(String, u32)>,
-    /// The flyback booster's way back, when the first group had one and
-    /// separated (25_3_REUSE.md §2.3).
-    pub booster_landing: Option<BoosterLanding>,
+    /// Each flyback booster's way back, when the first group had any
+    /// and separated (25_3_REUSE.md §2.3).
+    pub booster_landings: Vec<BoosterLanding>,
 }
 
 /// How a flyback booster's way back went, resolved in the launch sim
@@ -693,6 +706,8 @@ pub struct LaunchSimResult {
 pub struct BoosterLanding {
     /// Which stage of the first group flew back.
     pub stage_index: usize,
+    /// What it is called (`RocketDesign::booster_label`).
+    pub label: String,
     pub mode: crate::stage::FlybackMode,
     /// The propellant held back for this manifest's way home, kg.
     pub reserve_kg: f64,
@@ -709,7 +724,7 @@ pub struct BoosterLanding {
 /// and landing rolling the first group's flaws, the hoverslam words
 /// armed by the booster's own touchdown. Discoveries go onto
 /// `engine_discoveries` / `rocket_discoveries`; the events reached are
-/// appended for the flight review.
+/// appended for the flight review, once however many boosters reach them.
 #[allow(clippy::too_many_arguments)]
 fn fly_booster_back(
     rng: &mut StdRng, design: &RocketDesign, stage_index: usize, payload_kg: f64, from: &str,
@@ -720,6 +735,7 @@ fn fly_booster_back(
     let stage = design.stage_groups.first()?.get(stage_index)?;
     let flyback = stage.flyback()?.clone();
     let surface = crate::location::DELTA_V_MAP.surface_properties(from)?;
+    let label = design.booster_label(stage_index);
     let mut activations: Vec<FlawActivation> = Vec::new();
     let mut outcome = LandingOutcome::Landed;
 
@@ -737,9 +753,11 @@ fn fly_booster_back(
         // (`flown_for`), so this is the one case it could not
         // solve: not even the whole tank brings the booster home
         // from where this manifest stages it. Expended.
-        events_reached.push(FlightEvent::BoosterEntry);
+        if !events_reached.contains(&FlightEvent::BoosterEntry) {
+            events_reached.push(FlightEvent::BoosterEntry);
+        }
         return Some(BoosterLanding {
-            stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg,
+            stage_index, label, mode: flyback.mode, reserve_kg: flyback.reserve_kg,
             outcome: LandingOutcome::Crashed { reason: format!(
                 "no way back from this manifest: the way back from {:.1} km/s needs {:.0} m/s, the whole tank holds {:.0}",
                 budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
@@ -757,12 +775,14 @@ fn fly_booster_back(
 
     let mut booster = design.clone();
     for event in BOOSTER_EVENTS {
-        events_reached.push(event);
+        if !events_reached.contains(&event) {
+            events_reached.push(event);
+        }
         if event == FlightEvent::BoosterDescent && !verdict.can_land() {
             outcome = LandingOutcome::Crashed { reason: verdict.summary() };
             break;
         }
-        let roll = roll_event_flaws_in(rng, &mut booster, event, engines, rockets, false, landing_roll);
+        let roll = roll_event_flaws_in(rng, &mut booster, event, engines, rockets, false, landing_roll, Some(stage_index));
         for (owner, _, id) in roll.discoveries {
             match owner {
                 FlawOwner::Engine { source, .. } => engine_discoveries.push((source, id)),
@@ -789,7 +809,7 @@ fn fly_booster_back(
             }
         }
     }
-    Some(BoosterLanding { stage_index, mode: flyback.mode, reserve_kg: flyback.reserve_kg, outcome, flaws_activated: activations })
+    Some(BoosterLanding { stage_index, label, mode: flyback.mode, reserve_kg: flyback.reserve_kg, outcome, flaws_activated: activations })
 }
 
 /// Simulate a launch. This does not modify any state — it returns a result
@@ -858,9 +878,7 @@ pub fn simulate_launch_mission(
     let mut scrub: Option<(String, u32)> = None;
     let mut extra_draw_w = 0.0;
 
-    let mut booster_landing: Option<BoosterLanding> = None;
-    let flyback_stage = design.stage_groups.first()
-        .and_then(|g| g.iter().position(|s| s.flyback().is_some()));
+    let mut booster_landings: Vec<BoosterLanding> = Vec::new();
     for event in ascent_events(&groups, ambient > 0.0) {
         events_reached.push(event);
         let roll = roll_event_flaws(rng, &mut degraded, event, &engines, &rockets, true);
@@ -880,14 +898,14 @@ pub fn simulate_launch_mission(
             scrub = roll.scrub;
             break;
         }
-        // The first stage has done its part: a flyback booster flies
+        // The first stage has done its part: each flyback booster flies
         // its own way back now, while the rest goes on (25_3 §2.3).
         if event == (FlightEvent::Separation { group: 0 }) {
-            if let Some(si) = flyback_stage {
-                booster_landing = fly_booster_back(
+            for si in design.flyback_boosters() {
+                booster_landings.extend(fly_booster_back(
                     rng, &degraded, si, payload_kg, from, &engines, &rockets,
                     &mut engine_discoveries, &mut rocket_flaw_discoveries, &mut events_reached, bal,
-                );
+                ));
             }
         }
         // Flow separation: the first group fires into pad pressure.
@@ -955,7 +973,7 @@ pub fn simulate_launch_mission(
         extra_draw_w,
         nominal_legs: route.map_or_else(Vec::new, |r| r.legs),
         scrub,
-        booster_landing,
+        booster_landings,
     }
 }
 
@@ -1559,7 +1577,7 @@ mod tests {
             for seed in 0..200u64 {
                 let mut rng = StdRng::seed_from_u64(seed);
                 let mut d = design.clone();
-                let roll = roll_event_flaws_in(&mut rng, &mut d, FlightEvent::Landing, &[], &rockets, false, landing);
+                let roll = roll_event_flaws_in(&mut rng, &mut d, FlightEvent::Landing, &[], &rockets, false, landing, None);
                 s += roll.activations.iter().filter(|a| a.flaw_description == "rocket flaw 1").count();
                 h += roll.activations.iter().filter(|a| a.flaw_description == "rocket flaw 2").count();
             }

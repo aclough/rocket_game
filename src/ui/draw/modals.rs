@@ -785,13 +785,15 @@ pub(super) fn draw_modal(frame: &mut Frame, app: &App, area: Rect) {
             if record.payload_kg > 0.0 {
                 lines.push(Line::from(format!("  Payload: {}", format_mass(record.payload_kg))));
             }
-            if let Some(b) = &record.booster {
+            for b in &record.boosters {
                 use crate::launch::LandingOutcome;
-                let (text, color) = match b {
-                    LandingOutcome::Landed => (format!("  Booster: landed and recovered{}",
-                        record.booster_reserve_kg.map_or(String::new(), |kg| format!(" (reserve {:.1} t)", kg / 1000.0))), Color::Green),
-                    LandingOutcome::HardLanding { reason } => (format!("  Booster: hard landing — {reason}; recovered, damaged"), Color::Yellow),
-                    LandingOutcome::Crashed { reason } => (format!("  Booster lost: {reason}"), Color::Red),
+                let mut label = b.label.clone();
+                label[..1].make_ascii_uppercase();
+                let (text, color) = match &b.outcome {
+                    LandingOutcome::Landed => (format!("  {label}: landed and recovered{}",
+                        b.reserve_kg.map_or(String::new(), |kg| format!(" (reserve {:.1} t)", kg / 1000.0))), Color::Green),
+                    LandingOutcome::HardLanding { reason } => (format!("  {label}: hard landing — {reason}; recovered, damaged"), Color::Yellow),
+                    LandingOutcome::Crashed { reason } => (format!("  {label} lost: {reason}"), Color::Red),
                 };
                 lines.push(Line::from(Span::styled(text, Style::default().fg(color))));
             }

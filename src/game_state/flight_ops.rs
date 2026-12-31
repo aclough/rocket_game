@@ -244,7 +244,7 @@ impl GameState {
                 rocket_name: rocket_name.clone(), reason: reason.clone(), delay_days: *delay_days,
             });
             let record = LaunchRecord {
-                booster: None, booster_reserve_kg: None,
+                boosters: Vec::new(),
                 launch_date: self.date,
                 rocket_name,
                 contract_id: None,
@@ -265,10 +265,12 @@ impl GameState {
         // Flight heritage: every player engine design on this rocket has
         // flown once more, whatever the outcome (21_ENGINES.md step 7).
         self.credit_engine_flights(inv_rocket.rocket_project_id);
-        // The flyback booster's way back (25_3_REUSE.md §2.3–2.4):
+        // Each flyback booster's way back (25_3_REUSE.md §2.3–2.4):
         // recorded, and the stage back on the shelf if it landed.
-        let booster_outcome = sim.booster_landing.as_ref().map(|b| b.outcome.clone());
-        if let Some(b) = &sim.booster_landing {
+        let boosters: Vec<launch::BoosterRecord> = sim.booster_landings.iter()
+            .map(|b| launch::BoosterRecord { label: b.label.clone(), outcome: b.outcome.clone(), reserve_kg: Some(b.reserve_kg) })
+            .collect();
+        for b in &sim.booster_landings {
             self.booster_came_back(&inv_rocket, &rp_design_for_review, b, &mut events);
         }
         // A vehicle lost on the way up is still a flight: review it now.
@@ -318,7 +320,7 @@ impl GameState {
             self.emit(&mut events, evt);
 
             let record = LaunchRecord {
-                booster: booster_outcome, booster_reserve_kg: sim.booster_landing.as_ref().map(|b| b.reserve_kg),
+                boosters,
                 launch_date: self.date,
                 rocket_name: inv_rocket.rocket_name,
                 contract_id: contract_id_for_record,
@@ -521,7 +523,7 @@ impl GameState {
                         continue;
                     }
                     self.player_company.launch_history.push(LaunchRecord {
-                        booster: None, booster_reserve_kg: None,
+                        boosters: Vec::new(),
                         launch_date: flight.launch_date,
                         rocket_name: flight.rocket_name.clone(),
                         contract_id: manifest.first().copied(),
@@ -745,7 +747,7 @@ impl GameState {
         let (flight_rocket_flaws, flight_engine_flaws) = (flight.rocket_flaws, flight.stage_engine_flaws);
 
         let record = LaunchRecord {
-            booster: None, booster_reserve_kg: None,
+            boosters: Vec::new(),
             launch_date: flight.launch_date,
             rocket_name: rocket_name.clone(),
             contract_id: contract_id_for_record,
@@ -1469,7 +1471,7 @@ fn roll_arrival_event_in(
     flight.events_reached.push(event);
     let rockets = launch::rocket_flaw_table(flight.rocket_project_id, &flight.rocket_flaws);
     let engines = launch::engine_flaw_table_from(&flight.stage_engine_flaws);
-    let roll = launch::roll_event_flaws_in(rng, &mut flight.design, event, &engines, &rockets, false, landing);
+    let roll = launch::roll_event_flaws_in(rng, &mut flight.design, event, &engines, &rockets, false, landing, None);
     flight.rocket.extra_draw_w += roll.extra_draw_w;
     flight.flaws_activated.extend(roll.activations.iter().cloned());
     push_activation_events(events, &flight.rocket_name, &roll);
@@ -1824,18 +1826,27 @@ impl GameState {
     pub fn launch_blocker(&self, rocket_item_id: crate::manufacturing::InventoryItemId) -> Option<String> {
         let inv = self.player_company.manufacturing.inventory.rockets.iter().find(|r| r.item_id == rocket_item_id)?;
         let rp = self.player_company.rocket_projects.iter().find(|rp| rp.project_id == inv.rocket_project_id)?;
-        let downrange = rp.design.stage_groups.first().into_iter().flatten()
-            .any(|s| s.flyback().is_some_and(|f| f.mode == crate::stage::FlybackMode::Downrange));
-        if !downrange || self.player_company.free_recovery_ship(self.date).is_some() {
+        let needed = rp.design.stage_groups.first().into_iter().flatten()
+            .filter(|s| s.flyback().is_some_and(|f| f.mode == crate::stage::FlybackMode::Downrange))
+            .count();
+        // A ship takes one booster (25_3_REUSE.md §2.3).
+        let ships = &self.player_company.recovery_ships;
+        let free = ships.iter().filter(|s| s.is_free(self.date)).count();
+        if free >= needed {
             return None;
         }
-        Some(match self.player_company.next_recovery_ship_free() {
-            Some(day) => format!("No recovery ship free for the booster's downrange landing — the next is back on {day}"),
-            None => "No recovery ship for the booster's downrange landing — buy one on the Manufacturing tab".to_string(),
+        Some(match (self.player_company.recovery_ships_free_on(needed, self.date), needed) {
+            (Some(day), 1) => format!("No recovery ship free for the booster's downrange landing — the next is back on {day}"),
+            (None, 1) => "No recovery ship for the booster's downrange landing — buy one on the Manufacturing tab".to_string(),
+            (Some(day), _) => format!("Its {needed} downrange boosters need a recovery ship each, {free} free — {needed} are free on {day}"),
+            (None, _) => format!(
+                "Its {needed} downrange boosters need a recovery ship each, you have {} — buy {} more on the Manufacturing tab",
+                ships.len(), needed - ships.len(),
+            ),
         })
     }
 
-    /// The flyback booster's way back is over (25_3_REUSE.md §2.4): the
+    /// A flyback booster's way back is over (25_3_REUSE.md §2.4): the
     /// landing record and its event, the ship busy for its turnaround,
     /// and the stage back on the shelf — flown, or damaged — when it
     /// came down in one piece. A crash leaves nothing to refurbish.
@@ -1846,7 +1857,7 @@ impl GameState {
         if design.stage_groups.first().is_none_or(|g| landing.stage_index >= g.len()) {
             return;
         }
-        let name = format!("{} booster", inv_rocket.rocket_name);
+        let name = format!("{} {}", inv_rocket.rocket_name, landing.label);
         self.player_company.landing_history.push(LandingRecord {
             date: self.date, rocket_name: name.clone(), contract_id: None,
             destination: "earth_surface".to_string(), payload_kg: 0.0,

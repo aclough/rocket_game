@@ -313,8 +313,13 @@ impl Company {
         self.recovery_ships.iter().position(|s| s.is_free(today))
     }
 
-    /// The day the soonest ship comes free, when none is free today.
-    pub fn next_recovery_ship_free(&self) -> Option<GameDate> {
-        self.recovery_ships.iter().filter_map(|s| s.busy_until).min()
+    /// The first day `count` ships are free together, today at the
+    /// soonest; `None` when the company has fewer.
+    pub fn recovery_ships_free_on(&self, count: usize, today: GameDate) -> Option<GameDate> {
+        let mut days: Vec<GameDate> = self.recovery_ships.iter()
+            .map(|s| s.busy_until.map_or(today, |d| d.max(today)))
+            .collect();
+        days.sort();
+        days.get(count.checked_sub(1)?).copied()
     }
 }

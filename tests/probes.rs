@@ -1645,7 +1645,7 @@ mod edl_bots {
                 game.advance_day();
             }
             let boosters: Vec<_> = game.player_company.landing_history.iter()
-                .filter(|r| r.rocket_name.ends_with("booster"))
+                .filter(|r| r.rocket_name.contains(" booster"))
                 .collect();
             println!("── seed {seed}: {} flybacks", boosters.len());
             for (i, r) in boosters.iter().enumerate() {

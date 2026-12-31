@@ -325,6 +325,24 @@ impl RocketDesign {
         }
     }
 
+    /// The first group's stages that fly back, by index.
+    pub fn flyback_boosters(&self) -> Vec<usize> {
+        self.stage_groups.first().into_iter().flatten().enumerate()
+            .filter(|(_, s)| s.flyback().is_some())
+            .map(|(si, _)| si)
+            .collect()
+    }
+
+    /// What the flyback booster at `si` is called: numbered where
+    /// several fly back.
+    pub fn booster_label(&self, si: usize) -> String {
+        let boosters = self.flyback_boosters();
+        match boosters.iter().position(|&b| b == si) {
+            Some(i) if boosters.len() > 1 => format!("booster {}", i + 1),
+            _ => "booster".to_string(),
+        }
+    }
+
     /// Create a Rocket instance from this design at a given location with a payload.
     pub fn instantiate(&self, rocket_id: RocketId, payload_mass_kg: f64) -> Rocket {
         let stage_states = self.stage_groups.iter()

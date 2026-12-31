@@ -375,65 +375,126 @@ pub fn flyback_budget_at(
 /// cannot hold its reserve even with the whole tank keeps the budget
 /// (so the editor can say why) and a reserve of all its propellant.
 /// Nothing happens to a design without a flyback stage.
+///
+/// Several boosters are fitted in turn until none moves: what one holds
+/// back is weight on, and burn time off, the climb the others leave.
 pub fn fit_flyback(design: &mut RocketDesign, payload_kg: f64, from: &str, bal: &crate::balance_config::BalanceConfig) {
-    let Some(first) = design.stage_groups.first() else { return };
-    let flyback: Vec<(usize, crate::stage::FlybackMode)> = first.iter().enumerate()
-        .filter_map(|(si, s)| s.flyback().map(|f| (si, f.mode)))
-        .collect();
-    if flyback.is_empty() {
+    let boosters = design.flyback_boosters();
+    let Some(surface) = crate::location::DELTA_V_MAP.surface_properties(from) else { return };
+    if let [only] = boosters[..] {
+        fit_booster(design, only, payload_kg, from, surface, 0.0, bal);
         return;
     }
-    let Some(surface) = crate::location::DELTA_V_MAP.surface_properties(from) else { return };
-    let fb = &bal.flyback;
-    for (si, mode) in flyback {
-        let tank = design.stage_groups[0][si].propellant_mass_kg;
-        // The way back priced with `reserve` held back, and how far the
-        // reserve it needs sits above what is held (the crossing is 0).
-        let price = |design: &mut RocketDesign, reserve: f64| -> (crate::stage::FlybackBudget, f64) {
-            if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
-                f.reserve_kg = reserve;
+    // From nothing held, so a fit does not depend on the one before.
+    for &si in &boosters {
+        set_flyback_reserve(design, si, 0.0);
+    }
+    for sweep in 0..FIT_SWEEPS {
+        let mut moved = false;
+        for &si in &boosters {
+            let held = design.stage_groups[0][si].flyback_reserve_kg();
+            let tank = design.stage_groups[0][si].propellant_mass_kg;
+            let needed = price_flyback(design, si, held, payload_kg, from, surface, bal).reserve_kg;
+            // Enough, and not much too much: leave it be.
+            if needed <= held && held - needed <= FIT_SLACK * tank && sweep > 0 {
+                continue;
             }
-            let state = crate::rocket::first_group_separation(design, si, payload_kg, from);
-            let stage = &design.stage_groups[0][si];
-            let b = flyback_budget_at(stage, mode, &state, from, surface, reserve, &bal.edl, fb, &bal.bodies);
-            let excess = if b.reserve_kg.is_finite() { b.reserve_kg - reserve } else { f64::INFINITY };
-            (b, excess)
-        };
-        let (mut budget, excess_at_full) = price(design, tank);
-        let reserve = if excess_at_full >= 0.0 {
-            // Even the whole tank is not enough: no way back.
-            tank
-        } else {
-            let (b0, excess_at_zero) = price(design, 0.0);
-            if excess_at_zero <= 0.0 {
-                budget = b0;
-                b0.reserve_kg.max(0.0)
-            } else {
-                let (mut lo, mut hi) = (0.0_f64, tank);
-                for _ in 0..fb.max_iterations.max(1) {
-                    let mid = 0.5 * (lo + hi);
-                    let (_, excess) = price(design, mid);
-                    if excess > 0.0 { lo = mid } else { hi = mid }
-                    if hi - lo <= 0.005 * tank.max(1.0) {
-                        break;
-                    }
-                }
-                // `hi` holds at least what its own budget asks, so the
-                // booster is never short by design.
-                let (b, _) = price(design, hi);
-                budget = b;
-                hi
-            }
-        };
-        // The figures the editor reads: what is held, and whether the
-        // stage still flies with it held.
-        budget.reserve_kg = reserve;
-        budget.fits = reserve < tank && budget.staging_speed_m_s > 0.0;
-        if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
-            f.reserve_kg = reserve;
-            f.budget = Some(budget);
+            // Late on, only ever more: two that keep trading a little
+            // settle on the side that brings both home.
+            let floor = if sweep >= FIT_SWEEPS / 2 { held } else { 0.0 };
+            fit_booster(design, si, payload_kg, from, surface, floor, bal);
+            moved |= design.stage_groups[0][si].flyback_reserve_kg() != held;
+        }
+        if !moved {
+            break;
         }
     }
+    // The figures the editor reads, now that every reserve is final.
+    for &si in &boosters {
+        let held = design.stage_groups[0][si].flyback_reserve_kg();
+        let budget = price_flyback(design, si, held, payload_kg, from, surface, bal);
+        note_flyback(design, si, held, budget);
+    }
+}
+
+/// Rounds of fitting several boosters around each other; they settle in
+/// two or three.
+const FIT_SWEEPS: usize = 12;
+/// Holding this share of the tank more than the way back needs is close
+/// enough to leave alone.
+const FIT_SLACK: f64 = 0.01;
+
+fn set_flyback_reserve(design: &mut RocketDesign, si: usize, reserve: f64) {
+    if let Some(f) = design.stage_groups[0][si].landing.as_mut().and_then(|b| b.flyback.as_mut()) {
+        f.reserve_kg = reserve;
+    }
+}
+
+/// The way back of the booster at `si` priced with `reserve` held back.
+fn price_flyback(
+    design: &mut RocketDesign, si: usize, reserve: f64, payload_kg: f64,
+    from: &str, surface: &crate::location::SurfaceProperties, bal: &crate::balance_config::BalanceConfig,
+) -> crate::stage::FlybackBudget {
+    set_flyback_reserve(design, si, reserve);
+    let state = crate::rocket::first_group_separation(design, si, payload_kg, from);
+    let stage = &design.stage_groups[0][si];
+    let mode = stage.flyback().map_or(crate::stage::FlybackMode::Downrange, |f| f.mode);
+    flyback_budget_at(stage, mode, &state, from, surface, reserve, &bal.edl, &bal.flyback, &bal.bodies)
+}
+
+/// Write a booster's reserve and the figures the editor reads: what is
+/// held, and whether the stage still flies with it held.
+fn note_flyback(design: &mut RocketDesign, si: usize, reserve: f64, mut budget: crate::stage::FlybackBudget) {
+    let stage = &mut design.stage_groups[0][si];
+    budget.reserve_kg = reserve;
+    budget.fits = reserve < stage.propellant_mass_kg && budget.staging_speed_m_s > 0.0;
+    if let Some(f) = stage.landing.as_mut().and_then(|b| b.flyback.as_mut()) {
+        f.reserve_kg = reserve;
+        f.budget = Some(budget);
+    }
+}
+
+/// Solve the reserve of the booster at `si`, the others as they are,
+/// for at least `floor_kg`.
+fn fit_booster(
+    design: &mut RocketDesign, si: usize, payload_kg: f64, from: &str,
+    surface: &crate::location::SurfaceProperties, floor_kg: f64, bal: &crate::balance_config::BalanceConfig,
+) {
+    let tank = design.stage_groups[0][si].propellant_mass_kg;
+    // How far the reserve the way back needs sits above what is held
+    // (the crossing is 0).
+    let price = |design: &mut RocketDesign, reserve: f64| -> (crate::stage::FlybackBudget, f64) {
+        let b = price_flyback(design, si, reserve, payload_kg, from, surface, bal);
+        let excess = if b.reserve_kg.is_finite() { b.reserve_kg - reserve } else { f64::INFINITY };
+        (b, excess)
+    };
+    let (mut budget, excess_at_full) = price(design, tank);
+    let reserve = if excess_at_full >= 0.0 {
+        // Even the whole tank is not enough: no way back.
+        tank
+    } else {
+        let (b0, excess_at_floor) = price(design, floor_kg);
+        if excess_at_floor <= 0.0 {
+            budget = b0;
+            b0.reserve_kg.max(floor_kg)
+        } else {
+            let (mut lo, mut hi) = (floor_kg, tank);
+            for _ in 0..bal.flyback.max_iterations.max(1) {
+                let mid = 0.5 * (lo + hi);
+                let (_, excess) = price(design, mid);
+                if excess > 0.0 { lo = mid } else { hi = mid }
+                if hi - lo <= 0.005 * tank.max(1.0) {
+                    break;
+                }
+            }
+            // `hi` holds at least what its own budget asks, so the
+            // booster is never short by design.
+            let (b, _) = price(design, hi);
+            budget = b;
+            hi
+        }
+    };
+    note_flyback(design, si, reserve, budget);
 }
 
 /// The design as a flight with `payload_kg` aboard flies it
@@ -683,6 +744,52 @@ mod tests {
 
             // The core is the last to go, so its separation is the group's.
             assert_eq!(first_group_separation(&d, 0, 5_000.0, "earth_surface"), core_out);
+        }
+    }
+
+    /// Boosters that share a climb are fitted around each other: every
+    /// one holds what its way back needs with the others' reserves as
+    /// they ended up, whatever the mix, and a second fit moves nothing.
+    #[test]
+    fn several_boosters_are_fitted_around_each_other() {
+        use crate::stage::{Flyback, FlybackMode::{self, *}, LandingBurn, Legs, Stage, StageId};
+        use crate::test_util::kerolox_engine;
+        let bal = crate::balance_config::BalanceConfig::default();
+        let stage = |id: u64, engines: u32, propellant: f64, mode: Option<FlybackMode>| Stage {
+            id: StageId(id), name: format!("S{id}"), engine: kerolox_engine(id, 914_000.0, 470.0, 311.0), engine_count: engines,
+            propellant_mass_kg: propellant, structural_mass_kg: 0.05 * propellant, fairing: None,
+            material: crate::structure::StructuralMaterial::Aluminium, power_sources: Vec::new(),
+            landing: mode.map(|mode| LandingBurn {
+                engines: 1, on: LocationId::of("earth_surface"), flyback: Some(Flyback { mode, reserve_kg: 0.0, budget: None }),
+            }),
+            heat_shield: None, legs: mode.map(|_| Legs { mass_kg: 400.0 }), recovery: None,
+            docking_port: None, refinements: Default::default(), landings: 0,
+        };
+        let surface = crate::location::DELTA_V_MAP.surface_properties("earth_surface").unwrap();
+        for (core, a, b) in [
+            (None, (150_000.0, Downrange), (150_000.0, Downrange)),
+            (None, (150_000.0, ReturnToSite), (150_000.0, ReturnToSite)),
+            (None, (150_000.0, Downrange), (90_000.0, ReturnToSite)),
+            (Some(Downrange), (150_000.0, ReturnToSite), (150_000.0, ReturnToSite)),
+        ] {
+            let mut d = RocketDesign { id: crate::rocket::RocketDesignId(1), name: "Heavy".into(), stage_groups: vec![
+                vec![stage(1, 5, 300_000.0, core), stage(2, 5, a.0, Some(a.1)), stage(3, 5, b.0, Some(b.1))],
+                vec![stage(4, 1, 60_000.0, None)],
+            ] };
+            fit_flyback(&mut d, 5_000.0, "earth_surface", &bal);
+            let held: Vec<f64> = d.stage_groups[0].iter().map(|s| s.flyback_reserve_kg()).collect();
+            for si in d.flyback_boosters() {
+                let needs = price_flyback(&mut d, si, held[si], 5_000.0, "earth_surface", surface, &bal).reserve_kg;
+                let tank = d.stage_groups[0][si].propellant_mass_kg;
+                assert!(needs <= held[si], "{core:?} {a:?} {b:?}: stage {si} holds {:.0} of the {needs:.0} it needs", held[si]);
+                assert!(held[si] - needs < 0.02 * tank, "{core:?} {a:?} {b:?}: stage {si} holds {:.0} for {needs:.0}", held[si]);
+                assert!(d.stage_groups[0][si].flyback().unwrap().budget.unwrap().fits);
+            }
+            if a == b {
+                assert!((held[1] - held[2]).abs() <= 0.02 * a.0, "twins hold alike: {held:?}");
+            }
+            fit_flyback(&mut d, 5_000.0, "earth_surface", &bal);
+            assert_eq!(held, d.stage_groups[0].iter().map(|s| s.flyback_reserve_kg()).collect::<Vec<_>>(), "a fixed point");
         }
     }
 
