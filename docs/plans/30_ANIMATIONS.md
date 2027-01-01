@@ -369,9 +369,27 @@ circle none, and a ring of light shows them latching on.
 - There is no popup and the game does not stop, as with a booster home safe.
 - What is already docked to either craft is not drawn.
 
+**Step 5, burns in space and payload deploy.** Burns reuse the view alongside
+the rocket from step 2, over the world being left; deploys are in
+`src/ui/draw/deploy.rs`. Both take 4 seconds, and are not shown once routine.
+
+- **A burn** is shown when stages first fire on a flight after its launch. Off a
+  surface the vehicle lifts away from it, and a stage dropped there is left
+  standing. One that strands the flight or falls short says so.
+- **A stage let go to save power** is shown as one too: it is a separation and
+  can go wrong like any other.
+- **A deploy** shows each thing let go: satellites unfold their panels, vehicles
+  drift off, and on a surface each is let down beside the lander. A lost payload
+  tumbles away. With nothing aboard to let go there is nothing to show.
+- A mission's delivery is shown where the script makes it.
+- **A vehicle with a dead engine is drawn at the size it was built.** The game
+  empties such a stage, and its size comes from its tanks, so landings and
+  dockings drew it as a speck.
+- The simulated companies come out exactly as before.
+
 ## 11. Afterwards
 
-Not part of this plan; to take up once the steps above are done.
+Not part of this plan; to take up next, and in `TODO.txt`.
 
 - **Landers that look like landers.**
 

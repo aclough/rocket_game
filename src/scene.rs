@@ -6,10 +6,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance_config::{AnimationConfig, BodiesConfig};
+use crate::flaw::FlawConsequence;
 use crate::rocket::{Rocket, RocketDesign};
 use crate::launch::{
     BoosterLanding, FlawActivation, FlightEvent, LandingOutcome, LandingRecord, LaunchOutcome, LaunchRecord, LaunchSimResult,
 };
+use crate::flight::Payload;
 use crate::location::LocationId;
 use crate::stage::{FlybackMode, Stage};
 
@@ -135,15 +137,52 @@ impl Stack {
     }
 
     /// What of a flight is still in one piece: the groups with a stage
-    /// attached, its fairing long gone.
+    /// attached, its fairing long gone. One that is not there is left
+    /// empty, so that a flight event's group still finds its own.
     pub fn in_flight(design: &RocketDesign, rocket: &Rocket, bodies: &BodiesConfig) -> Stack {
         let mut stack = Stack { nose_m: None, ..Stack::of(design, bodies) };
-        let mut gi = 0;
-        stack.groups.retain(|_| {
-            gi += 1;
-            rocket.attached_stages_in(design, gi - 1).next().is_some()
-        });
+        for (gi, group) in stack.groups.iter_mut().enumerate() {
+            if rocket.attached_stages_in(design, gi).next().is_none() {
+                group.clear();
+            }
+        }
         stack
+    }
+
+    /// Give a stage that broke down its size back, from the design it was
+    /// built to: with its last engine it loses its tanks
+    /// (`Stage::disable`), which is where its size comes from.
+    pub fn sized_as(&mut self, built: &RocketDesign, bodies: &BodiesConfig) {
+        for (shapes, stages) in self.groups.iter_mut().zip(&built.stage_groups) {
+            for (si, (shape, stage)) in shapes.iter_mut().zip(stages).enumerate() {
+                if shape.engines == 0 && stage.engine_count > 0 {
+                    *shape = StageShape { engines: 0, ..StageShape::of(stage, si > 0, bodies) };
+                }
+            }
+        }
+    }
+}
+
+/// What a satellite packs into, kg per cubic metre, to draw it by.
+const PACKED_KG_M3: f64 = 150.0;
+
+/// Something a vehicle lets go of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parcel {
+    pub stack: Stack,
+    /// Has solar panels to unfold: a satellite, and not a vehicle.
+    pub panels: bool,
+}
+
+impl Parcel {
+    /// `None` for a payload that weighs nothing.
+    pub fn of(payload: &Payload, bodies: &BodiesConfig) -> Option<Parcel> {
+        if let Payload::Spacecraft { design, rocket, .. } = payload {
+            return Some(Parcel { stack: Stack::in_flight(design, rocket, bodies), panels: false });
+        }
+        let side = (payload.mass_kg() / PACKED_KG_M3).cbrt();
+        let body = StageShape { diameter_m: side, length_m: side * 1.3, engines: 0, pointed: false };
+        (side > 0.0).then(|| Parcel { stack: Stack { groups: vec![vec![body]], nose_m: None }, panels: true })
     }
 }
 
@@ -189,6 +228,9 @@ pub enum SceneKind {
     BoosterReturn(WayDown),
     /// Onto a craft of this shape, waiting at a place.
     Docking { target: Stack, at: LocationId },
+    /// Stages that first fire on a later leg, or one let go on the way.
+    Burn { from: LocationId },
+    Deploy { parcels: Vec<Parcel>, at: LocationId },
 }
 
 /// What a docking looks like. All of it is the one `Rendezvous` event,
@@ -306,6 +348,50 @@ impl Scene {
         }
     }
 
+    /// The events `planned` of a burn from `from`, got as far as
+    /// `reached`; `lost` is what destroyed the vehicle.
+    pub fn burn(
+        (vehicle, stack): (&str, Stack), (from, to): (LocationId, &str),
+        planned: &[FlightEvent], reached: &[FlightEvent], fired: &[FlawActivation], lost: Option<&str>,
+    ) -> Scene {
+        let fires = planned.iter().any(|e| matches!(e, FlightEvent::Burn { .. }));
+        Scene {
+            kind: SceneKind::Burn { from },
+            vehicle: vehicle.to_string(),
+            destination: crate::contract::destination_display_name(to).to_string(),
+            stack,
+            steps: steps_of(reached.iter().copied(), fired),
+            unreached: planned[reached.len()..].to_vec(),
+            ending: match lost {
+                Some(why) => SceneEnding::Lost(why.to_string()),
+                None => SceneEnding::Good(if fires { "Burn complete" } else { "Stage let go" }.to_string()),
+            },
+            full: true,
+            record: None,
+        }
+    }
+
+    /// `parcels` let go at a place.
+    pub fn deploy((vehicle, stack): (&str, Stack), parcels: Vec<Parcel>, at: LocationId, fired: &[FlawActivation]) -> Scene {
+        let lost = fired.iter().find(|a| matches!(a.consequence, FlawConsequence::PayloadLoss));
+        Scene {
+            kind: SceneKind::Deploy { parcels, at },
+            vehicle: vehicle.to_string(),
+            destination: crate::contract::destination_display_name(at.name()).to_string(),
+            stack,
+            steps: vec![SceneStep {
+                event: FlightEvent::PayloadDeploy, name: FlightEvent::PayloadDeploy.word(), faults: fired.to_vec(),
+            }],
+            unreached: Vec::new(),
+            ending: match lost {
+                Some(a) => SceneEnding::Lost(a.flaw_description.clone()),
+                None => SceneEnding::Good(if at.surface().is_some() { "Payload set down" } else { "Payload released" }.to_string()),
+            },
+            full: true,
+            record: None,
+        }
+    }
+
     /// Whether anything went wrong.
     pub fn trouble(&self) -> bool {
         !self.ending.is_good() || self.steps.iter().any(|s| !s.faults.is_empty())
@@ -356,6 +442,7 @@ impl Timeline {
             SceneKind::Launch => (cfg.launch_full_s, cfg.launch_routine_s, COUNTDOWN_SHARE),
             SceneKind::Landing(_) | SceneKind::BoosterReturn(_) => (cfg.landing_full_s, cfg.landing_routine_s, 0.0),
             SceneKind::Docking { .. } => (cfg.docking_full_s, cfg.docking_routine_s, 0.0),
+            SceneKind::Burn { .. } | SceneKind::Deploy { .. } => (cfg.in_space_s, cfg.in_space_s, 0.0),
         };
         let (total, ending) = if scene.full { (full, cfg.ending_s) } else { (routine, cfg.ending_s * routine / full) };
         // Shared among all it would have taken, so that one cut short
@@ -403,7 +490,6 @@ impl Timeline {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::flaw::FlawConsequence;
 
     fn events() -> Vec<FlightEvent> {
         crate::launch::ascent_events(&[0, 1], true)
@@ -492,6 +578,33 @@ pub(crate) mod tests {
             nose_m: None,
         };
         Scene::docking(("LEM 1", lem), ("CSM 1", ship), LocationId::of(at), &fired, full)
+    }
+
+    /// A burn from `from` of a craft whose first stage may be spent and
+    /// still on it, that got through `reached` events.
+    pub(crate) fn burn(from: &str, spent: bool, reached: usize, faulty: bool, lost: Option<&str>) -> Scene {
+        let planned = crate::launch::ascent_events(&[usize::from(spent)], false);
+        let reached = &planned[..reached.min(planned.len())];
+        let mut fired = scene(1, &[0], SceneEnding::Good(String::new()), true).steps.remove(0).faults;
+        fired[0].event = reached.last().copied();
+        let stack = Stack { groups: vec![vec![shape(2.4, 1)], if spent { vec![shape(1.6, 1)] } else { Vec::new() }], nose_m: None };
+        Scene::burn(("Tug 1", stack), (LocationId::of(from), "lunar_orbit"), &planned, reached, if faulty { &fired } else { &[] }, lost)
+    }
+
+    /// A satellite, a second if `two`, and a lander let go at `at`.
+    pub(crate) fn deploy(at: &str, two: bool, loses: bool) -> Scene {
+        let bodies = BodiesConfig::default();
+        let sat = |kg| Parcel::of(&Payload::TestMass { mass_kg: kg }, &bodies).unwrap();
+        let mut parcels = vec![sat(900.0)];
+        if two {
+            parcels.insert(0, Parcel { stack: Stack { groups: vec![vec![shape(0.8, 1)]], nose_m: None }, panels: false });
+            parcels.push(sat(300.0));
+        }
+        let fired = [FlawActivation {
+            flaw_description: "Clamp band hangs up".into(), consequence: FlawConsequence::PayloadLoss,
+            source: "Rocket Tug S1".into(), event: Some(FlightEvent::PayloadDeploy),
+        }];
+        Scene::deploy(("Tug 1", Stack { groups: vec![vec![shape(1.8, 1)]], nose_m: None }), parcels, LocationId::of(at), if loses { &fired } else { &[] })
     }
 
     /// Three clean runs make it routine; one with a fault counts for

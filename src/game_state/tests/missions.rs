@@ -640,6 +640,8 @@ fn a_deploy_flaw_bites_at_the_delivery() {
     until_step(&mut gs, 5);
     assert_eq!(lost(&gs), 1);
     assert!(paid(&gs).is_empty() && gs.player_company.active_contracts.is_empty());
+    let shown = gs.scenes.iter().filter(|s| matches!(s.kind, crate::scene::SceneKind::Deploy { .. }) && s.trouble()).count();
+    assert_eq!(shown, 1, "the delivery is shown");
     assert!(gs.player_company.reputation.total() < before);
     assert!(gs.mission_runs[0].is_running());
 }

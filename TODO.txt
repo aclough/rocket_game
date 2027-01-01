@@ -2,3 +2,8 @@ Short-lived bugs and notes only — planning lives in ROADMAP.md.
 
 - Encourage symmetrical side boosters: how many there are matters now that
   they can fly back, and nothing steers the player away from an odd number.
+
+- Landers that look like landers: ones for vacuum are drawn long and narrow
+  like a booster, and should look more like a LEM than a Falcon booster. We
+  might split spacecraft into aerodynamic, streamlined and vacuum only, which
+  would affect structure mass and could change how they look.

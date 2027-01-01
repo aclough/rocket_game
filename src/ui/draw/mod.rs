@@ -4,6 +4,7 @@
 
 mod closeup;
 mod contracts;
+mod deploy;
 mod descent;
 mod docking;
 mod designer;

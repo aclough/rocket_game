@@ -3,6 +3,7 @@
 //! from the scene and the time into it.
 
 use super::closeup::{draw_close, draw_pad, Shot};
+use super::deploy::draw_deploy;
 use super::descent::draw_descent;
 use super::docking::draw_docking;
 use super::*;
@@ -36,6 +37,8 @@ pub(super) fn draw_scene(frame: &mut Frame, playing: &Playing, area: Rect) {
             SceneKind::Landing(way) => draw_descent(frame, picture, playing, way, false),
             SceneKind::BoosterReturn(way) => draw_descent(frame, picture, playing, way, true),
             SceneKind::Docking { target, at } => draw_docking(frame, picture, playing, target, *at),
+            SceneKind::Burn { from } => draw_close(frame, picture, playing, &Moment::of(playing), Some(*from)),
+            SceneKind::Deploy { parcels, at } => draw_deploy(frame, picture, playing, parcels, *at),
         }
     }
     let rule = Block::default().borders(Borders::LEFT).border_style(Style::default().fg(Color::DarkGray));
@@ -48,7 +51,7 @@ fn draw_launch(frame: &mut Frame, picture: Rect, playing: &Playing) {
     let now = Moment::of(playing);
     match Shot::of(playing, &now) {
         Shot::Pad => draw_pad(frame, picture, playing, &now),
-        Shot::Close => draw_close(frame, picture, playing, &now),
+        Shot::Close => draw_close(frame, picture, playing, &now, None),
         Shot::Climb => frame.render_widget(
             Canvas::default().marker(Marker::Braille)
                 .x_bounds([0.0, WIDTH]).y_bounds([0.0, HEIGHT])
@@ -99,6 +102,9 @@ fn step_list(playing: &Playing) -> Vec<Line<'static>> {
             (SceneEnding::Good(_) | SceneEnding::Held(_), _) => "",
             (SceneEnding::Hurt(_), SceneKind::Launch) => "Partial failure: ",
             (SceneEnding::Lost(_), SceneKind::Launch) => "Launch failure: ",
+            (SceneEnding::Hurt(_), SceneKind::Burn { .. }) => "Stranded: ",
+            (SceneEnding::Lost(_), SceneKind::Burn { .. }) => "Lost: ",
+            (SceneEnding::Lost(_), SceneKind::Deploy { .. }) => "Payload lost: ",
             (SceneEnding::Hurt(_), _) => "Hard landing: ",
             (SceneEnding::Lost(_), _) => "Crashed: ",
         };
@@ -176,7 +182,12 @@ impl Moment {
         // It gets no further than where it was lost.
         let then = lost_at.map_or(at, |t| at.min(t));
 
-        let climb = if held { 0.0 } else { climb_at(scene, playing, then) };
+        let climb = match scene.kind {
+            _ if held => 0.0,
+            // Straight up off a surface, and level out in space.
+            SceneKind::Burn { from } => if from.surface().is_some() { 0.0 } else { 1.0 },
+            _ => climb_at(scene, playing, then),
+        };
         let step = timeline.step_at(then);
         let mut flame = match step.map(|i| scene.steps[i].event) {
             Some(FlightEvent::Ignition { .. }) => 0.7,

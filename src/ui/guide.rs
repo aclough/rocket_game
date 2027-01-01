@@ -167,6 +167,7 @@ mod tests {
             policy.act(&mut app.game);
             app.game.speed = GameSpeed::Normal;
             app.tick();
+            app.sit_through();
             days += 1;
         }
         popups
@@ -182,6 +183,7 @@ mod tests {
             policy.act(&mut app.game);
             app.game.speed = GameSpeed::Normal;
             app.tick();
+            app.sit_through();
             assert!(!matches!(app.input_mode, InputMode::Guide { .. }));
             if !matches!(app.input_mode, InputMode::Normal) {
                 app.handle_key(KeyCode::Esc);

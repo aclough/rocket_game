@@ -184,7 +184,7 @@ fn paint_jets(ctx: &mut Context, pose: Pose, along: f64, wide: f64, forward: f64
 
 /// The edge of the world they circle, turning under them: nothing out
 /// between the worlds.
-fn paint_world(ctx: &mut Context, view: &View, at: LocationId, now: f64) {
+pub(super) fn paint_world(ctx: &mut Context, view: &View, at: LocationId, now: f64) {
     let place = at.location();
     if !matches!(place.location_type, LocationType::Orbit) || place.parent_body == "sun" {
         return;

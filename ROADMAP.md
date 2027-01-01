@@ -132,7 +132,6 @@ against player feedback.
   ion engines for the cruise and a hypergolic thruster for the landing on
   the same spacecraft. Today the outermost vehicle always drives. Set
   aside during 28 (`docs/plans/28_NONLINEAR_STAGING.md` §2, §3b).
-- Animations for launch and landing.
 - Rework technilogical unlocks.
 - **Competitor depth** — more rivals; competitors with real
   R&D/manufacturing simulation, tech-copying visibility, reputation

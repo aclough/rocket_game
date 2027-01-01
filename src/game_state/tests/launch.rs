@@ -246,6 +246,10 @@ fn a_payload_loss_at_deploy_forfeits_the_contract() {
         }
     }
     assert!(gs.active_flights.is_empty(), "the flight should have arrived");
+    let scene = gs.scenes.last().expect("it is shown");
+    assert!(matches!(&scene.kind, crate::scene::SceneKind::Deploy { parcels, .. } if parcels.len() == 1 && parcels[0].panels), "{:?}", scene.kind);
+    assert!(scene.full && matches!(scene.ending, crate::scene::SceneEnding::Lost(_)) && scene.steps[0].faults.len() == 1);
+    assert_eq!(gs.player_company.rocket_projects[0].clean_runs.deploys, 0);
     assert!(all_events.iter().any(|e| matches!(e, GameEvent::PayloadLost { .. })), "{all_events:?}");
     assert!(!all_events.iter().any(|e| matches!(e, GameEvent::PaymentReceived { .. })), "nothing is paid");
     assert!(gs.player_company.active_contracts.is_empty(), "the contract is forfeit");
@@ -324,7 +328,7 @@ fn landing_flaws_roll_on_the_way_down() {
     assert!(matches!(&scene.kind, crate::scene::SceneKind::Landing(way) if !way.burn && !way.air), "{:?}", scene.kind);
     assert_eq!(scene.steps.iter().map(|s| s.event).collect::<Vec<_>>(), [crate::launch::FlightEvent::Descent]);
     assert_eq!(scene.unreached, [crate::launch::FlightEvent::Landing]);
-    assert!(scene.full && scene.stack.groups.len() < 3 && scene.stack.groups.iter().all(|g| g[0].length_m > 0.0), "{:?}", scene.stack);
+    assert!(scene.full && scene.stack.groups.iter().filter(|g| !g.is_empty()).count() == 1, "{:?}", scene.stack);
     assert!(matches!(&scene.record, Some(crate::scene::SceneRecord::Landing(_))));
     assert_eq!(gs.player_company.rocket_projects[0].clean_runs.landings, 0);
 
@@ -1252,7 +1256,7 @@ fn a_launch_leaves_a_scene_and_counts_when_it_is_clean() {
     assert_eq!(scene.steps[..2].iter().map(|s| s.event).collect::<Vec<_>>(), [FlightEvent::Ignition { group: 0 }, FlightEvent::MaxQ]);
     assert_eq!(runs(&gs), 1);
     gs.advance_day();
-    assert!(gs.scenes.is_empty());
+    assert!(!gs.scenes.iter().any(|s| s.kind == crate::scene::SceneKind::Launch));
 
     let gs = fly(Vec::new(), 3);
     assert!(!gs.scenes[0].full, "routine");
@@ -1331,4 +1335,102 @@ fn a_stage_destroyed_on_the_climb_loses_the_vehicle() {
         assert!(matches!(&outcome, LaunchOutcome::Failure { reason } if reason == "certain flaw 1"), "{phase:?} S{}: {outcome:?}", group + 1);
         assert!(gs.active_flights.is_empty());
     }
+}
+
+/// 30_ANIMATIONS.md §4: a stage that first fires on a later leg and a
+/// payload let go are shown while they are new to the design or go
+/// wrong, and not at all once they are routine.
+#[test]
+fn burns_on_the_way_and_deploys_are_shown_until_they_are_routine() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::FlightEvent;
+    use crate::scene::{Scene, SceneEnding, SceneKind};
+    // Up to orbit with a satellite, and on from there on what is left.
+    let fly = |flaws: Vec<crate::flaw::Flaw>, runs: u32, kg: f64, to: &str| -> (GameState, Vec<Scene>) {
+        let mut gs = GameState::new("Test".into(), 1);
+        let item = shelve_rocket(&mut gs, flaws);
+        let clean = &mut gs.player_company.rocket_projects[0].clean_runs;
+        (clean.burns, clean.deploys) = (runs, runs);
+        gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: kg }], true).expect("launched");
+        let mut seen = Vec::new();
+        for on in [false, true] {
+            if on {
+                gs.fly_spacecraft(0, to);
+                assert_eq!(gs.active_flights.len(), 1, "it can get there");
+            }
+            for _ in 0..60 {
+                gs.advance_day();
+                seen.extend(gs.scenes.iter().cloned());
+                if gs.active_flights.is_empty() {
+                    break;
+                }
+            }
+        }
+        (gs, seen)
+    };
+    let runs = |gs: &GameState| (gs.player_company.rocket_projects[0].clean_runs.burns, gs.player_company.rocket_projects[0].clean_runs.deploys);
+    let (gs, seen) = fly(Vec::new(), 0, 100.0, "gto");
+    let [deploy, burn] = &seen[..] else { panic!("{seen:?}") };
+    assert!(matches!(&deploy.kind, SceneKind::Deploy { parcels, .. } if parcels.len() == 1 && parcels[0].panels), "{:?}", deploy.kind);
+    assert!(matches!(burn.kind, SceneKind::Burn { from } if from.name() == "leo"), "{:?}", burn.kind);
+    assert_eq!(burn.steps.last().map(|s| s.event), Some(FlightEvent::Burn { group: 2 }));
+    assert!(!burn.stack.groups[1].is_empty(), "the stage it drops on the way is on it: {:?}", burn.stack);
+    assert!(burn.ending == SceneEnding::Good("Burn complete".into()) && burn.unreached.is_empty());
+    assert_eq!(runs(&gs), (1, 1));
+
+    let (gs, seen) = fly(Vec::new(), 3, 100.0, "gto");
+    assert!(seen.is_empty(), "routine: {seen:?}");
+    assert_eq!(runs(&gs), (3, 3));
+    let (gs, seen) = fly(Vec::new(), 0, 0.0, "gto");
+    assert!(seen.len() == 1 && runs(&gs) == (1, 0), "nothing aboard to let go: {seen:?}");
+
+    // One that blows up is shown however routine, and ends there.
+    let (gs, seen) = fly(vec![certain_flaw(1, FlawPhase::Burn, 2, FlawConsequence::StageLoss)], 3, 100.0, "gto");
+    let [burn] = &seen[..] else { panic!("{seen:?}") };
+    assert!(burn.full && matches!(burn.ending, SceneEnding::Lost(_)));
+    assert_eq!(burn.steps.last().map(|s| (s.event, s.faults.len())), Some((FlightEvent::Burn { group: 2 }, 1)));
+    assert_eq!(runs(&gs), (3, 3));
+}
+
+/// A stage let go to keep the lights on is shown with it still on, and
+/// when the lights go out all the same it says so.
+#[test]
+fn a_stage_let_go_for_power_is_shown() {
+    use crate::launch::FlightEvent;
+    use crate::scene::{SceneEnding, SceneKind};
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, Vec::new());
+    gs.launch_rocket(item, "lunar_orbit", vec![Payload::TestMass { mass_kg: 100.0 }], false).expect("launched");
+    for _ in 0..60 {
+        gs.advance_day();
+        if gs.active_flights.is_empty() {
+            break;
+        }
+    }
+    let [scene] = &gs.scenes[..] else { panic!("{:?}", gs.scenes) };
+    assert!(matches!(scene.kind, SceneKind::Burn { .. }));
+    assert_eq!(scene.steps.iter().map(|s| s.event).collect::<Vec<_>>(), [FlightEvent::Separation { group: 1 }]);
+    assert!(!scene.stack.groups[1].is_empty(), "what it drops is still on it: {:?}", scene.stack);
+    assert!(matches!(&scene.ending, SceneEnding::Hurt(why) if why.contains("battery exhausted")), "{:?}", scene.ending);
+    assert_eq!(gs.player_company.rocket_projects[0].clean_runs.burns, 0);
+}
+
+/// A craft whose only engine died on the way is still drawn as large as
+/// it was built, with no engine.
+#[test]
+fn a_dead_stage_keeps_its_size_in_the_scenes() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::scene::{SceneKind, Stack};
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, vec![certain_flaw(1, FlawPhase::Burn, 1, FlawConsequence::EngineLoss)]);
+    let whole = Stack::of(&gs.player_company.rocket_projects[0].design, &gs.balance.bodies);
+    gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 1.0 }], true);
+    for _ in 0..60 {
+        gs.advance_day();
+        if gs.active_flights.is_empty() {
+            break;
+        }
+    }
+    let dead = gs.scenes.iter().find(|s| matches!(s.kind, SceneKind::Deploy { .. })).expect("it got there").stack.groups[1][0].clone();
+    assert_eq!((dead.diameter_m, dead.engines), (whole.groups[1][0].diameter_m, 0));
 }

@@ -2,9 +2,11 @@
 //! the pad, and out on the climb when it stages or something breaks.
 //! Everything is in metres and in proportion.
 
+use super::docking::paint_world;
 use super::scene::{dots, heading, scatter, Moment};
 use super::*;
 use crate::launch::FlightEvent;
+use crate::location::LocationId;
 use crate::scene::{SceneEnding, Stack};
 use crate::ui::Playing;
 use ratatui::symbols::Marker;
@@ -248,6 +250,20 @@ pub(super) fn paint_flash(ctx: &mut Context, now: &Moment, pose: Pose, dot: f64)
     }
 }
 
+/// The ground at `y`, if it is still in the picture.
+fn paint_left_behind(ctx: &mut Context, view: &View, y: f64) {
+    let (w, dot, floor) = (view.width, view.dot, -view.height / 2.0);
+    if y < floor {
+        return;
+    }
+    let line: Vec<_> = (0..=(w / dot) as i32).map(|i| (i as f64 * dot - w / 2.0, y - dot)).collect();
+    dots(ctx, &line, Color::Gray);
+    let soil: Vec<_> = (0..(w / dot * 2.0) as u64).map(|k| (
+        (scatter(k + 60) - 0.5) * w, y - dot * 2.0 - scatter(k + 160) * view.height * 0.12,
+    )).filter(|(_, y)| *y > floor).collect();
+    dots(ctx, &soil, Color::DarkGray);
+}
+
 pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment) {
     let stack = &playing.scene.stack;
     let (_, length) = pieces(stack, 0, 0.0);
@@ -321,7 +337,9 @@ pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &M
     });
 }
 
-pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment) {
+/// Alongside it as it stages and burns: on the climb, or with the place
+/// it is leaving, `from`, behind it.
+pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment, from_place: Option<LocationId>) {
     let (scene, timeline) = (&playing.scene, &playing.timeline);
     let stack = &scene.stack;
     let event = timeline.step_at(now.then).map(|i| scene.steps[i].event);
@@ -356,6 +374,15 @@ pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: 
         (p, at)
     }).collect();
 
+    // How high the ground is: where the whole of it stood until it
+    // dropped a stage or lit. A stage it drops falls back just as fast,
+    // and so stays standing there.
+    let whole = pieces(stack, 0, dot).1;
+    let bell = placed.iter().map(|(p, _)| if p.along == 0.0 { p.bell() } else { 0.0 }).fold(0.0, f64::max);
+    let left = if gone > 0 { timeline.step_starts[0] } else { timeline.step_starts.get(1).copied().unwrap_or(timeline.ending_start) * 0.5 };
+    let since = (now.then - left).max(0.0);
+    let ground = pose.y - bell - (whole - length) - whole * (0.05 * since + 0.22 * since * since);
+
     view.draw(frame, area, -view.height / 2.0, |ctx| {
         // Stars, or wisps of cloud, going by.
         let (w, h) = (view.width, view.height);
@@ -365,6 +392,11 @@ pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: 
             (x.rem_euclid(w) - w / 2.0, y.rem_euclid(h) - h / 2.0)
         }).collect();
         dots(ctx, &sky, Color::DarkGray);
+        match from_place {
+            Some(place) if place.surface().is_some() => paint_left_behind(ctx, &view, ground),
+            Some(place) => paint_world(ctx, &view, place, now.then),
+            None => {}
+        }
         ctx.layer();
 
         if let Some(t) = now.since_lost {

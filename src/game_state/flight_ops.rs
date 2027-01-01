@@ -9,7 +9,7 @@ use crate::contract::Mission;
 use crate::event::{GameEvent, ProjectEvent};
 use crate::project::ProjectKind;
 use crate::flaw::FoundBy;
-use crate::scene::{CleanRuns, Scene, SceneRecord, Stack, WayDown};
+use crate::scene::{CleanRuns, Parcel, Scene, SceneEnding, SceneKind, SceneRecord, Stack, WayDown};
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
 
 use super::*;
@@ -453,7 +453,7 @@ impl GameState {
         let tables = FlawTables::snapshot(&self.player_company);
         let mut discoveries = FlawDiscoveries::default();
         let mut ended: Vec<(usize, FlightEnd)> = Vec::new();
-        let mut landings: Vec<(RocketProjectId, Scene)> = Vec::new();
+        let mut scenes: Vec<(RocketProjectId, Scene)> = Vec::new();
 
         let today = self.date;
         for (i, flight) in self.active_flights.iter_mut().enumerate() {
@@ -462,7 +462,7 @@ impl GameState {
             }
             let end = tick_flight(
                 flight, &tables, &mut self.seed.contingent_rng, &mut events, &mut discoveries,
-                &self.balance, today, &mut landings,
+                &self.balance, today, &mut scenes,
             );
             if let Some(end) = end {
                 ended.push((i, end));
@@ -470,9 +470,8 @@ impl GameState {
         }
 
         self.apply_flaw_discoveries(discoveries, &mut events);
-        for (project, mut scene) in landings {
-            scene.full = self.count_run(project, !scene.trouble(), |runs| &mut runs.landings);
-            self.scenes.push(scene);
+        for (project, scene) in scenes {
+            self.show_flown(project, scene);
         }
 
         // Landings made today — at a stop on the way, or the arrival —
@@ -517,7 +516,9 @@ impl GameState {
             // Arriving: the top stage releases the payload, and the
             // flaws of that moment roll (22_FLAWS.md §3.3).
             if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() && !staying {
-                let roll = roll_arrival_event(
+                let going = if payload_lost.is_none() { self.parcels_for_here(&flight) } else { Vec::new() };
+                let stack = Stack::in_flight(&flight.design, &flight.rocket, &self.balance.bodies);
+                let roll = roll_flight_event(
                     &mut flight, launch::FlightEvent::PayloadDeploy, &mut self.seed.contingent_rng,
                     &mut events, &mut arrival_discoveries,
                 );
@@ -525,6 +526,11 @@ impl GameState {
                     .find(|a| matches!(a.consequence, crate::flaw::FlawConsequence::PayloadLoss))
                 {
                     payload_lost.get_or_insert_with(|| a.flaw_description.clone());
+                }
+                if !going.is_empty() {
+                    self.show_flown(flight.rocket_project_id, Scene::deploy(
+                        (&flight.rocket_name, stack), going, flight.current_location, &roll.activations,
+                    ));
                 }
             }
             // However it ended, the flight exercised what it reached.
@@ -870,6 +876,8 @@ impl GameState {
         let mut news = Vec::new();
         let sc = &mut self.spacecraft[spacecraft_index];
         let collected = sc.payloads.iter().any(|p| matches!(p, Payload::Cargo { contract: Some(c), .. } if *c == contract));
+        let going: Vec<Parcel> = sc.payloads.iter().filter(|p| p.contract() == Some(contract))
+            .filter_map(|p| Parcel::of(p, &self.balance.bodies)).collect();
         unload_contract(&mut sc.payloads, contract);
         if collected {
             self.settle_contract(contract, if partial { Handover::Partial } else { Handover::Whole }, &mut news);
@@ -880,12 +888,16 @@ impl GameState {
         let roll = launch::roll_event_flaws(&mut self.seed.contingent_rng, &mut sc.design, event, &engines, &rockets, false);
         sc.rocket.extra_draw_w += roll.extra_draw_w;
         push_activation_events(&mut news, &sc.name, &roll.activations);
+        let scene = Scene::deploy(
+            (&sc.name, Stack::in_flight(&sc.design, &sc.rocket, &self.balance.bodies)), going, sc.location, &roll.activations,
+        );
         // The flight that brought it here has its review open already;
         // the deploy is one more thing that flight showed.
         let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
         if let Some(rp) = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
             rp.add_to_flight_review(exercised, &self.balance.flaws);
         }
+        self.show_flown(project, scene);
         let mut discoveries = FlawDiscoveries::default();
         discoveries.record(&roll);
         self.apply_flaw_discoveries(discoveries, &mut news);
@@ -1096,7 +1108,9 @@ impl GameState {
         }
         let side = |i: usize| {
             let sc = &self.spacecraft[i];
-            (sc.name.as_str(), Stack::in_flight(&sc.design, &sc.rocket, &self.balance.bodies))
+            let mut stack = Stack::in_flight(&sc.design, &sc.rocket, &self.balance.bodies);
+            self.size_as_built(&mut stack, sc.rocket_project_id);
+            (sc.name.as_str(), stack)
         };
         let scene = Scene::docking(side(docking), side(target), self.spacecraft[target].location, fired, full);
         self.scenes.push(scene);
@@ -1391,7 +1405,7 @@ enum FlightEnd {
 /// verdict that cannot land, is a crash: the flight is failed and `true`
 /// comes back. The record goes on `flight.landings`; a wrecked cargo on
 /// `flight.payload_lost`; a hard landing on `flight.launch_partial`; and
-/// the scene of it, still to be counted, on `landings`.
+/// the scene of it, still to be counted, on `scenes`.
 fn come_down(
     flight: &mut Flight,
     today: crate::calendar::GameDate,
@@ -1399,7 +1413,7 @@ fn come_down(
     rng: &mut rand::rngs::StdRng,
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
-    landings: &mut Vec<(RocketProjectId, Scene)>,
+    scenes: &mut Vec<(RocketProjectId, Scene)>,
 ) -> bool {
     let here = flight.current_location.name();
     let Some(has_atmosphere) = crate::location::DELTA_V_MAP.surface_properties(here).map(|p| p.has_atmosphere) else {
@@ -1460,7 +1474,7 @@ fn come_down(
                 break;
             }
         }
-        let roll = roll_arrival_event_in(
+        let roll = roll_flight_event_in(
             flight, event, rng, events, discoveries, if event.is_landing() { landing_roll } else { None },
         );
         if let Some(words) = roll.lost {
@@ -1513,27 +1527,27 @@ fn come_down(
         flaws_activated: flight.flaws_activated[first..].to_vec(), reserve_kg: None,
     };
     if let Some(way) = way {
-        landings.push((flight.rocket_project_id, Scene::landing(stack, way, &flight.events_reached[first_event..], &record)));
+        scenes.push((flight.rocket_project_id, Scene::landing(stack, way, &flight.events_reached[first_event..], &record)));
     }
     flight.landings.push(record);
     crashed
 }
 
-/// Roll one arrival event — a landing step or the payload deploy — on a
-/// flight that has reached its destination, logging what fired.
-fn roll_arrival_event(
+/// Roll one event of a flight since its launch — of a burn, a landing or
+/// the payload deploy — logging what fired.
+fn roll_flight_event(
     flight: &mut Flight,
     event: launch::FlightEvent,
     rng: &mut rand::rngs::StdRng,
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
 ) -> FlawRoll {
-    roll_arrival_event_in(flight, event, rng, events, discoveries, None)
+    roll_flight_event_in(flight, event, rng, events, discoveries, None)
 }
 
-/// `roll_arrival_event` on a landing burn: `landing` arms the hoverslam
+/// `roll_flight_event` on a landing burn: `landing` arms the hoverslam
 /// flaws (25_2_EDL_CORE.md §5.1).
-fn roll_arrival_event_in(
+fn roll_flight_event_in(
     flight: &mut Flight,
     event: launch::FlightEvent,
     rng: &mut rand::rngs::StdRng,
@@ -1550,6 +1564,47 @@ fn roll_arrival_event_in(
     push_activation_events(events, &flight.rocket_name, &roll.activations);
     discoveries.record(&roll);
     roll
+}
+
+/// Roll the events `planned` of a burn, or of a stage let go, on a
+/// flight on its way, with the scene of it on `scenes`, still to be
+/// counted. The vehicle was `stack` at the place it happened; `already`
+/// is what has gone wrong there without a roll here. What destroyed it,
+/// if anything did.
+#[allow(clippy::too_many_arguments)] // tick_flight's own, passed on
+fn roll_on_the_way(
+    flight: &mut Flight,
+    planned: &[launch::FlightEvent],
+    (stack, from): (Stack, crate::location::LocationId),
+    already: Vec<launch::FlawActivation>,
+    rng: &mut rand::rngs::StdRng,
+    events: &mut Vec<GameEvent>,
+    discoveries: &mut FlawDiscoveries,
+    scenes: &mut Vec<(RocketProjectId, Scene)>,
+) -> Option<String> {
+    let mut fired = already;
+    let mut lost = None;
+    let first = flight.events_reached.len();
+    for &event in planned {
+        let roll = roll_flight_event(flight, event, rng, events, discoveries);
+        fired.extend(roll.activations);
+        lost = roll.lost;
+        if lost.is_some() {
+            break;
+        }
+    }
+    scenes.push((flight.rocket_project_id, Scene::burn(
+        (&flight.rocket_name, stack), (from, flight.destination()),
+        planned, &flight.events_reached[first..], &fired, lost.as_deref(),
+    )));
+    lost
+}
+
+/// The burn just put on `scenes` was not enough.
+fn came_up_short(scenes: &mut [(RocketProjectId, Scene)], lost: bool, why: String) {
+    if let Some((_, scene)) = scenes.last_mut() {
+        scene.ending = if lost { SceneEnding::Lost(why) } else { SceneEnding::Hurt(why) };
+    }
 }
 
 /// Flaws that fired today, to be marked discovered on their owners once
@@ -1660,7 +1715,7 @@ fn tick_flight(
     discoveries: &mut FlawDiscoveries,
     balance: &crate::balance_config::BalanceConfig,
     today: crate::calendar::GameDate,
-    landings: &mut Vec<(RocketProjectId, Scene)>,
+    scenes: &mut Vec<(RocketProjectId, Scene)>,
 ) -> Option<FlightEnd> {
     let (flight_cfg, nozzle_cfg) = (&balance.flight, &balance.nozzle);
     if flight.leg_days_remaining > 0 {
@@ -1702,6 +1757,7 @@ fn tick_flight(
             .map(|l| (l.delta_v_cost, l.from, l.to));
         if let Some((dv_cost, from, to)) = leg {
             // Leg complete — consume propellant for this leg.
+            let stack = Stack::in_flight(&flight.design, &flight.rocket, &balance.bodies);
             let burn_result = flight.rocket.burn_sequential(&flight.design, dv_cost, from.name());
             flight.current_location = to;
 
@@ -1712,22 +1768,30 @@ fn tick_flight(
             let ambient = crate::location::DELTA_V_MAP.surface_properties(from.name())
                 .filter(|p| p.has_atmosphere)
                 .map_or(0.0, |p| p.ambient_pressure_pa);
+            let mut separated: Vec<launch::FlawActivation> = Vec::new();
             if ambient > 0.0 {
                 if let Some(&gi) = burn_result.groups_burned.first() {
                     if !flight.flaw_rolled_groups.contains(&gi) {
                         if let Some(group) = flight.design.stage_groups.get_mut(gi) {
                             for stage in group.iter_mut() {
                                 if let Some(loss) = launch::roll_overexpansion(rng, stage, ambient, nozzle_cfg) {
-                                    events.push(GameEvent::MidFlightFlawActivated {
-                                        rocket_name: flight.rocket_name.clone(),
+                                    let fired = launch::FlawActivation {
                                         source: launch::rocket_source(&stage.name),
                                         flaw_description: format!(
                                             "{} engine(s) destroyed by flow separation",
                                             loss.engines_lost,
                                         ),
+                                        consequence: crate::flaw::FlawConsequence::EngineLoss,
+                                        event: Some(launch::FlightEvent::Ignition { group: gi }),
+                                    };
+                                    events.push(GameEvent::MidFlightFlawActivated {
+                                        rocket_name: flight.rocket_name.clone(),
+                                        source: fired.source.clone(),
+                                        flaw_description: fired.flaw_description.clone(),
                                         consequence: "Engine destruction".to_string(),
                                         when: launch::FlightEvent::Ignition { group: gi }.word(),
                                     });
+                                    separated.push(fired);
                                 }
                             }
                         }
@@ -1746,19 +1810,10 @@ fn tick_flight(
             new_burned.sort_unstable();
             if !new_burned.is_empty() {
                 flight.flaw_rolled_groups.extend(new_burned.iter().copied());
-                let rockets = launch::rocket_flaw_table(flight.rocket_project_id, &flight.rocket_flaws);
-                let engines = launch::engine_flaw_table_from(&flight.stage_engine_flaws);
-                for event in launch::ascent_events(&new_burned, false) {
-                    flight.events_reached.push(event);
-                    let roll = launch::roll_event_flaws(rng, &mut flight.design, event, &engines, &rockets, false);
-                    flight.rocket.extra_draw_w += roll.extra_draw_w;
-                    flight.flaws_activated.extend(roll.activations.iter().cloned());
-                    push_activation_events(events, &flight.rocket_name, &roll.activations);
-                    discoveries.record(&roll);
-                    if let Some(reason) = roll.lost {
-                        flight.status = FlightStatus::Failed { reason };
-                        return Some(FlightEnd::Lost);
-                    }
+                let burn = launch::ascent_events(&new_burned, false);
+                if let Some(reason) = roll_on_the_way(flight, &burn, (stack, from), separated, rng, events, discoveries, scenes) {
+                    flight.status = FlightStatus::Failed { reason };
+                    return Some(FlightEnd::Lost);
                 }
 
                 // After flaw application, recheck remaining dv for stranding.
@@ -1770,6 +1825,7 @@ fn tick_flight(
                 if remaining_route_dv > 0.0
                     && remaining_dv < remaining_route_dv * flight_cfg.remaining_route_strand_cut
                 {
+                    came_up_short(scenes, false, "not enough left to get there".into());
                     flight.status = FlightStatus::Stranded;
                     return Some(FlightEnd::Stranded);
                 }
@@ -1781,13 +1837,18 @@ fn tick_flight(
             if burn_result.dv_achieved < dv_cost * flight_cfg.short_burn_strand_cut {
                 if crate::location::DELTA_V_MAP.surface_properties(from.name()).is_some() {
                     flight.current_location = from;
-                    flight.status = FlightStatus::Failed {
-                        reason: format!(
-                            "Fell short of orbit: {:.0} of {:.0} m/s on the ascent",
-                            burn_result.dv_achieved, dv_cost,
-                        ),
-                    };
+                    let reason = format!(
+                        "Fell short of orbit: {:.0} of {:.0} m/s on the ascent",
+                        burn_result.dv_achieved, dv_cost,
+                    );
+                    if !new_burned.is_empty() {
+                        came_up_short(scenes, true, reason.clone());
+                    }
+                    flight.status = FlightStatus::Failed { reason };
                     return Some(FlightEnd::Lost);
+                }
+                if !new_burned.is_empty() {
+                    came_up_short(scenes, false, format!("the burn gave {:.0} of {:.0} m/s", burn_result.dv_achieved, dv_cost));
                 }
                 flight.status = FlightStatus::Stranded;
                 return Some(FlightEnd::Stranded);
@@ -1810,7 +1871,7 @@ fn tick_flight(
         if let Some((_, _, to)) = leg {
             if crate::location::DELTA_V_MAP.surface_properties(to.name()).is_some()
                 && !flight.design.stage_groups.is_empty()
-                && come_down(flight, today, balance, rng, events, discoveries, landings)
+                && come_down(flight, today, balance, rng, events, discoveries, scenes)
             {
                 return Some(FlightEnd::Lost);
             }
@@ -1842,22 +1903,20 @@ fn tick_flight(
         // A stage let go to keep the lights on is a separation on the
         // way (26_TODO_SWEEP.md §5b): logged, rolled as one, and what is
         // left must still make the route.
-        let rockets = launch::rocket_flaw_table(flight.rocket_project_id, &flight.rocket_flaws);
-        let engines = launch::engine_flaw_table_from(&flight.stage_engine_flaws);
         for &gi in &day.shed {
             events.push(GameEvent::StageShedForPower {
                 rocket_name: flight.rocket_name.clone(),
                 stage_name: flight.design.stage_groups.get(gi).and_then(|g| g.first())
                     .map_or_else(String::new, |s| s.name.clone()),
             });
-            let event = launch::FlightEvent::Separation { group: gi };
-            flight.events_reached.push(event);
-            let roll = launch::roll_event_flaws(rng, &mut flight.design, event, &engines, &rockets, false);
-            flight.rocket.extra_draw_w += roll.extra_draw_w;
-            flight.flaws_activated.extend(roll.activations.iter().cloned());
-            push_activation_events(events, &flight.rocket_name, &roll.activations);
-            discoveries.record(&roll);
-            if let Some(reason) = roll.lost {
+            // As it was with that stage still on it.
+            let mut stack = Stack::in_flight(&flight.design, &flight.rocket, &balance.bodies);
+            if let Some(group) = stack.groups.get_mut(gi) {
+                group.clone_from(&Stack::of(&flight.design, &balance.bodies).groups[gi]);
+            }
+            let (event, here) = (launch::FlightEvent::Separation { group: gi }, flight.current_location);
+            let lost = roll_on_the_way(flight, &[event], (stack, here), Vec::new(), rng, events, discoveries, scenes);
+            if let Some(reason) = lost {
                 flight.status = FlightStatus::Failed { reason };
                 return Some(FlightEnd::Lost);
             }
@@ -1870,11 +1929,15 @@ fn tick_flight(
         if remaining_route_dv > 0.0
             && remaining_dv < remaining_route_dv * flight_cfg.remaining_route_strand_cut
         {
+            came_up_short(scenes, false, "not enough left to get there".into());
             flight.status = FlightStatus::Stranded;
             return Some(FlightEnd::Stranded);
         }
     }
     if day.dark {
+        if !day.shed.is_empty() {
+            came_up_short(scenes, false, "battery exhausted all the same".into());
+        }
         flight.status = FlightStatus::Stranded;
         events.push(GameEvent::PowerLost {
             rocket_name: flight.rocket_name.clone(),
@@ -1943,6 +2006,41 @@ impl GameState {
         let clean = landing.outcome == LandingOutcome::Landed && landing.flaws_activated.is_empty();
         let full = self.count_run(inv_rocket.rocket_project_id, clean, |runs| &mut runs.booster_returns) && !(clean && brief);
         self.scenes.push(Scene::booster_return(stage, landing, &record, full, &self.balance.bodies));
+    }
+
+    /// Count something a vehicle has done since its launch, and put it on
+    /// the list for the screen. A burn or a deploy is not shown at all
+    /// once it is routine (30_ANIMATIONS.md §4).
+    fn show_flown(&mut self, project: RocketProjectId, mut scene: Scene) {
+        let (kind, always): (fn(&mut CleanRuns) -> &mut u32, bool) = match scene.kind {
+            SceneKind::Burn { .. } => (|runs| &mut runs.burns, false),
+            SceneKind::Deploy { .. } => (|runs| &mut runs.deploys, false),
+            _ => (|runs| &mut runs.landings, true),
+        };
+        scene.full = self.count_run(project, !scene.trouble(), kind);
+        self.size_as_built(&mut scene.stack, project);
+        if scene.full || always {
+            self.scenes.push(scene);
+        }
+    }
+
+    fn size_as_built(&self, stack: &mut Stack, project: RocketProjectId) {
+        if let Some(rp) = self.player_company.rocket_projects.iter().find(|rp| rp.project_id == project) {
+            stack.sized_as(&rp.design, &self.balance.bodies);
+        }
+    }
+
+    /// What an arrived flight is about to let go of where it is.
+    fn parcels_for_here(&self, flight: &Flight) -> Vec<Parcel> {
+        let here = flight.current_location.name();
+        let wanted_here = |id: ContractId| self.player_company.active_contracts.iter().any(|c| c.id == id && c.destination == here);
+        flight.payloads.iter().filter(|p| match p {
+            Payload::TestMass { .. } => true,
+            Payload::Spacecraft { deploy_at, .. } => deploy_at.as_deref() == Some(here),
+            Payload::ContractDelivery { contract_id, .. } => wanted_here(*contract_id),
+            // Collected cargo is carried off, not deployed.
+            Payload::Cargo { .. } => false,
+        }).filter_map(|p| Parcel::of(p, &self.balance.bodies)).collect()
     }
 
     /// Count one of a kind of risky thing towards its design's being
