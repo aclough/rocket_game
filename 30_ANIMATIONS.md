@@ -338,3 +338,32 @@ A routine launch has only the pad and the climb: at 2.5 seconds, more cuts
 would only flicker. The stages are in proportion, from the same diameters the
 designer shows. The payload is not drawn, only a nose over it, as wide as the
 fairing if there is one.
+
+**Step 3, landings and booster returns.** In `src/ui/draw/descent.rs`. The
+picture follows the vehicle through the entry and the descent, then holds still
+on the ground for the touchdown. It shows what the vehicle has: a glowing
+shield, a canopy, a landing burn, legs, and what it comes down on (rock, sea,
+landing pad or recovery ship).
+
+- A scene now says what kind it is, how the vehicle comes down (`WayDown`), and
+  has a landing's record as well as a launch's.
+- **Several on one day** each play, and each landing has its own popup.
+- **A booster that comes back safe has no popup and does not stop the game.**
+  Before, a script's launch paused the game with one every time.
+- **When a launch has several boosters** and all goes well, only the first is
+  shown in full, even while it is new to the design. One with a fault always is.
+- One lost without a flaw (no landing burn, too fast, no legs) falls out of the
+  step that doomed it and hits the ground.
+
+## 11. Afterwards
+
+Not part of this plan; to take up once the steps above are done.
+
+- **Landers that look like landers.**
+
+  USER: It ought to not look like a booster, long and narrow, though and I'm
+  thinking about how to get these to look more like LEMs and more like Falcon
+  boosters. We might want to split spacecraft into aerodynamic, streamlined,
+  and vacuum only later which would affect structure mass and could change
+  appearance? But lets address that after finishing the existing plan, it
+  isn't a big deal and it's nice to have an animation.

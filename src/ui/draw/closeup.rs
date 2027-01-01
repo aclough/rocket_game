@@ -41,52 +41,62 @@ impl Shot {
 
 /// Where a piece of the rocket is and which way it points.
 #[derive(Clone, Copy)]
-struct Pose {
-    x: f64,
-    y: f64,
+pub(super) struct Pose {
+    pub(super) x: f64,
+    pub(super) y: f64,
     /// Unit vector from its tail to its nose.
-    dx: f64,
-    dy: f64,
+    pub(super) dx: f64,
+    pub(super) dy: f64,
 }
 
 impl Pose {
     /// The point `along` it from the tail and `across` to its right.
-    fn at(&self, along: f64, across: f64) -> (f64, f64) {
+    pub(super) fn at(&self, along: f64, across: f64) -> (f64, f64) {
         (self.x + self.dx * along + self.dy * across, self.y + self.dy * along - self.dx * across)
     }
 
     /// Where a piece of the stack is, for the stack's own pose.
-    fn of(&self, p: &Piece) -> Pose {
+    pub(super) fn of(&self, p: &Piece) -> Pose {
         let (x, y) = self.at(p.along, p.across);
         Pose { x, y, ..*self }
     }
 
-    fn turned(self, angle: f64) -> Pose {
+    pub(super) fn turned(self, angle: f64) -> Pose {
         let (s, c) = angle.sin_cos();
         Pose { dx: self.dx * c - self.dy * s, dy: self.dy * c + self.dx * s, ..self }
     }
 }
 
 /// One stage's body, or the nose, on the stack.
-struct Piece {
+pub(super) struct Piece {
     group: usize,
     /// From the bottom of the stack, and from its middle line.
-    along: f64,
+    pub(super) along: f64,
     across: f64,
     length: f64,
-    width: f64,
-    /// Comes to a point: the nose, and the tops of side boosters.
+    pub(super) width: f64,
+    /// Comes to a point: the nose, a capsule, the tops of side boosters.
     pointed: bool,
-    engines: bool,
+    pub(super) engines: bool,
 }
 
 impl Piece {
-    fn paint(&self, ctx: &mut Context, pose: Pose, dot: f64, color: Color) {
+    /// How far its engine bells stick out below it: not at all from a
+    /// squat body, which has them behind its shield.
+    pub(super) fn bell(&self) -> f64 {
+        if self.engines && self.length > 2.0 * self.width { self.width * 0.45 } else { 0.0 }
+    }
+
+    pub(super) fn group(&self) -> usize {
+        self.group
+    }
+
+    pub(super) fn paint(&self, ctx: &mut Context, pose: Pose, dot: f64, color: Color) {
         let mut body = Vec::new();
-        let cone = if !self.pointed { 0.0 } else if self.engines { self.width * 1.5 } else { self.length };
+        let cone = if !self.pointed { 0.0 } else if self.engines { (self.width * 1.5).min(self.length * 0.7) } else { self.length };
         // A dot's gap shows where one stage ends and the next begins.
         let length = (self.length - 1.5 * dot).max(dot);
-        let bell = if self.engines { self.width * 0.45 } else { 0.0 };
+        let bell = self.bell();
         let mut s = -bell;
         while s <= length {
             let half = if s < 0.0 {
@@ -108,7 +118,7 @@ impl Piece {
 }
 
 /// The stack's pieces from `from` up, and how long it is.
-fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) {
+pub(super) fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) {
     // Nothing is too thin to see.
     let wide = |d: f64| d.max(2.0 * dot);
     let mut out = Vec::new();
@@ -129,13 +139,14 @@ fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) {
             };
             out.push(Piece {
                 group, along, across, width, length: s.length_m.max(3.0 * dot),
-                pointed: i > 0, engines: s.engines > 0,
+                pointed: s.pointed, engines: s.engines > 0,
             });
         }
         along += core.length_m.max(3.0 * dot);
         top = core_width;
     }
-    let width = wide(stack.nose_m).max(top);
+    let Some(nose_m) = stack.nose_m else { return (out, along) };
+    let width = wide(nose_m).max(top);
     let nose = width * 2.0;
     out.push(Piece {
         group: stack.groups.len(), along, across: 0.0, length: nose, width, pointed: true, engines: false,
@@ -143,27 +154,27 @@ fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) {
     (out, along + nose)
 }
 
-fn group_color(group: usize) -> Color {
+pub(super) fn group_color(group: usize) -> Color {
     if group % 2 == 0 { Color::White } else { Color::Gray }
 }
 
 /// The picture's size in metres, and the size of a dot: Braille has two
 /// across and four down to a character, so a dot is square.
-struct View {
-    width: f64,
-    height: f64,
-    dot: f64,
+pub(super) struct View {
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) dot: f64,
 }
 
 impl View {
     /// Room for `high` metres up and `wide` across.
-    fn fitting(area: Rect, wide: f64, high: f64) -> View {
+    pub(super) fn fitting(area: Rect, wide: f64, high: f64) -> View {
         let (w, h) = (area.width.max(1) as f64 * 2.0, area.height.max(1) as f64 * 4.0);
         let dot = (high / h).max(wide / w).max(1e-6);
         View { width: w * dot, height: h * dot, dot }
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, floor: f64, paint: impl Fn(&mut Context)) {
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, floor: f64, paint: impl Fn(&mut Context)) {
         frame.render_widget(
             Canvas::default().marker(Marker::Braille)
                 .x_bounds([-self.width / 2.0, self.width / 2.0])
@@ -176,17 +187,17 @@ impl View {
 
 /// Flames behind every engine of the lowest group, spilling along the
 /// ground if there is one at 0.
-fn paint_flames(ctx: &mut Context, all: &[(Piece, Pose)], now: &Moment, ground: bool, dot: f64) {
+pub(super) fn paint_flames(ctx: &mut Context, all: &[(Piece, Pose)], at: f64, strength: f64, ground: bool, dot: f64) {
     let Some(low) = all.first().map(|(p, _)| p.group) else { return };
-    let tick = (now.at * 25.0) as u64;
-    for (k, (p, at)) in all.iter().filter(|(p, _)| p.group == low && p.engines).enumerate() {
+    let tick = (at * 25.0) as u64;
+    for (k, (p, from)) in all.iter().filter(|(p, _)| p.group == low && p.engines).enumerate() {
         let k = k as u64 * 5000;
         for (color, long, count) in [(Color::Red, 5.0, 90.0), (Color::Yellow, 3.0, 70.0)] {
-            let long = p.width.max(5.0 * dot) * long * now.flame;
-            let flame: Vec<(f64, f64)> = (0..(count * now.flame) as u64).map(|n| {
+            let long = p.width.max(5.0 * dot) * long * strength;
+            let flame: Vec<(f64, f64)> = (0..(count * strength) as u64).map(|n| {
                 let back = scatter(tick * 97 + n + k) * long;
                 let side = (scatter(tick * 89 + n + k + 500) - 0.5) * p.width * (1.0 - 0.6 * back / long);
-                let (x, y) = at.at(-p.width * 0.45 - back, side);
+                let (x, y) = from.at(-p.bell() - back, side);
                 if ground && y < 0.0 { (x + side.signum() * -y, -y * 0.15 * scatter(n + k)) } else { (x, y) }
             }).collect();
             dots(ctx, &flame, color);
@@ -196,7 +207,7 @@ fn paint_flames(ctx: &mut Context, all: &[(Piece, Pose)], now: &Moment, ground: 
 
 /// The stack coming apart `t` seconds after `group` blew up: each piece
 /// tumbles away from where it was, and a fireball glows, thins and falls.
-fn paint_breakup(ctx: &mut Context, all: &[(Piece, Pose)], group: usize, t: f64, dot: f64, ground: bool) {
+pub(super) fn paint_breakup(ctx: &mut Context, all: &[(Piece, Pose)], group: usize, t: f64, dot: f64, ground: bool) {
     let length: f64 = all.iter().map(|(p, _)| p.length).sum();
     let Some((source, at)) = all.iter().find(|(p, _)| p.group == group).or(all.first()) else { return };
     let (cx, cy) = at.at(source.length * 0.4, 0.0);
@@ -230,7 +241,7 @@ fn paint_breakup(ctx: &mut Context, all: &[(Piece, Pose)], group: usize, t: f64,
 }
 
 /// A flash at the engines when something breaks and it goes on.
-fn paint_flash(ctx: &mut Context, now: &Moment, pose: Pose, dot: f64) {
+pub(super) fn paint_flash(ctx: &mut Context, now: &Moment, pose: Pose, dot: f64) {
     if now.since_fault.is_some_and(|t| t < 1.2 && (t * 8.0) as u64 % 2 == 0) {
         let (x, y) = pose.at(0.0, 5.0 * dot);
         ctx.print(x, y, Span::styled("✸", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
@@ -250,7 +261,7 @@ pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &M
             ((playing.timeline.progress(i, now.then) - 0.5) / 0.5).max(0.0),
         _ => 0.0,
     };
-    let clear = all.iter().map(|p| if p.along == 0.0 { p.width * 0.45 } else { 0.0 }).fold(0.0, f64::max) + 2.0 * dot;
+    let clear = all.iter().map(|p| if p.along == 0.0 { p.bell() } else { 0.0 }).fold(0.0, f64::max) + 2.0 * dot;
     let pose = Pose { x: 0.0, y: clear + gone * gone * view.height * 1.25, dx: 0.0, dy: 1.0 };
     let place = |p: Piece| { let at = pose.of(&p); (p, at) };
     let standing: Vec<(Piece, Pose)> = pieces(stack, 0, dot).0.into_iter().map(place).collect();
@@ -283,7 +294,7 @@ pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &M
             paint_breakup(ctx, &standing, group, t, dot, true);
         } else {
             if now.flame > 0.0 {
-                paint_flames(ctx, &standing, now, true, dot);
+                paint_flames(ctx, &standing, now.at, now.flame, true, dot);
                 ctx.layer();
             }
             for (p, at) in &standing {
@@ -366,7 +377,7 @@ pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: 
         }
         ctx.layer();
         if now.flame > 0.0 {
-            paint_flames(ctx, &placed[on..], now, false, dot);
+            paint_flames(ctx, &placed[on..], now.at, now.flame, false, dot);
             ctx.layer();
         }
         for (p, at) in &placed[on..] {
@@ -425,8 +436,8 @@ mod tests {
     /// touching nothing, each group on top of the last.
     #[test]
     fn the_stack_is_put_together_in_order() {
-        let shape = |d: f64| StageShape { diameter_m: d, length_m: d * 10.0, engines: 1 };
-        let stack = Stack { groups: vec![vec![shape(4.0), shape(2.0), shape(2.0), shape(1.0)], vec![shape(3.0)]], nose_m: 0.0 };
+        let shape = |d: f64| StageShape { diameter_m: d, length_m: d * 10.0, engines: 1, pointed: false };
+        let stack = Stack { groups: vec![vec![shape(4.0), shape(2.0), shape(2.0), shape(1.0)], vec![shape(3.0)]], nose_m: Some(0.0) };
         let (all, length) = pieces(&stack, 0, 0.1);
         let across: Vec<f64> = all.iter().map(|p| p.across).collect();
         for (got, want) in across.iter().zip([0.0, -3.1, 3.1, -4.7, 0.0, 0.0]) {
@@ -441,7 +452,7 @@ mod tests {
     #[test]
     fn every_rocket_can_be_drawn() {
         let cfg = crate::balance_config::AnimationConfig::default();
-        let flat = StageShape { diameter_m: 0.0, length_m: 0.0, engines: 0 };
+        let flat = StageShape { diameter_m: 0.0, length_m: 0.0, engines: 0, pointed: false };
         for groups in [vec![], vec![vec![]], vec![vec![flat.clone()], vec![flat; 5]]] {
             for (reached, ending) in [
                 (6, SceneEnding::Good("Away".into())), (1, SceneEnding::Held("Held".into())),

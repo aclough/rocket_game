@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{App, GameSpeed, InputMode};
 use crate::event::GameEvent;
-use crate::scene::{Scene, Timeline};
+use crate::scene::{Scene, SceneRecord, Timeline};
 
 /// A scene on the screen.
 #[derive(Debug, Clone)]
@@ -92,7 +92,14 @@ impl App {
     fn finish_scene(&mut self) {
         let InputMode::Scene(playing) = std::mem::replace(&mut self.input_mode, InputMode::Normal) else { return };
         match playing.scene.record {
-            Some(record) => self.input_mode = InputMode::LaunchResult { record },
+            Some(SceneRecord::Launch(record)) => self.input_mode = InputMode::LaunchResult { record },
+            Some(SceneRecord::Landing(record)) => {
+                // The game waits after a landing, as after a launch.
+                if let Some(show) = &mut self.show {
+                    show.resume = GameSpeed::Paused;
+                }
+                self.input_mode = InputMode::LandingResult { record };
+            }
             None => {
                 // What was launched may already have been told, by name.
                 if self.status_message.is_none() {
@@ -108,7 +115,7 @@ impl App {
     pub(super) fn sit_through(&mut self) {
         while self.show.is_some() {
             self.advance_scene(Duration::from_secs(60));
-            if matches!(self.input_mode, InputMode::LaunchResult { .. }) {
+            if matches!(self.input_mode, InputMode::LaunchResult { .. } | InputMode::LandingResult { .. }) {
                 self.result_dismissed();
             }
         }
@@ -222,5 +229,44 @@ mod tests {
         }
         assert_eq!((app.active_tab, app.game.speed), (Tab::Events, GameSpeed::Fast));
         assert!(app.show.is_none());
+    }
+
+    /// Two landings on one day each get their own result, and the game
+    /// waits for the player after them; a booster home safe has none and
+    /// does not stop it.
+    #[test]
+    fn every_landing_has_its_own_result() {
+        use crate::launch::{LandingOutcome, LandingRecord};
+        use crate::scene::{tests::{descent, ways}, SceneEnding};
+        let mut ways = ways();
+        let ((moon, stack), (back, booster)) = (ways.remove(4), ways.remove(0));
+        let landing = |name: &str| {
+            let mut scene = descent(moon.clone(), stack.clone(), 2, false, SceneEnding::Good("Landed".into()));
+            scene.record = Some(SceneRecord::Landing(LandingRecord {
+                date: crate::calendar::GameDate::default_start(), rocket_name: name.into(), contract_id: None,
+                destination: "lunar_surface".into(), payload_kg: 0.0, outcome: LandingOutcome::Landed,
+                flaws_activated: Vec::new(), reserve_kg: None,
+            }));
+            scene
+        };
+        let mut app = rich_app();
+        app.game.speed = GameSpeed::Fast;
+        app.game.scenes = vec![landing("One"), landing("Two")];
+        app.show_scenes(Vec::new());
+        for name in ["One", "Two"] {
+            let end = playing(&app).timeline.end;
+            app.advance_scene(Duration::from_secs_f64(end + 0.01));
+            assert!(matches!(&app.input_mode, InputMode::LandingResult { record } if record.rocket_name == name), "{:?}", app.input_mode);
+            app.handle_key(KeyCode::Enter);
+        }
+        assert!(matches!(app.input_mode, InputMode::Normal) && app.show.is_none());
+        assert_eq!(app.game.speed, GameSpeed::Paused);
+
+        app.game.speed = GameSpeed::Fast;
+        app.game.scenes = vec![descent(back, booster, 3, false, SceneEnding::Good("Back".into()))];
+        app.show_scenes(Vec::new());
+        app.sit_through();
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert_eq!(app.game.speed, GameSpeed::Fast);
     }
 }

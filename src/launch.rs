@@ -715,6 +715,8 @@ pub struct BoosterLanding {
     /// The propellant held back for this manifest's way home, kg.
     pub reserve_kg: f64,
     pub outcome: LandingOutcome,
+    /// The events it got to, the last one the end of it.
+    pub reached: Vec<FlightEvent>,
     /// The flaws that fired on the way back, in order.
     pub flaws_activated: Vec<FlawActivation>,
 }
@@ -765,6 +767,7 @@ fn fly_booster_back(
                 "no way back from this manifest: the way back from {:.1} km/s needs {:.0} m/s, the whole tank holds {:.0}",
                 budget.staging_speed_m_s / 1000.0, budget.total_m_s, has_m_s,
             ) },
+            reached: vec![FlightEvent::BoosterEntry],
             flaws_activated: activations,
         });
     }
@@ -777,7 +780,9 @@ fn fly_booster_back(
     });
 
     let mut booster = design.clone();
+    let mut reached = Vec::new();
     for event in BOOSTER_EVENTS {
+        reached.push(event);
         if !events_reached.contains(&event) {
             events_reached.push(event);
         }
@@ -812,7 +817,7 @@ fn fly_booster_back(
             }
         }
     }
-    Some(BoosterLanding { stage_index, label, mode: flyback.mode, reserve_kg: flyback.reserve_kg, outcome, flaws_activated: activations })
+    Some(BoosterLanding { stage_index, label, mode: flyback.mode, reserve_kg: flyback.reserve_kg, outcome, reached, flaws_activated: activations })
 }
 
 /// Simulate a launch. This does not modify any state — it returns a result

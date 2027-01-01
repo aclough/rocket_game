@@ -3,10 +3,11 @@
 //! from the scene and the time into it.
 
 use super::closeup::{draw_close, draw_pad, Shot};
+use super::descent::draw_descent;
 use super::*;
 use crate::flaw::FlawConsequence;
 use crate::launch::FlightEvent;
-use crate::scene::{Scene, SceneEnding};
+use crate::scene::{Scene, SceneEnding, SceneKind};
 use crate::ui::Playing;
 use ratatui::symbols::Marker;
 use ratatui::widgets::canvas::{Canvas, Context, Points};
@@ -29,22 +30,30 @@ pub(super) fn draw_scene(frame: &mut Frame, playing: &Playing, area: Rect) {
     let list_width = (inner.width / 3).clamp(26, 42).min(inner.width);
     let [picture, list] = Layout::horizontal([Constraint::Min(0), Constraint::Length(list_width)]).areas(inner);
     if picture.width >= 20 {
-        let now = Moment::of(playing);
-        match Shot::of(playing, &now) {
-            Shot::Pad => draw_pad(frame, picture, playing, &now),
-            Shot::Close => draw_close(frame, picture, playing, &now),
-            Shot::Climb => frame.render_widget(
-                Canvas::default().marker(Marker::Braille)
-                    .x_bounds([0.0, WIDTH]).y_bounds([0.0, HEIGHT])
-                    .paint(|ctx| paint_climb(ctx, &now)),
-                picture,
-            ),
+        match &scene.kind {
+            SceneKind::Launch => draw_launch(frame, picture, playing),
+            SceneKind::Landing(way) => draw_descent(frame, picture, playing, way, false),
+            SceneKind::BoosterReturn(way) => draw_descent(frame, picture, playing, way, true),
         }
     }
     let rule = Block::default().borders(Borders::LEFT).border_style(Style::default().fg(Color::DarkGray));
     let text = rule.inner(list);
     frame.render_widget(rule, list);
     frame.render_widget(Paragraph::new(step_list(playing)).wrap(Wrap { trim: false }), text);
+}
+
+fn draw_launch(frame: &mut Frame, picture: Rect, playing: &Playing) {
+    let now = Moment::of(playing);
+    match Shot::of(playing, &now) {
+        Shot::Pad => draw_pad(frame, picture, playing, &now),
+        Shot::Close => draw_close(frame, picture, playing, &now),
+        Shot::Climb => frame.render_widget(
+            Canvas::default().marker(Marker::Braille)
+                .x_bounds([0.0, WIDTH]).y_bounds([0.0, HEIGHT])
+                .paint(|ctx| paint_climb(ctx, &now)),
+            picture,
+        ),
+    }
 }
 
 /// The steps ticked off so far, the ones to come, and under them the
@@ -84,11 +93,12 @@ fn step_list(playing: &Playing) -> Vec<Line<'static>> {
             SceneEnding::Hurt(_) | SceneEnding::Held(_) => Color::Yellow,
             SceneEnding::Lost(_) => Color::Red,
         };
-        let head = match scene.ending {
-            SceneEnding::Good(_) => "",
-            SceneEnding::Hurt(_) => "Partial failure: ",
-            SceneEnding::Held(_) => "",
-            SceneEnding::Lost(_) => "Launch failure: ",
+        let head = match (&scene.ending, &scene.kind) {
+            (SceneEnding::Good(_) | SceneEnding::Held(_), _) => "",
+            (SceneEnding::Hurt(_), SceneKind::Launch) => "Partial failure: ",
+            (SceneEnding::Lost(_), SceneKind::Launch) => "Launch failure: ",
+            (SceneEnding::Hurt(_), _) => "Hard landing: ",
+            (SceneEnding::Lost(_), _) => "Crashed: ",
         };
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -136,6 +146,23 @@ fn is_loss(c: &FlawConsequence) -> bool {
     matches!(c, FlawConsequence::StageLoss)
 }
 
+/// What the faults so far have left of the engines' strength, of 1.
+pub(super) fn weakened(playing: &Playing) -> f64 {
+    let mut left = 1.0;
+    for (s, t) in playing.scene.steps.iter().zip(&playing.timeline.fault_times) {
+        if t.is_some_and(|t| playing.at >= t) {
+            for f in &s.faults {
+                match f.consequence {
+                    FlawConsequence::EngineLoss => left *= 0.5,
+                    FlawConsequence::PerformanceDegradation(_) => left *= 0.75,
+                    _ => {}
+                }
+            }
+        }
+    }
+    left
+}
+
 impl Moment {
     pub(super) fn of(playing: &Playing) -> Moment {
         let (scene, timeline, at) = (&playing.scene, &playing.timeline, playing.at);
@@ -154,17 +181,7 @@ impl Moment {
             Some(FlightEvent::MaxQ | FlightEvent::Burn { .. }) => 1.0,
             _ => 0.0,
         };
-        for (s, t) in scene.steps.iter().zip(&timeline.fault_times) {
-            if t.is_some_and(|t| at >= t) {
-                for f in &s.faults {
-                    match f.consequence {
-                        FlawConsequence::EngineLoss => flame *= 0.5,
-                        FlawConsequence::PerformanceDegradation(_) => flame *= 0.75,
-                        _ => {}
-                    }
-                }
-            }
-        }
+        flame *= weakened(playing);
         if at >= timeline.ending_start || lost_at.is_some_and(|t| at >= t) || held_at.is_some_and(|t| at >= t) {
             flame = 0.0;
         }

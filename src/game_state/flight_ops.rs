@@ -9,7 +9,7 @@ use crate::contract::Mission;
 use crate::event::{GameEvent, ProjectEvent};
 use crate::project::ProjectKind;
 use crate::flaw::FoundBy;
-use crate::scene::{CleanRuns, Scene, Stack};
+use crate::scene::{CleanRuns, Scene, SceneRecord, Stack, WayDown};
 use crate::launch::{self, FlawOwner, FlawRoll, FlawTables, LandingOutcome, LandingRecord, LaunchRecord, LaunchOutcome};
 
 use super::*;
@@ -286,7 +286,10 @@ impl GameState {
         let boosters: Vec<launch::BoosterRecord> = sim.booster_landings.iter()
             .map(|b| launch::BoosterRecord { label: b.label.clone(), outcome: b.outcome.clone(), reserve_kg: Some(b.reserve_kg) })
             .collect();
-        for b in &sim.booster_landings {
+        for (n, b) in sim.booster_landings.iter().enumerate() {
+            // One of a launch's boosters is enough to see in full, unless
+            // something goes wrong with another.
+            self.show_booster_return(&inv_rocket, &rp_design_for_review, b, n > 0);
             self.booster_came_back(&inv_rocket, &rp_design_for_review, b, &mut events);
         }
         // A vehicle lost on the way up is still a flight: review it now.
@@ -433,15 +436,14 @@ impl GameState {
     /// design's being routine (30_ANIMATIONS.md §6).
     fn show_launch(&mut self, project: RocketProjectId, vehicle: &str, destination: &str, design: &RocketDesign, sim: &launch::LaunchSimResult) {
         let clean = matches!(sim.outcome, LaunchOutcome::Success) && sim.flaws_activated.is_empty();
-        let full = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project)
-            .is_none_or(|rp| CleanRuns::count(&mut rp.clean_runs.launches, clean, &self.balance.animation));
+        let full = self.count_run(project, clean, |runs| &mut runs.launches);
         self.scenes.push(Scene::launch(vehicle, destination, Stack::of(design, &self.balance.bodies), sim, full));
     }
 
     /// The record of the launch just shown.
     fn set_scene_record(&mut self, record: &LaunchRecord) {
         if let Some(scene) = self.scenes.last_mut() {
-            scene.record = Some(record.clone());
+            scene.record = Some(SceneRecord::Launch(record.clone()));
         }
     }
 
@@ -451,6 +453,7 @@ impl GameState {
         let tables = FlawTables::snapshot(&self.player_company);
         let mut discoveries = FlawDiscoveries::default();
         let mut ended: Vec<(usize, FlightEnd)> = Vec::new();
+        let mut landings: Vec<(RocketProjectId, Scene)> = Vec::new();
 
         let today = self.date;
         for (i, flight) in self.active_flights.iter_mut().enumerate() {
@@ -459,7 +462,7 @@ impl GameState {
             }
             let end = tick_flight(
                 flight, &tables, &mut self.seed.contingent_rng, &mut events, &mut discoveries,
-                &self.balance, today,
+                &self.balance, today, &mut landings,
             );
             if let Some(end) = end {
                 ended.push((i, end));
@@ -467,6 +470,10 @@ impl GameState {
         }
 
         self.apply_flaw_discoveries(discoveries, &mut events);
+        for (project, mut scene) in landings {
+            scene.full = self.count_run(project, !scene.trouble(), |runs| &mut runs.landings);
+            self.scenes.push(scene);
+        }
 
         // Landings made today — at a stop on the way, or the arrival —
         // go into the record; a crash there ends the flight as a landing,
@@ -1361,7 +1368,8 @@ enum FlightEnd {
 /// then the touchdown; then each event's flaws. A stage loss, or a
 /// verdict that cannot land, is a crash: the flight is failed and `true`
 /// comes back. The record goes on `flight.landings`; a wrecked cargo on
-/// `flight.payload_lost`; a hard landing on `flight.launch_partial`.
+/// `flight.payload_lost`; a hard landing on `flight.launch_partial`; and
+/// the scene of it, still to be counted, on `landings`.
 fn come_down(
     flight: &mut Flight,
     today: crate::calendar::GameDate,
@@ -1369,6 +1377,7 @@ fn come_down(
     rng: &mut rand::rngs::StdRng,
     events: &mut Vec<GameEvent>,
     discoveries: &mut FlawDiscoveries,
+    landings: &mut Vec<(RocketProjectId, Scene)>,
 ) -> bool {
     let here = flight.current_location.name();
     let Some(has_atmosphere) = crate::location::DELTA_V_MAP.surface_properties(here).map(|p| p.has_atmosphere) else {
@@ -1376,6 +1385,10 @@ fn come_down(
     };
     let manifest_first = contracts_aboard(&flight.payloads).first().copied();
     let first = flight.flaws_activated.len();
+    // As it is before anything breaks.
+    let first_event = flight.events_reached.len();
+    let stack = Stack::in_flight(&flight.design, &flight.rocket, &balance.bodies);
+    let way = flight.design.stage_groups.last().and_then(|g| g.first()).map(|top| WayDown::of(top, here, has_atmosphere));
     let mut outcome = LandingOutcome::Landed;
     let touchdown_mass = flight.rocket.attached_mass_kg(&flight.design) + flight.total_payload_kg();
     let verdict = crate::edl::landing_verdict_at_mass(
@@ -1468,7 +1481,7 @@ fn come_down(
         }
         LandingOutcome::Landed => {}
     }
-    flight.landings.push(LandingRecord {
+    let record = LandingRecord {
         date: today,
         rocket_name: flight.rocket_name.clone(),
         contract_id: manifest_first,
@@ -1476,7 +1489,11 @@ fn come_down(
         payload_kg: flight.total_payload_kg(),
         outcome,
         flaws_activated: flight.flaws_activated[first..].to_vec(), reserve_kg: None,
-        });
+    };
+    if let Some(way) = way {
+        landings.push((flight.rocket_project_id, Scene::landing(stack, way, &flight.events_reached[first_event..], &record)));
+    }
+    flight.landings.push(record);
     crashed
 }
 
@@ -1612,6 +1629,7 @@ fn roll_reactor_flaws(
 /// them — and discoveries are applied after every flight has been
 /// ticked, since they touch the company the tables were snapshotted
 /// from.
+#[allow(clippy::too_many_arguments)] // the company's parts, borrowed one by one
 fn tick_flight(
     flight: &mut Flight,
     tables: &FlawTables,
@@ -1620,6 +1638,7 @@ fn tick_flight(
     discoveries: &mut FlawDiscoveries,
     balance: &crate::balance_config::BalanceConfig,
     today: crate::calendar::GameDate,
+    landings: &mut Vec<(RocketProjectId, Scene)>,
 ) -> Option<FlightEnd> {
     let (flight_cfg, nozzle_cfg) = (&balance.flight, &balance.nozzle);
     if flight.leg_days_remaining > 0 {
@@ -1769,7 +1788,7 @@ fn tick_flight(
         if let Some((_, _, to)) = leg {
             if crate::location::DELTA_V_MAP.surface_properties(to.name()).is_some()
                 && !flight.design.stage_groups.is_empty()
-                && come_down(flight, today, balance, rng, events, discoveries)
+                && come_down(flight, today, balance, rng, events, discoveries, landings)
             {
                 return Some(FlightEnd::Lost);
             }
@@ -1882,6 +1901,35 @@ impl GameState {
         })
     }
 
+    /// The landing record of a flyback booster's way back.
+    fn booster_record(&self, inv_rocket: &crate::manufacturing::InventoryRocket, landing: &launch::BoosterLanding) -> LandingRecord {
+        LandingRecord {
+            date: self.date, rocket_name: format!("{} {}", inv_rocket.rocket_name, landing.label), contract_id: None,
+            destination: "earth_surface".to_string(), payload_kg: 0.0,
+            outcome: landing.outcome.clone(), flaws_activated: landing.flaws_activated.clone(), reserve_kg: Some(landing.reserve_kg),
+        }
+    }
+
+    /// Put a booster's way back on the list for the screen and count it
+    /// (30_ANIMATIONS.md §6). `brief` keeps a clean one short.
+    fn show_booster_return(
+        &mut self, inv_rocket: &crate::manufacturing::InventoryRocket, design: &RocketDesign,
+        landing: &launch::BoosterLanding, brief: bool,
+    ) {
+        let Some(stage) = design.stage_groups.first().and_then(|g| g.get(landing.stage_index)) else { return };
+        let record = self.booster_record(inv_rocket, landing);
+        let clean = landing.outcome == LandingOutcome::Landed && landing.flaws_activated.is_empty();
+        let full = self.count_run(inv_rocket.rocket_project_id, clean, |runs| &mut runs.booster_returns) && !(clean && brief);
+        self.scenes.push(Scene::booster_return(stage, landing, &record, full, &self.balance.bodies));
+    }
+
+    /// Count one of a kind of risky thing towards its design's being
+    /// routine, and whether to show it in full.
+    fn count_run(&mut self, project: RocketProjectId, clean: bool, kind: impl Fn(&mut CleanRuns) -> &mut u32) -> bool {
+        self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project)
+            .is_none_or(|rp| CleanRuns::count(kind(&mut rp.clean_runs), clean, &self.balance.animation))
+    }
+
     /// A flyback booster's way back is over (25_3_REUSE.md §2.4): the
     /// landing record and its event, the ship busy for its turnaround,
     /// and the stage back on the shelf — flown, or damaged — when it
@@ -1893,12 +1941,9 @@ impl GameState {
         if design.stage_groups.first().is_none_or(|g| landing.stage_index >= g.len()) {
             return;
         }
-        let name = format!("{} {}", inv_rocket.rocket_name, landing.label);
-        self.player_company.landing_history.push(LandingRecord {
-            date: self.date, rocket_name: name.clone(), contract_id: None,
-            destination: "earth_surface".to_string(), payload_kg: 0.0,
-            outcome: landing.outcome.clone(), flaws_activated: landing.flaws_activated.clone(), reserve_kg: Some(landing.reserve_kg),
-        });
+        let record = self.booster_record(inv_rocket, landing);
+        let name = record.rocket_name.clone();
+        self.player_company.landing_history.push(record);
         if landing.mode == crate::stage::FlybackMode::Downrange {
             let until = self.date.add_days(self.balance.flyback.ship_turnaround_days);
             if let Some(i) = self.player_company.free_recovery_ship(self.date) {

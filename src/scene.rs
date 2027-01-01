@@ -6,8 +6,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance_config::{AnimationConfig, BodiesConfig};
-use crate::rocket::RocketDesign;
-use crate::launch::{FlawActivation, FlightEvent, LaunchOutcome, LaunchRecord, LaunchSimResult};
+use crate::rocket::{Rocket, RocketDesign};
+use crate::launch::{
+    BoosterLanding, FlawActivation, FlightEvent, LandingOutcome, LandingRecord, LaunchOutcome, LaunchRecord, LaunchSimResult,
+};
+use crate::stage::{FlybackMode, Stage};
 
 /// How many of each risky thing a design has done without a fault, up to
 /// the number that makes it routine (§6.2).
@@ -68,6 +71,14 @@ pub enum SceneEnding {
 }
 
 impl SceneEnding {
+    fn landed(outcome: &LandingOutcome, good: &str) -> SceneEnding {
+        match outcome {
+            LandingOutcome::Landed => SceneEnding::Good(good.to_string()),
+            LandingOutcome::HardLanding { reason } => SceneEnding::Hurt(reason.clone()),
+            LandingOutcome::Crashed { reason } => SceneEnding::Lost(reason.clone()),
+        }
+    }
+
     pub fn words(&self) -> &str {
         match self {
             SceneEnding::Good(w) | SceneEnding::Hurt(w) | SceneEnding::Held(w) | SceneEnding::Lost(w) => w,
@@ -85,6 +96,17 @@ pub struct StageShape {
     pub diameter_m: f64,
     pub length_m: f64,
     pub engines: u32,
+    /// Comes to a point: a side booster, or a capsule.
+    pub pointed: bool,
+}
+
+impl StageShape {
+    fn of(stage: &Stage, side: bool, bodies: &BodiesConfig) -> StageShape {
+        StageShape {
+            diameter_m: stage.body_diameter_m(bodies), length_m: stage.body_length_m(bodies),
+            engines: stage.engine_count, pointed: side || stage.heat_shield.is_some(),
+        }
+    }
 }
 
 /// The rocket's shape as it stood on the pad: its groups from the bottom
@@ -92,25 +114,89 @@ pub struct StageShape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stack {
     pub groups: Vec<Vec<StageShape>>,
-    /// The fairing's diameter; 0 without one, when the nose is as wide as
-    /// what is under it.
-    pub nose_m: f64,
+    /// The diameter of the nose on top, 0 for as wide as what is under
+    /// it; `None` without one, for a capsule or a stage by itself.
+    pub nose_m: Option<f64>,
 }
 
 impl Stack {
     pub fn of(design: &RocketDesign, bodies: &BodiesConfig) -> Stack {
+        let capsule = design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.heat_shield.is_some()));
+        let fairing = design.stage_groups.iter().flatten().filter_map(|s| s.fairing.as_ref()).map(|f| f.diameter_m).fold(0.0, f64::max);
         Stack {
-            groups: design.stage_groups.iter().map(|g| g.iter().map(|s| StageShape {
-                diameter_m: s.body_diameter_m(bodies), length_m: s.body_length_m(bodies), engines: s.engine_count,
-            }).collect()).collect(),
-            nose_m: design.stage_groups.iter().flatten().filter_map(|s| s.fairing.as_ref()).map(|f| f.diameter_m).fold(0.0, f64::max),
+            groups: design.stage_groups.iter()
+                .map(|g| g.iter().enumerate().map(|(i, s)| StageShape::of(s, i > 0, bodies)).collect())
+                .collect(),
+            nose_m: (!capsule).then_some(fairing),
+        }
+    }
+
+    /// What of a flight is still in one piece: the groups with a stage
+    /// attached, its fairing long gone.
+    pub fn in_flight(design: &RocketDesign, rocket: &Rocket, bodies: &BodiesConfig) -> Stack {
+        let mut stack = Stack { nose_m: None, ..Stack::of(design, bodies) };
+        let mut gi = 0;
+        stack.groups.retain(|_| {
+            gi += 1;
+            rocket.attached_stages_in(design, gi - 1).next().is_some()
+        });
+        stack
+    }
+}
+
+/// What a vehicle comes down onto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Rock,
+    Sea,
+    /// A flyback booster's pad, and its recovery ship.
+    Pad,
+    Ship,
+}
+
+/// How a vehicle comes down: what it has for it, and onto what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WayDown {
+    pub air: bool,
+    pub shield: bool,
+    pub canopy: bool,
+    /// Lands on its engines.
+    pub burn: bool,
+    pub legs: bool,
+    pub ground: Ground,
+}
+
+impl WayDown {
+    /// `stage` coming down onto the surface `on`.
+    pub fn of(stage: &Stage, on: &str, air: bool) -> WayDown {
+        let (canopy, legs, burn) = (stage.recovery.is_some() && air, stage.legs.is_some(), stage.landing.is_some());
+        let sea = crate::location::DELTA_V_MAP.surface_properties(on).is_some_and(|p| p.has_oceans) && !legs && !burn;
+        WayDown {
+            air, shield: stage.heat_shield.is_some(), canopy, burn, legs,
+            ground: if sea { Ground::Sea } else { Ground::Rock },
         }
     }
 }
 
-/// A launch, as the screen plays it.
+/// Which risky thing a scene is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneKind {
+    Launch,
+    Landing(WayDown),
+    BoosterReturn(WayDown),
+}
+
+/// The record of it, for the popup that follows.
+#[derive(Debug, Clone)]
+pub enum SceneRecord {
+    Launch(LaunchRecord),
+    Landing(LandingRecord),
+}
+
+/// Something risky, as the screen plays it.
 #[derive(Debug, Clone)]
 pub struct Scene {
+    pub kind: SceneKind,
     pub vehicle: String,
     /// Where it is bound, as the player reads it.
     pub destination: String,
@@ -123,21 +209,19 @@ pub struct Scene {
     /// Shown at full length, and not at the routine one.
     pub full: bool,
     /// The result to show when it is over, when there is one yet: a
-    /// launch that gets away has its record on arrival.
-    pub record: Option<LaunchRecord>,
+    /// launch that gets away has its record on arrival. A booster that
+    /// is back needs none.
+    pub record: Option<SceneRecord>,
 }
 
 impl Scene {
     pub fn launch(vehicle: &str, destination: &str, stack: Stack, sim: &LaunchSimResult, full: bool) -> Scene {
         // A booster's way back is not part of the climb.
-        let steps: Vec<SceneStep> = sim.events_reached.iter().filter(|e| !e.is_booster())
-            .map(|&event| SceneStep {
-                event,
-                faults: sim.flaws_activated.iter().filter(|a| a.event == Some(event)).cloned().collect(),
-            })
-            .collect();
+        let climb = sim.events_reached.iter().copied().filter(|e| !e.is_booster());
+        let steps = steps_of(climb, &sim.flaws_activated);
         let destination = crate::contract::destination_display_name(destination).to_string();
         Scene {
+            kind: SceneKind::Launch,
             vehicle: vehicle.to_string(),
             stack,
             unreached: sim.planned_events[steps.len().min(sim.planned_events.len())..].to_vec(),
@@ -155,10 +239,53 @@ impl Scene {
         }
     }
 
+    /// A vehicle coming down onto a surface, having got to `reached`.
+    pub fn landing(stack: Stack, way: WayDown, reached: &[FlightEvent], record: &LandingRecord) -> Scene {
+        let destination = crate::contract::destination_display_name(&record.destination).to_string();
+        Scene {
+            stack,
+            steps: steps_of(reached.iter().copied(), &record.flaws_activated),
+            unreached: crate::launch::landing_events(way.air)[reached.len()..].to_vec(),
+            kind: SceneKind::Landing(way),
+            vehicle: record.rocket_name.clone(),
+            ending: SceneEnding::landed(&record.outcome, &format!("Landed on {destination}")),
+            destination,
+            full: true,
+            record: Some(SceneRecord::Landing(record.clone())),
+        }
+    }
+
+    /// A flyback booster's way back, `stage` as it was built.
+    pub fn booster_return(stage: &Stage, back: &BoosterLanding, record: &LandingRecord, full: bool, bodies: &BodiesConfig) -> Scene {
+        let (ground, destination) = match back.mode {
+            FlybackMode::Downrange => (Ground::Ship, "Recovery Ship"),
+            FlybackMode::ReturnToSite => (Ground::Pad, "Landing Pad"),
+        };
+        let clean = record.outcome == LandingOutcome::Landed && record.flaws_activated.is_empty();
+        Scene {
+            kind: SceneKind::BoosterReturn(WayDown { ground, ..WayDown::of(stage, &record.destination, true) }),
+            vehicle: record.rocket_name.clone(),
+            destination: destination.to_string(),
+            stack: Stack { groups: vec![vec![StageShape::of(stage, back.stage_index > 0, bodies)]], nose_m: None },
+            steps: steps_of(back.reached.iter().copied(), &back.flaws_activated),
+            unreached: crate::launch::BOOSTER_EVENTS[back.reached.len()..].to_vec(),
+            ending: SceneEnding::landed(&back.outcome, &format!("Back on the {}", destination.to_lowercase())),
+            full,
+            record: (!clean).then(|| SceneRecord::Landing(record.clone())),
+        }
+    }
+
     /// Whether anything went wrong.
     pub fn trouble(&self) -> bool {
         !self.ending.is_good() || self.steps.iter().any(|s| !s.faults.is_empty())
     }
+}
+
+/// The steps `events` made, each with those of `fired` that struck then.
+fn steps_of(events: impl Iterator<Item = FlightEvent>, fired: &[FlawActivation]) -> Vec<SceneStep> {
+    events.map(|event| SceneStep {
+        event, faults: fired.iter().filter(|a| a.event == Some(event)).cloned().collect(),
+    }).collect()
 }
 
 /// How large a share of the time a step gets.
@@ -167,6 +294,8 @@ fn share(event: FlightEvent) -> f64 {
         FlightEvent::Burn { group: 0 } => 2.0,
         FlightEvent::Burn { .. } => 2.5,
         FlightEvent::Ignition { group: 0 } => 1.3,
+        FlightEvent::Descent | FlightEvent::BoosterDescent => 1.3,
+        FlightEvent::Landing | FlightEvent::BoosterLanding => 1.6,
         _ => 1.0,
     }
 }
@@ -180,7 +309,7 @@ const FAULT_AT: f64 = 0.35;
 /// When each part of a scene begins, in seconds from its start.
 #[derive(Debug, Clone)]
 pub struct Timeline {
-    /// Each step's beginning; the countdown is before the first.
+    /// Each step's beginning; a launch's countdown is before the first.
     pub step_starts: Vec<f64>,
     pub ending_start: f64,
     pub end: f64,
@@ -192,17 +321,17 @@ pub struct Timeline {
 
 impl Timeline {
     pub fn new(scene: &Scene, cfg: &AnimationConfig) -> Timeline {
-        let (total, ending) = if scene.full {
-            (cfg.launch_full_s, cfg.ending_s)
-        } else {
-            (cfg.launch_routine_s, cfg.ending_s * cfg.launch_routine_s / cfg.launch_full_s)
+        let (full, routine, lead) = match scene.kind {
+            SceneKind::Launch => (cfg.launch_full_s, cfg.launch_routine_s, COUNTDOWN_SHARE),
+            SceneKind::Landing(_) | SceneKind::BoosterReturn(_) => (cfg.landing_full_s, cfg.landing_routine_s, 0.0),
         };
+        let (total, ending) = if scene.full { (full, cfg.ending_s) } else { (routine, cfg.ending_s * routine / full) };
         // Shared among all it would have taken, so that one cut short
         // does not play slower and give itself away.
-        let shares: f64 = COUNTDOWN_SHARE
+        let shares: f64 = lead
             + scene.steps.iter().map(|s| s.event).chain(scene.unreached.iter().copied()).map(share).sum::<f64>();
         let unit = (total - ending).max(0.0) / shares;
-        let mut at = COUNTDOWN_SHARE * unit;
+        let mut at = lead * unit;
         let (mut step_starts, mut fault_times) = (Vec::new(), Vec::new());
         for step in &scene.steps {
             step_starts.push(at);
@@ -249,7 +378,11 @@ pub(crate) mod tests {
     }
 
     fn shape(diameter_m: f64, engines: u32) -> StageShape {
-        StageShape { diameter_m, length_m: diameter_m * 10.0, engines }
+        StageShape { diameter_m, length_m: diameter_m * 10.0, engines, pointed: false }
+    }
+
+    fn side() -> StageShape {
+        StageShape { pointed: true, ..shape(1.6, 1) }
     }
 
     /// A two-stage launch that reached `reached` steps, a fault at each
@@ -261,19 +394,57 @@ pub(crate) mod tests {
         };
         let all = events();
         Scene {
+            kind: SceneKind::Launch,
             vehicle: "Test 1".into(), destination: "Low Earth Orbit".into(),
             stack: Stack {
                 groups: vec![
-                    vec![shape(3.9, 7), shape(1.6, 1), shape(1.6, 1)],
+                    vec![shape(3.9, 7), side(), side()],
                     vec![shape(2.4, 1)],
                 ],
-                nose_m: 3.0,
+                nose_m: Some(3.0),
             },
             steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
                 event, faults: if faulty.contains(&i) { vec![fault(event)] } else { Vec::new() },
             }).collect(),
             unreached: all[reached..].to_vec(),
             ending, full, record: None,
+        }
+    }
+
+    /// A few ways down, each with what comes down that way: a booster to
+    /// its ship and one to its pad, a capsule under a canopy, a Mars
+    /// lander that has everything, a Moon lander, and nothing at all.
+    pub(crate) fn ways() -> Vec<(SceneKind, Stack)> {
+        let way = |air, shield, canopy, burn, legs, ground| WayDown { air, shield, canopy, burn, legs, ground };
+        let one = |s: StageShape| Stack { groups: vec![vec![s]], nose_m: None };
+        let capsule = |d: f64, l: f64| one(StageShape { diameter_m: d, length_m: l, engines: 1, pointed: true });
+        vec![
+            (SceneKind::BoosterReturn(way(true, false, false, true, true, Ground::Ship)), one(shape(3.9, 7))),
+            (SceneKind::BoosterReturn(way(true, false, false, true, true, Ground::Pad)), one(side())),
+            (SceneKind::Landing(way(true, true, true, false, false, Ground::Sea)), capsule(3.0, 3.0)),
+            (SceneKind::Landing(way(true, true, true, true, true, Ground::Rock)), capsule(4.0, 1.6)),
+            (SceneKind::Landing(way(false, false, false, true, true, Ground::Rock)), Stack {
+                groups: vec![vec![shape(1.2, 1)], vec![shape(0.8, 1)]], nose_m: None,
+            }),
+            (SceneKind::Landing(way(true, false, false, false, false, Ground::Rock)), one(shape(0.0, 0))),
+        ]
+    }
+
+    /// One of them that got through `reached` steps, with a fault at the
+    /// last if `faulty`.
+    pub(crate) fn descent(kind: SceneKind, stack: Stack, reached: usize, faulty: bool, ending: SceneEnding) -> Scene {
+        let all = match &kind {
+            SceneKind::Landing(way) => crate::launch::landing_events(way.air),
+            _ => crate::launch::BOOSTER_EVENTS.to_vec(),
+        };
+        let reached = reached.min(all.len());
+        let last = scene(1, &[0], SceneEnding::Good(String::new()), true).steps.remove(0).faults;
+        Scene {
+            kind, stack, ending, vehicle: "Test 1".into(), destination: "Down There".into(), full: true, record: None,
+            steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
+                event, faults: if faulty && i + 1 == reached { last.clone() } else { Vec::new() },
+            }).collect(),
+            unreached: all[reached..].to_vec(),
         }
     }
 

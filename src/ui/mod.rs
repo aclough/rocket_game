@@ -629,19 +629,6 @@ impl App {
         if day_events.iter().any(|e| e.importance() == crate::event::EventImportance::Critical) {
             self.active_tab = Tab::Events;
         }
-        // A landing is the launch popup's counterpart: show how it
-        // went the day it happened.
-        if matches!(self.input_mode, InputMode::Normal)
-            && day_events.iter().any(|e| matches!(
-                e, crate::event::GameEvent::Landed { .. } | crate::event::GameEvent::LandingFailed { .. }
-                | crate::event::GameEvent::BoosterRecovered { .. } | crate::event::GameEvent::BoosterLost { .. },
-            ))
-        {
-            if let Some(record) = self.game.player_company.landing_history.last().cloned() {
-                self.game.speed = crate::game_state::GameSpeed::Paused;
-                self.enter_modal(InputMode::LandingResult { record });
-            }
-        }
         // A liftable program announcement already paused the
         // game; open the programs modal on it so the block-bid
         // decision is one keypress away.

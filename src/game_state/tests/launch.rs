@@ -319,6 +319,14 @@ fn landing_flaws_roll_on_the_way_down() {
     assert!(events.iter().any(|e| matches!(e, GameEvent::LandingFailed { .. })));
     assert!(!gs.player_company.rocket_projects[0].flaws[0].discovered, "the landing never happened");
     assert!(last.flaws_activated.is_empty());
+    // Its scene is what is left of it, going no further than the descent.
+    let scene = gs.scenes.last().expect("a scene");
+    assert!(matches!(&scene.kind, crate::scene::SceneKind::Landing(way) if !way.burn && !way.air), "{:?}", scene.kind);
+    assert_eq!(scene.steps.iter().map(|s| s.event).collect::<Vec<_>>(), [crate::launch::FlightEvent::Descent]);
+    assert_eq!(scene.unreached, [crate::launch::FlightEvent::Landing]);
+    assert!(scene.full && scene.stack.groups.len() < 3 && scene.stack.groups.iter().all(|g| g[0].length_m > 0.0), "{:?}", scene.stack);
+    assert!(matches!(&scene.record, Some(crate::scene::SceneRecord::Landing(_))));
+    assert_eq!(gs.player_company.rocket_projects[0].clean_runs.landings, 0);
 
     // Too much thrust at minimum throttle: the burn cannot be timed.
     let (gs, _) = fly(Vec::new(), Some((1, 100_000.0, crate::engine::EngineCycle::GasGenerator)));
@@ -955,6 +963,14 @@ fn a_flyback_booster_comes_back_after_separation() {
     assert_eq!(landing.outcome, LandingOutcome::Landed, "{:?}", landing.outcome);
     assert_eq!(landing.rocket_name, "Shelf 1 booster");
     assert_eq!(landing.destination, "earth_surface");
+    // Its way back is a scene of its own after the climb, counted apart.
+    assert_eq!(gs.scenes.len(), 2);
+    let scene = &gs.scenes[1];
+    assert!(matches!(&scene.kind, crate::scene::SceneKind::BoosterReturn(way) if way.burn && way.ground == crate::scene::Ground::Ship));
+    assert!(scene.full && !scene.trouble() && scene.record.is_none());
+    assert_eq!(scene.steps.iter().map(|s| s.event).collect::<Vec<_>>(), crate::launch::BOOSTER_EVENTS);
+    let runs = &gs.player_company.rocket_projects[0].clean_runs;
+    assert_eq!((runs.launches, runs.booster_returns, runs.landings), (1, 1, 0));
     assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })), "{events:?}");
     assert_eq!(gs.player_company.rocket_projects[0].design.stage_groups[0][0].landings, 1, "counted on the project's stage");
     let shelf = &gs.player_company.manufacturing.inventory.stages;
@@ -1023,6 +1039,8 @@ fn two_boosters_both_come_back() {
     let names: Vec<&str> = landings.iter().map(|l| l.rocket_name.as_str()).collect();
     assert_eq!(names, ["Shelf 1 booster 1", "Shelf 1 booster 2"]);
     assert!(landings.iter().all(|l| l.outcome == LandingOutcome::Landed), "{landings:?}");
+    // One of the pair is enough to see in full.
+    assert_eq!(gs.scenes.iter().map(|s| s.full).collect::<Vec<_>>(), [true, true, false]);
     assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::BoosterRecovered { flights: 1, .. })).count(), 2);
     let mut shelf: Vec<_> = gs.player_company.manufacturing.inventory.stages.iter().map(|s| (s.group_index, s.stage_index, s.flights)).collect();
     shelf.sort();
@@ -1079,6 +1097,10 @@ fn a_booster_can_be_lost_on_its_way_back() {
     assert!(events.iter().any(|e| matches!(e, GameEvent::BoosterLost { .. })));
     assert!(gs.player_company.manufacturing.inventory.stages.is_empty(), "nothing to refurbish");
     assert!(gs.player_company.rocket_projects[0].flaws[0].discovered, "the way back found it");
+    assert!(!gs.scenes[0].trouble() && gs.scenes[1].trouble() && gs.scenes[1].record.is_some());
+    assert_eq!(gs.scenes[1].steps[2].faults.len(), 1);
+    let runs = &gs.player_company.rocket_projects[0].clean_runs;
+    assert_eq!((runs.launches, runs.booster_returns), (1, 0));
     assert_eq!(landing.flaws_activated.len(), 1);
     assert_eq!(landing.flaws_activated[0].event, Some(crate::launch::FlightEvent::BoosterLanding));
     // The log says when it bit, on what, and that the flight found it.
@@ -1110,6 +1132,7 @@ fn a_booster_can_be_lost_on_its_way_back() {
     gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], false).expect("launched");
     let landing = gs.player_company.landing_history.last().expect("a record");
     assert!(matches!(&landing.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("no way back from this manifest")), "{:?}", landing.outcome);
+    assert_eq!(gs.scenes[1].steps.iter().map(|s| s.event).collect::<Vec<_>>(), [crate::launch::FlightEvent::BoosterEntry]);
 }
 
 /// The payload table and the bid gate judge the rocket as the flight

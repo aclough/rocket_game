@@ -256,6 +256,9 @@ pub struct AnimationConfig {
     pub routine_after: u32,
     pub launch_full_s: f64,
     pub launch_routine_s: f64,
+    /// A landing, a booster's too.
+    pub landing_full_s: f64,
+    pub landing_routine_s: f64,
     /// Added for each fault, to read it.
     pub fault_s: f64,
     /// How long the last line stays, out of the full length.
@@ -269,6 +272,7 @@ impl Default for AnimationConfig {
     fn default() -> Self {
         AnimationConfig {
             routine_after: 3, launch_full_s: 10.0, launch_routine_s: 2.5,
+            landing_full_s: 8.0, landing_routine_s: 2.0,
             fault_s: 1.5, ending_s: 1.0, key_guard_s: 0.5,
         }
     }

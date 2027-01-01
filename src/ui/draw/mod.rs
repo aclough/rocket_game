@@ -4,6 +4,7 @@
 
 mod closeup;
 mod contracts;
+mod descent;
 mod designer;
 mod editors;
 mod format;
