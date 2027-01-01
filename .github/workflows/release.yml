@@ -47,6 +47,19 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
+      # Bug reports carry the version in Cargo.toml, and it is easy to
+      # tag without changing it: v0.2.0 and v0.3.0 both say 0.1.0.
+      - name: Version matches the tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error file=Cargo.toml::The tag is $TAG but Cargo.toml says $version"
+            exit 1
+          fi
+
       # build.rs stamps the binary with the commit hash, which is the
       # first line of every bug report. A build without a git dir would
       # ship binaries nobody can trace back to a commit.
