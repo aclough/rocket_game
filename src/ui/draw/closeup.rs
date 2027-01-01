@@ -72,7 +72,7 @@ pub(super) struct Piece {
     group: usize,
     /// From the bottom of the stack, and from its middle line.
     pub(super) along: f64,
-    across: f64,
+    pub(super) across: f64,
     length: f64,
     pub(super) width: f64,
     /// Comes to a point: the nose, a capsule, the tops of side boosters.

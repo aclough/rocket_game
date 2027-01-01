@@ -355,6 +355,20 @@ landing pad or recovery ship).
 - One lost without a flaw (no landing burn, too fast, no legs) falls out of the
   step that doomed it and hits the ground.
 
+**Step 4, docking.** In `src/ui/draw/docking.rs`. The two craft close nose to
+nose over the edge of the world they circle, or among the stars alone when they
+circle none, and a ring of light shows them latching on.
+
+- **Every docking flaw only costs delta-v**, so a fault never stops one. The
+  craft is thrown back just before contact and has to come in again. Since the
+  flaw can be on either craft, its words say which.
+- **It counts for both designs**, and is routine once it is for both. One with a
+  fault counts for neither.
+- **Craft can dock on a surface**, which the plan had missed. There one hops
+  across on its engines to stand beside the other.
+- There is no popup and the game does not stop, as with a booster home safe.
+- What is already docked to either craft is not drawn.
+
 ## 11. Afterwards
 
 Not part of this plan; to take up once the steps above are done.

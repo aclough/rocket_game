@@ -234,11 +234,11 @@ fn draw_touchdown(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment
     });
 }
 
-fn widest(stack: &crate::scene::Stack) -> f64 {
+pub(super) fn widest(stack: &crate::scene::Stack) -> f64 {
     stack.groups.iter().flatten().map(|s| s.diameter_m).fold(0.0, f64::max)
 }
 
-fn placed(all: Vec<Piece>, pose: Pose) -> Vec<(Piece, Pose)> {
+pub(super) fn placed(all: Vec<Piece>, pose: Pose) -> Vec<(Piece, Pose)> {
     all.into_iter().map(|p| { let at = pose.of(&p); (p, at) }).collect()
 }
 
@@ -246,7 +246,7 @@ fn first_group(all: &[(Piece, Pose)]) -> usize {
     all.first().map_or(0, |(p, _)| p.group())
 }
 
-fn paint_standing(ctx: &mut Context, all: &[(Piece, Pose)], dot: f64) {
+pub(super) fn paint_standing(ctx: &mut Context, all: &[(Piece, Pose)], dot: f64) {
     for (p, at) in all {
         p.paint(ctx, *at, dot, group_color(p.group()));
     }
@@ -254,7 +254,7 @@ fn paint_standing(ctx: &mut Context, all: &[(Piece, Pose)], dot: f64) {
 
 /// Specks going by, for one that has moved `by` along `along`, in a
 /// picture centred on 0.
-fn paint_passing(ctx: &mut Context, view: &View, by: f64, along: (f64, f64), count: u64) {
+pub(super) fn paint_passing(ctx: &mut Context, view: &View, by: f64, along: (f64, f64), count: u64) {
     let (w, h) = (view.width, view.height);
     let specks: Vec<_> = (0..count).map(|n| (
         (scatter(n) * w - along.0 * by).rem_euclid(w) - w / 2.0,
@@ -297,7 +297,7 @@ fn paint_canopy(ctx: &mut Context, pose: Pose, length: f64, size: f64, open: f64
     dots(ctx, &dome, Color::LightRed);
 }
 
-fn paint_ground(ctx: &mut Context, view: &View, ground: Ground, across: f64, at: f64) {
+pub(super) fn paint_ground(ctx: &mut Context, view: &View, ground: Ground, across: f64, at: f64) {
     let (w, dot) = (view.width, view.dot);
     let n = (w / dot) as i32;
     let line = |y: &dyn Fn(f64) -> f64| (0..=n).map(|i| { let x = i as f64 * dot - w / 2.0; (x, y(x)) }).collect::<Vec<_>>();

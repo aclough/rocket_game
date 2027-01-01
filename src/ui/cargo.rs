@@ -202,6 +202,7 @@ mod tests {
         press(&mut app, "25⏎");
         assert_eq!(app.status_message.as_deref(), Some("Loaded"));
         app.game.dock_spacecraft(0, 1).unwrap();
+        app.game.scenes.clear();
         press(&mut app, "t");
         let InputMode::CargoPick { rows, .. } = &app.input_mode else { panic!() };
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();

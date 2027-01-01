@@ -767,6 +767,30 @@ fn a_rendezvous_flaw_costs_the_docking_craft_delta_v() {
     assert!((clean - left(Some(80.0), Some(60.0)) - 140.0).abs() < 1e-3);
 }
 
+/// A docking is shown, and counts towards both designs' being routine;
+/// a flaw on either side makes it a full-length one that counts for
+/// neither (30_ANIMATIONS.md §6.2).
+#[test]
+fn a_docking_is_shown_and_counted_for_both() {
+    let dock = |flaw: Option<f64>, runs: [u32; 2]| {
+        let mut gs = ship_and_tug(None, flaw);
+        for (project, runs) in [LEM, CSM].into_iter().zip(runs) {
+            gs.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project).unwrap().clean_runs.dockings = runs;
+        }
+        gs.dock_spacecraft(0, 1).unwrap();
+        let [scene] = &gs.scenes[..] else { panic!("one scene, got {}", gs.scenes.len()) };
+        assert_eq!((scene.vehicle.as_str(), scene.destination.as_str()), (lem().name.as_str(), csm().name.as_str()));
+        assert_eq!(scene.trouble(), flaw.is_some());
+        assert!(scene.steps.iter().flat_map(|s| &s.faults).all(|f| f.source.starts_with(&csm().name)), "it says whose it was");
+        let now = [LEM, CSM].map(|p| gs.player_company.rocket_projects.iter().find(|rp| rp.project_id == p).unwrap().clean_runs.dockings);
+        (scene.full, now)
+    };
+    assert_eq!(dock(None, [0, 0]), (true, [1, 1]));
+    assert_eq!(dock(None, [3, 2]), (true, [3, 3]), "routine for one side only");
+    assert_eq!(dock(None, [3, 3]), (false, [3, 3]));
+    assert_eq!(dock(Some(40.0), [3, 1]), (true, [3, 1]));
+}
+
 /// With less than that in its tanks it docks on what it has.
 #[test]
 fn a_rendezvous_flaw_never_loses_the_craft() {

@@ -1020,7 +1020,8 @@ impl GameState {
         if let Some(sc) = [small, large].into_iter().find(|sc| !sc.design.has_docking_port()) {
             return Err(crate::mission::no_port_words(&sc.name));
         }
-        self.roll_rendezvous(small_idx, large_idx);
+        let fired = self.roll_rendezvous(small_idx, large_idx);
+        self.show_docking(small_idx, large_idx, &fired);
         // Remove the smaller first; if its index was below the larger's,
         // the larger's index has shifted down by one.
         let small = self.spacecraft.remove(small_idx);
@@ -1052,8 +1053,10 @@ impl GameState {
 
     /// The rendezvous flaws of a docking pair (28_2_DOCKING_AND_CARGO.md
     /// §2): each side's port can make it harder, and the one doing the
-    /// docking burns the difference, or whatever it has left.
-    fn roll_rendezvous(&mut self, docking: usize, target: usize) {
+    /// docking burns the difference, or whatever it has left. What fired,
+    /// each with the name of the craft it fired on.
+    fn roll_rendezvous(&mut self, docking: usize, target: usize) -> Vec<launch::FlawActivation> {
+        let mut fired = Vec::new();
         let event = launch::FlightEvent::Rendezvous;
         let mut news = Vec::new();
         let mut discoveries = FlawDiscoveries::default();
@@ -1066,6 +1069,7 @@ impl GameState {
             push_activation_events(&mut news, &sc.name, &roll.activations);
             discoveries.record(&roll);
             extra_dv += roll.extra_dv_m_s;
+            fired.extend(roll.activations.into_iter().map(|a| launch::FlawActivation { source: format!("{}, {}", sc.name, a.source), ..a }));
             let (project, exercised) = (sc.rocket_project_id, (event.phase(), event.group(&sc.design)));
             if let Some(rp) = self.player_company.rocket_projects.iter_mut().find(|rp| rp.project_id == project) {
                 rp.add_to_flight_review(exercised, &self.balance.flaws);
@@ -1078,6 +1082,24 @@ impl GameState {
         for event in news {
             self.log(event);
         }
+        fired
+    }
+
+    /// Put a docking on the list for the screen and count it towards both
+    /// designs' being routine (30_ANIMATIONS.md §6): it takes the two of
+    /// them, so it is routine when it is for both.
+    fn show_docking(&mut self, docking: usize, target: usize, fired: &[launch::FlawActivation]) {
+        let (project, other) = (self.spacecraft[docking].rocket_project_id, self.spacecraft[target].rocket_project_id);
+        let mut full = self.count_run(project, fired.is_empty(), |runs| &mut runs.dockings);
+        if other != project {
+            full |= self.count_run(other, fired.is_empty(), |runs| &mut runs.dockings);
+        }
+        let side = |i: usize| {
+            let sc = &self.spacecraft[i];
+            (sc.name.as_str(), Stack::in_flight(&sc.design, &sc.rocket, &self.balance.bodies))
+        };
+        let scene = Scene::docking(side(docking), side(target), self.spacecraft[target].location, fired, full);
+        self.scenes.push(scene);
     }
 
     /// Take a spacecraft off the books with everything docked to it, for

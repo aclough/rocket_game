@@ -10,6 +10,7 @@ use crate::rocket::{Rocket, RocketDesign};
 use crate::launch::{
     BoosterLanding, FlawActivation, FlightEvent, LandingOutcome, LandingRecord, LaunchOutcome, LaunchRecord, LaunchSimResult,
 };
+use crate::location::LocationId;
 use crate::stage::{FlybackMode, Stage};
 
 /// How many of each risky thing a design has done without a fault, up to
@@ -56,6 +57,8 @@ impl CleanRuns {
 #[derive(Debug, Clone)]
 pub struct SceneStep {
     pub event: FlightEvent,
+    /// As the player reads it.
+    pub name: String,
     pub faults: Vec<FlawActivation>,
 }
 
@@ -179,12 +182,19 @@ impl WayDown {
 }
 
 /// Which risky thing a scene is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SceneKind {
     Launch,
     Landing(WayDown),
     BoosterReturn(WayDown),
+    /// Onto a craft of this shape, waiting at a place.
+    Docking { target: Stack, at: LocationId },
 }
+
+/// What a docking looks like. All of it is the one `Rendezvous` event,
+/// whose faults strike as the two are about to meet.
+const DOCKING_STEPS: [&str; 3] = ["approach", "final approach", "contact"];
+const DOCKING_FAULTS_AT: usize = 1;
 
 /// The record of it, for the popup that follows.
 #[derive(Debug, Clone)]
@@ -275,6 +285,27 @@ impl Scene {
         }
     }
 
+    /// `vehicle` docking onto `target`, each as it is now; `fired` is
+    /// what was wrong with either's port. However it goes, they dock.
+    pub fn docking(
+        (vehicle, stack): (&str, Stack), (onto, target): (&str, Stack), at: LocationId, fired: &[FlawActivation], full: bool,
+    ) -> Scene {
+        Scene {
+            kind: SceneKind::Docking { target, at },
+            vehicle: vehicle.to_string(),
+            destination: onto.to_string(),
+            stack,
+            steps: DOCKING_STEPS.iter().enumerate().map(|(i, name)| SceneStep {
+                event: FlightEvent::Rendezvous, name: name.to_string(),
+                faults: if i == DOCKING_FAULTS_AT { fired.to_vec() } else { Vec::new() },
+            }).collect(),
+            unreached: Vec::new(),
+            ending: SceneEnding::Good(format!("Docked with {onto}")),
+            full,
+            record: None,
+        }
+    }
+
     /// Whether anything went wrong.
     pub fn trouble(&self) -> bool {
         !self.ending.is_good() || self.steps.iter().any(|s| !s.faults.is_empty())
@@ -284,7 +315,7 @@ impl Scene {
 /// The steps `events` made, each with those of `fired` that struck then.
 fn steps_of(events: impl Iterator<Item = FlightEvent>, fired: &[FlawActivation]) -> Vec<SceneStep> {
     events.map(|event| SceneStep {
-        event, faults: fired.iter().filter(|a| a.event == Some(event)).cloned().collect(),
+        event, name: event.word(), faults: fired.iter().filter(|a| a.event == Some(event)).cloned().collect(),
     }).collect()
 }
 
@@ -324,6 +355,7 @@ impl Timeline {
         let (full, routine, lead) = match scene.kind {
             SceneKind::Launch => (cfg.launch_full_s, cfg.launch_routine_s, COUNTDOWN_SHARE),
             SceneKind::Landing(_) | SceneKind::BoosterReturn(_) => (cfg.landing_full_s, cfg.landing_routine_s, 0.0),
+            SceneKind::Docking { .. } => (cfg.docking_full_s, cfg.docking_routine_s, 0.0),
         };
         let (total, ending) = if scene.full { (full, cfg.ending_s) } else { (routine, cfg.ending_s * routine / full) };
         // Shared among all it would have taken, so that one cut short
@@ -404,7 +436,7 @@ pub(crate) mod tests {
                 nose_m: Some(3.0),
             },
             steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
-                event, faults: if faulty.contains(&i) { vec![fault(event)] } else { Vec::new() },
+                event, name: event.word(), faults: if faulty.contains(&i) { vec![fault(event)] } else { Vec::new() },
             }).collect(),
             unreached: all[reached..].to_vec(),
             ending, full, record: None,
@@ -442,10 +474,24 @@ pub(crate) mod tests {
         Scene {
             kind, stack, ending, vehicle: "Test 1".into(), destination: "Down There".into(), full: true, record: None,
             steps: all[..reached].iter().enumerate().map(|(i, &event)| SceneStep {
-                event, faults: if faulty && i + 1 == reached { last.clone() } else { Vec::new() },
+                event, name: event.word(), faults: if faulty && i + 1 == reached { last.clone() } else { Vec::new() },
             }).collect(),
             unreached: all[reached..].to_vec(),
         }
+    }
+
+    /// A lander docking onto a longer ship at `at`, with so many faults.
+    pub(crate) fn docking(at: &str, faults: usize, full: bool) -> Scene {
+        let fired = vec![FlawActivation {
+            flaw_description: "Capture ring rebounds".into(), consequence: FlawConsequence::ExtraDeltaV(40.0),
+            source: "Rocket LEM S1".into(), event: Some(FlightEvent::Rendezvous),
+        }; faults];
+        let lem = Stack { groups: vec![vec![shape(0.6, 1)]], nose_m: None };
+        let ship = Stack {
+            groups: vec![vec![shape(1.2, 1)], vec![StageShape { diameter_m: 1.4, length_m: 2.5, engines: 0, pointed: true }]],
+            nose_m: None,
+        };
+        Scene::docking(("LEM 1", lem), ("CSM 1", ship), LocationId::of(at), &fired, full)
     }
 
     /// Three clean runs make it routine; one with a fault counts for

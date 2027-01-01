@@ -4,6 +4,7 @@
 
 use super::closeup::{draw_close, draw_pad, Shot};
 use super::descent::draw_descent;
+use super::docking::draw_docking;
 use super::*;
 use crate::flaw::FlawConsequence;
 use crate::launch::FlightEvent;
@@ -34,6 +35,7 @@ pub(super) fn draw_scene(frame: &mut Frame, playing: &Playing, area: Rect) {
             SceneKind::Launch => draw_launch(frame, picture, playing),
             SceneKind::Landing(way) => draw_descent(frame, picture, playing, way, false),
             SceneKind::BoosterReturn(way) => draw_descent(frame, picture, playing, way, true),
+            SceneKind::Docking { target, at } => draw_docking(frame, picture, playing, target, *at),
         }
     }
     let rule = Block::default().borders(Borders::LEFT).border_style(Style::default().fg(Color::DarkGray));
@@ -75,7 +77,7 @@ fn step_list(playing: &Playing) -> Vec<Line<'static>> {
         } else {
             (" ", Style::default().fg(Color::DarkGray))
         };
-        lines.push(Line::from(Span::styled(format!("  {mark} {}", step.event.word()), style)));
+        lines.push(Line::from(Span::styled(format!("  {mark} {}", step.name), style)));
         if struck {
             for fault in &step.faults {
                 words.push(Line::from(""));

@@ -528,6 +528,9 @@ mod tests {
         press(&mut app, &[key('d')]);
         assert!(matches!(&app.input_mode, InputMode::DockSelectLarge { small_idx: 1, candidates, .. } if *candidates == [0]));
         press(&mut app, &[KeyCode::Enter]);
+        assert!(matches!(app.input_mode, InputMode::Scene(_)), "they are seen to meet");
+        app.sit_through();
+        assert_eq!(app.status_message.as_deref(), Some("Docked"));
         assert_eq!(names(&app), ["CSM 1", "CSM 3"]);
         press(&mut app, &[key('u')]);
         assert_eq!(app.status_message.as_deref(), Some("Nothing is docked to CSM 3"));
@@ -583,7 +586,9 @@ mod tests {
         press(&mut app, &[KeyCode::Enter]);
         assert_eq!(names(&app)[1], "CSM 2b", "never without a name");
 
-        press(&mut app, &[key('d'), KeyCode::Enter, KeyCode::Up, key('x')]);
+        press(&mut app, &[key('d'), KeyCode::Enter]);
+        app.sit_through();
+        press(&mut app, &[KeyCode::Up, key('x')]);
         let screen = render(&app, 80, 24);
         assert!(screen.contains("Remove CSM 1 at Low Earth Orbit?") && screen.contains("CSM 2b"), "{screen}");
         let money = app.game.player_company.money;
