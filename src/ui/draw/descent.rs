@@ -158,9 +158,16 @@ fn draw_touchdown(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment
     let size = length.max(across);
     let view = View::fitting(area, size * 3.0, if way.canopy && !way.burn { size * 5.0 } else { size * 2.8 });
     let dot = view.dot;
-    let (all, length) = pieces(stack, 0, dot);
-    let bell = all.iter().filter(|p| p.along == 0.0).map(|p| p.bell()).fold(0.0, f64::max);
-    let rest = if way.ground == Ground::Sea { -length * 0.25 } else { bell.max(if way.legs { (across * 0.45).max(size * 0.06) } else { 0.0 }) + dot };
+    let (mut all, length) = pieces(stack, 0, dot);
+    // A bare lander's legs are out all the time; any other lets them
+    // down here.
+    let splayed = all.iter().any(|p| p.splayed());
+    let lowers = way.legs && !splayed;
+    if lowers {
+        all.iter_mut().for_each(|p| p.legs = false);
+    }
+    let bell = all.iter().filter(|p| p.along == 0.0).map(|p| p.foot()).fold(0.0, f64::max);
+    let rest = if way.ground == Ground::Sea { -length * 0.25 } else { bell.max(if lowers { (across * 0.45).max(size * 0.06) } else { 0.0 }) + dot };
 
     let from = view.height * 0.55;
     let fell = down.doomed.map(|t| t - if down.falls { FALL_S } else { 0.0 });
@@ -216,7 +223,7 @@ fn draw_touchdown(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment
             dots(ctx, &dust, color);
         }
         ctx.layer();
-        if way.legs {
+        if lowers {
             let top = (across * 0.4).max(size * 0.1).min(length * 0.4);
             let out = (across * 0.5).max(size * 0.12);
             let legs: Vec<_> = [-1.0, 1.0].into_iter().flat_map(|side| {
@@ -235,7 +242,7 @@ fn draw_touchdown(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment
 }
 
 pub(super) fn widest(stack: &crate::scene::Stack) -> f64 {
-    stack.groups.iter().flatten().map(|s| s.diameter_m).fold(0.0, f64::max)
+    stack.groups.iter().flatten().map(|s| s.span_m()).fold(0.0, f64::max)
 }
 
 pub(super) fn placed(all: Vec<Piece>, pose: Pose) -> Vec<(Piece, Pose)> {

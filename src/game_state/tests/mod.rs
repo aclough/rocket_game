@@ -55,7 +55,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
             PropellantFraction { propellant: Propellant::LOX, mass_fraction: 0.6 },
             PropellantFraction { propellant: Propellant::RP1, mass_fraction: 0.4 },
         ],
-        propulsion: Propulsion::nozzle(9_000_000.0, 10.96, 1.2, false),
+        propulsion: Propulsion::nozzle(9_000_000.0, 10.96, 1.2, true),
     };
 
     let engine2 = EngineDesign {
@@ -69,7 +69,7 @@ fn make_three_stage_design() -> (RocketDesign, Vec<crate::engine_project::Engine
             PropellantFraction { propellant: Propellant::LOX, mass_fraction: 0.6 },
             PropellantFraction { propellant: Propellant::RP1, mass_fraction: 0.4 },
         ],
-        propulsion: Propulsion::nozzle(9_000_000.0, 10.96, 1.2, false),
+        propulsion: Propulsion::nozzle(9_000_000.0, 10.96, 1.2, true),
     };
 
     let stage1 = Stage {

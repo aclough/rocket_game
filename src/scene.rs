@@ -103,16 +103,48 @@ pub struct StageShape {
     pub engines: u32,
     /// Comes to a point: a side booster, or a capsule.
     pub pointed: bool,
+    pub legs: bool,
+    /// Grid fins: a booster that lands on its engines.
+    pub fins: bool,
+    /// Part of a vehicle only for where there is no air: bare tanks and
+    /// struts in place of a smooth skin.
+    pub vacuum: bool,
 }
 
 impl StageShape {
+    /// A smooth stage with nothing on it.
+    pub fn plain(diameter_m: f64, length_m: f64, engines: u32) -> StageShape {
+        StageShape { diameter_m, length_m, engines, pointed: false, legs: false, fins: false, vacuum: false }
+    }
+
     fn of(stage: &Stage, side: bool, bodies: &BodiesConfig) -> StageShape {
         StageShape {
-            diameter_m: stage.body_diameter_m(bodies), length_m: stage.body_length_m(bodies),
-            engines: stage.engine_count, pointed: side || stage.heat_shield.is_some(),
+            pointed: side || stage.heat_shield.is_some(), legs: stage.legs.is_some(),
+            ..StageShape::plain(stage.body_diameter_m(bodies), stage.body_length_m(bodies), stage.engine_count)
         }
     }
+
+    /// Stage `si` of group `gi`, as part of the whole vehicle.
+    fn on(design: &RocketDesign, gi: usize, si: usize, bodies: &BodiesConfig) -> StageShape {
+        let stage = &design.stage_groups[gi][si];
+        let shape = StageShape::of(stage, si > 0, bodies);
+        if design.is_vacuum_only() {
+            // The same volume, squat.
+            let fineness = bodies.vacuum_drawn_fineness.max(0.1);
+            let diameter_m = (shape.diameter_m.powi(2) * shape.length_m / fineness).cbrt();
+            return StageShape { diameter_m, length_m: diameter_m * fineness, pointed: false, vacuum: true, ..shape };
+        }
+        StageShape { fins: gi == 0 && design.stage_groups.len() > 1 && stage.flyback().is_some(), ..shape }
+    }
+
+    /// How wide it stands, legs and all.
+    pub fn span_m(&self) -> f64 {
+        self.diameter_m * if self.vacuum && self.legs { SPLAY } else { 1.0 }
+    }
 }
+
+/// How far apart a vacuum-only lander's feet are, in widths of its body.
+pub const SPLAY: f64 = 1.6;
 
 /// The rocket's shape as it stood on the pad: its groups from the bottom
 /// up, each with its core first and then its side boosters.
@@ -129,8 +161,8 @@ impl Stack {
         let capsule = design.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.heat_shield.is_some()));
         let fairing = design.stage_groups.iter().flatten().filter_map(|s| s.fairing.as_ref()).map(|f| f.diameter_m).fold(0.0, f64::max);
         Stack {
-            groups: design.stage_groups.iter()
-                .map(|g| g.iter().enumerate().map(|(i, s)| StageShape::of(s, i > 0, bodies)).collect())
+            groups: design.stage_groups.iter().enumerate()
+                .map(|(gi, g)| (0..g.len()).map(|si| StageShape::on(design, gi, si, bodies)).collect())
                 .collect(),
             nose_m: (!capsule).then_some(fairing),
         }
@@ -153,10 +185,10 @@ impl Stack {
     /// built to: with its last engine it loses its tanks
     /// (`Stage::disable`), which is where its size comes from.
     pub fn sized_as(&mut self, built: &RocketDesign, bodies: &BodiesConfig) {
-        for (shapes, stages) in self.groups.iter_mut().zip(&built.stage_groups) {
+        for (gi, (shapes, stages)) in self.groups.iter_mut().zip(&built.stage_groups).enumerate() {
             for (si, (shape, stage)) in shapes.iter_mut().zip(stages).enumerate() {
                 if shape.engines == 0 && stage.engine_count > 0 {
-                    *shape = StageShape { engines: 0, ..StageShape::of(stage, si > 0, bodies) };
+                    *shape = StageShape { engines: 0, ..StageShape::on(built, gi, si, bodies) };
                 }
             }
         }
@@ -181,7 +213,7 @@ impl Parcel {
             return Some(Parcel { stack: Stack::in_flight(design, rocket, bodies), panels: false });
         }
         let side = (payload.mass_kg() / PACKED_KG_M3).cbrt();
-        let body = StageShape { diameter_m: side, length_m: side * 1.3, engines: 0, pointed: false };
+        let body = StageShape::plain(side, side * 1.3, 0);
         (side > 0.0).then(|| Parcel { stack: Stack { groups: vec![vec![body]], nose_m: None }, panels: true })
     }
 }
@@ -318,7 +350,7 @@ impl Scene {
             kind: SceneKind::BoosterReturn(WayDown { ground, ..WayDown::of(stage, &record.destination, true) }),
             vehicle: record.rocket_name.clone(),
             destination: destination.to_string(),
-            stack: Stack { groups: vec![vec![StageShape::of(stage, back.stage_index > 0, bodies)]], nose_m: None },
+            stack: Stack { groups: vec![vec![StageShape { fins: true, ..StageShape::of(stage, back.stage_index > 0, bodies) }]], nose_m: None },
             steps: steps_of(back.reached.iter().copied(), &back.flaws_activated),
             unreached: crate::launch::BOOSTER_EVENTS[back.reached.len()..].to_vec(),
             ending: SceneEnding::landed(&back.outcome, &format!("Back on the {}", destination.to_lowercase())),
@@ -496,7 +528,12 @@ pub(crate) mod tests {
     }
 
     fn shape(diameter_m: f64, engines: u32) -> StageShape {
-        StageShape { diameter_m, length_m: diameter_m * 10.0, engines, pointed: false }
+        StageShape::plain(diameter_m, diameter_m * 10.0, engines)
+    }
+
+    /// A vacuum-only lander.
+    pub(crate) fn lem() -> StageShape {
+        StageShape { legs: true, vacuum: true, ..StageShape::plain(2.2, 2.0, 1) }
     }
 
     fn side() -> StageShape {
@@ -535,15 +572,16 @@ pub(crate) mod tests {
     pub(crate) fn ways() -> Vec<(SceneKind, Stack)> {
         let way = |air, shield, canopy, burn, legs, ground| WayDown { air, shield, canopy, burn, legs, ground };
         let one = |s: StageShape| Stack { groups: vec![vec![s]], nose_m: None };
-        let capsule = |d: f64, l: f64| one(StageShape { diameter_m: d, length_m: l, engines: 1, pointed: true });
+        let capsule = |d: f64, l: f64| one(StageShape { pointed: true, ..StageShape::plain(d, l, 1) });
         vec![
-            (SceneKind::BoosterReturn(way(true, false, false, true, true, Ground::Ship)), one(shape(3.9, 7))),
+            (SceneKind::BoosterReturn(way(true, false, false, true, true, Ground::Ship)), one(StageShape { legs: true, fins: true, ..shape(3.9, 7) })),
             (SceneKind::BoosterReturn(way(true, false, false, true, true, Ground::Pad)), one(side())),
             (SceneKind::Landing(way(true, true, true, false, false, Ground::Sea)), capsule(3.0, 3.0)),
             (SceneKind::Landing(way(true, true, true, true, true, Ground::Rock)), capsule(4.0, 1.6)),
             (SceneKind::Landing(way(false, false, false, true, true, Ground::Rock)), Stack {
                 groups: vec![vec![shape(1.2, 1)], vec![shape(0.8, 1)]], nose_m: None,
             }),
+            (SceneKind::Landing(way(false, false, false, true, true, Ground::Rock)), one(lem())),
             (SceneKind::Landing(way(true, false, false, false, false, Ground::Rock)), one(shape(0.0, 0))),
         ]
     }
@@ -572,9 +610,9 @@ pub(crate) mod tests {
             flaw_description: "Capture ring rebounds".into(), consequence: FlawConsequence::ExtraDeltaV(40.0),
             source: "Rocket LEM S1".into(), event: Some(FlightEvent::Rendezvous),
         }; faults];
-        let lem = Stack { groups: vec![vec![shape(0.6, 1)]], nose_m: None };
+        let lem = Stack { groups: vec![vec![lem()]], nose_m: None };
         let ship = Stack {
-            groups: vec![vec![shape(1.2, 1)], vec![StageShape { diameter_m: 1.4, length_m: 2.5, engines: 0, pointed: true }]],
+            groups: vec![vec![shape(1.2, 1)], vec![StageShape { pointed: true, ..StageShape::plain(1.4, 2.5, 0) }]],
             nose_m: None,
         };
         Scene::docking(("LEM 1", lem), ("CSM 1", ship), LocationId::of(at), &fired, full)
@@ -597,7 +635,7 @@ pub(crate) mod tests {
         let sat = |kg| Parcel::of(&Payload::TestMass { mass_kg: kg }, &bodies).unwrap();
         let mut parcels = vec![sat(900.0)];
         if two {
-            parcels.insert(0, Parcel { stack: Stack { groups: vec![vec![shape(0.8, 1)]], nose_m: None }, panels: false });
+            parcels.insert(0, Parcel { stack: Stack { groups: vec![vec![lem()]], nose_m: None }, panels: false });
             parcels.push(sat(300.0));
         }
         let fired = [FlawActivation {

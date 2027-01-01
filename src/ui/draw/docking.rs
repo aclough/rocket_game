@@ -121,8 +121,8 @@ impl Meeting<'_> {
         let ((ours, long), (theirs, other)) = (pieces(stack, 0, dot), pieces(self.target, 0, dot));
         let (gap, thrown) = closing(playing);
 
-        let half = |all: &[Piece]| all.iter().map(|p| p.across.abs() + p.width / 2.0).fold(0.0, f64::max);
-        let foot = |all: &[Piece]| all.iter().filter(|p| p.along == 0.0).map(|p| p.bell()).fold(0.0, f64::max);
+        let half = |all: &[Piece]| all.iter().map(|p| p.across.abs() + p.half_span()).fold(0.0, f64::max);
+        let foot = |all: &[Piece]| all.iter().filter(|p| p.along == 0.0).map(|p| p.foot()).fold(0.0, f64::max);
         let (near, far) = (half(&ours), half(&theirs));
         let meet = near - far;
         let waiting = Pose { x: meet + far, y: foot(&theirs), dx: 0.0, dy: 1.0 };

@@ -105,8 +105,8 @@ impl Release<'_> {
         let dot = view.dot;
         let starts = self.stacked(dot).0;
         let (ours, length) = pieces(&scene.stack, 0, dot);
-        let half = ours.iter().map(|p| p.across.abs() + p.width / 2.0).fold(0.0, f64::max);
-        let foot = ours.iter().filter(|p| p.along == 0.0).map(|p| p.bell()).fold(0.0, f64::max);
+        let half = ours.iter().map(|p| p.across.abs() + p.half_span()).fold(0.0, f64::max);
+        let foot = ours.iter().filter(|p| p.along == 0.0).map(|p| p.foot()).fold(0.0, f64::max);
         let carrier = Pose { x: -beside / 2.0, y: foot, dx: 0.0, dy: 1.0 };
         let ours = placed(ours, carrier);
 
@@ -125,7 +125,7 @@ impl Release<'_> {
                 let wide = widest(&parcel.stack).max(2.0 * dot);
                 let slot = edge + wide * 0.8;
                 edge += wide * 1.6 + dot;
-                let (from, bell) = (foot + length + dot + starts[i], all.iter().map(|p| p.bell()).fold(0.0, f64::max));
+                let (from, bell) = (foot + length + dot + starts[i], all.iter().map(|p| p.foot()).fold(0.0, f64::max));
                 let since = self.since(i);
                 // Out over the side, and then down.
                 let p = since.map_or(0.0, |t| (t / if self.lost { DROP_S } else { LOWER_S }).min(1.0));

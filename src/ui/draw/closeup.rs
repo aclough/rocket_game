@@ -2,12 +2,13 @@
 //! the pad, and out on the climb when it stages or something breaks.
 //! Everything is in metres and in proportion.
 
+use super::descent::widest;
 use super::docking::paint_world;
 use super::scene::{dots, heading, scatter, Moment};
 use super::*;
 use crate::launch::FlightEvent;
 use crate::location::LocationId;
-use crate::scene::{SceneEnding, Stack};
+use crate::scene::{SceneEnding, Stack, SPLAY};
 use crate::ui::Playing;
 use ratatui::symbols::Marker;
 use ratatui::widgets::canvas::{Canvas, Context};
@@ -80,13 +81,42 @@ pub(super) struct Piece {
     /// Comes to a point: the nose, a capsule, the tops of side boosters.
     pointed: bool,
     pub(super) engines: bool,
+    pub(super) legs: bool,
+    fins: bool,
+    vacuum: bool,
+    /// Nothing above it: where a vacuum-only craft has its cabin.
+    top: bool,
 }
 
 impl Piece {
     /// How far its engine bells stick out below it: not at all from a
     /// squat body, which has them behind its shield.
     pub(super) fn bell(&self) -> f64 {
+        if self.vacuum {
+            return if self.engines { self.width * 0.16 } else { 0.0 };
+        }
         if self.engines && self.length > 2.0 * self.width { self.width * 0.45 } else { 0.0 }
+    }
+
+    /// Stands on legs that are out all the time.
+    pub(super) fn splayed(&self) -> bool {
+        self.vacuum && self.legs
+    }
+
+    /// How far below it the ground is when it stands: under its bells,
+    /// or its feet if they are out.
+    pub(super) fn foot(&self) -> f64 {
+        if self.splayed() { self.width * 0.24 } else { self.bell() }
+    }
+
+    /// From its middle line to the widest it gets, feet and all.
+    pub(super) fn half_span(&self) -> f64 {
+        self.width / 2.0 * if self.splayed() { SPLAY } else { 1.0 }
+    }
+
+    /// How wide its flame is at the bells.
+    fn plume(&self) -> f64 {
+        if self.vacuum { self.width * 0.35 } else { self.width }
     }
 
     pub(super) fn group(&self) -> usize {
@@ -94,6 +124,9 @@ impl Piece {
     }
 
     pub(super) fn paint(&self, ctx: &mut Context, pose: Pose, dot: f64, color: Color) {
+        if self.vacuum {
+            return self.paint_bare(ctx, pose, dot, color);
+        }
         let mut body = Vec::new();
         let cone = if !self.pointed { 0.0 } else if self.engines { (self.width * 1.5).min(self.length * 0.7) } else { self.length };
         // A dot's gap shows where one stage ends and the next begins.
@@ -115,6 +148,73 @@ impl Piece {
             }
             s += dot * 0.5;
         }
+        // Legs folded against its foot, and fins out near its top.
+        let mut kit = Vec::new();
+        let edge = self.width / 2.0;
+        for side in [-1.0, 1.0] {
+            if self.legs {
+                let high = (length * 0.2).max(3.0 * dot);
+                for k in 0..=(high / dot) as i32 {
+                    let up = k as f64 * dot;
+                    let out = (self.width * 0.14 * (1.0 - up / high)).max(dot);
+                    kit.extend((0..=(out / dot * 2.0) as i32).map(|j| pose.at(up, side * (edge + j as f64 * dot * 0.5))));
+                }
+            }
+            if self.fins {
+                let (at, out) = ((length - cone) * 0.93, (self.width * 0.4).max(3.0 * dot));
+                for j in 0..=(out / dot * 2.0) as i32 {
+                    kit.extend([0.0, dot].map(|up| pose.at(at + up, side * (edge + j as f64 * dot * 0.5))));
+                }
+            }
+        }
+        dots(ctx, &kit, Color::DarkGray);
+        dots(ctx, &body, color);
+    }
+
+    /// A craft that never meets air: round tanks about a middle, a cabin
+    /// on top, its bell tucked under it and its legs splayed.
+    fn paint_bare(&self, ctx: &mut Context, pose: Pose, dot: f64, color: Color) {
+        let (w, bell) = (self.width, self.bell());
+        let length = (self.length - 1.5 * dot).max(dot);
+        let deck = if self.top { length * 0.6 } else { length };
+        // Is there something of it at `s` along and `r` across?
+        let solid = |s: f64, r: f64| {
+            let r = r.abs();
+            if s < 0.0 {
+                return r <= w * (0.07 - 0.1 * s / bell.max(1e-9));
+            }
+            if s > deck {
+                // The cabin, its corners cut off.
+                let up = (s - deck) / (length - deck).max(1e-9);
+                return r <= w * (0.3 - 0.14 * ((up - 0.6) / 0.4).max(0.0));
+            }
+            let plate = s < dot || s > deck - dot;
+            let tank = ((r - w * 0.33) / (w * 0.15)).powi(2) + ((s - deck / 2.0) / (deck * 0.46)).powi(2) <= 1.0;
+            r <= w * 0.14 || tank || (plate && r <= w * 0.48)
+        };
+        let (mut body, mut legs) = (Vec::new(), Vec::new());
+        let step = dot * 0.5;
+        for i in (-bell / step) as i32..=(length / step) as i32 {
+            for j in (-w / 2.0 / step) as i32..=(w / 2.0 / step) as i32 {
+                let (s, r) = (i as f64 * step, j as f64 * step);
+                if solid(s, r) {
+                    body.push(pose.at(s, r));
+                }
+            }
+        }
+        if self.legs {
+            let (foot, out) = (self.foot(), self.half_span() - w * 0.08);
+            let mut strut = |from: (f64, f64), to: (f64, f64)| {
+                let n = ((from.0 - to.0).hypot(from.1 - to.1) / step).ceil().max(1.0) as i32;
+                legs.extend((0..=n).map(|k| k as f64 / n as f64).map(|f| pose.at(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f)));
+            };
+            for side in [-1.0, 1.0] {
+                strut((deck * 0.95, side * w * 0.48), (-foot, side * out));
+                strut((deck * 0.05, side * w * 0.48), (deck * 0.3 - foot * 0.7, side * (w * 0.48 + (out - w * 0.48) * 0.7)));
+                strut((-foot, side * (out - w * 0.08)), (-foot, side * (out + w * 0.08)));
+            }
+        }
+        dots(ctx, &legs, Color::DarkGray);
         dots(ctx, &body, color);
     }
 }
@@ -142,6 +242,8 @@ pub(super) fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) 
             out.push(Piece {
                 group, along, across, width, length: s.length_m.max(3.0 * dot),
                 pointed: s.pointed, engines: s.engines > 0,
+                legs: s.legs, fins: s.fins, vacuum: s.vacuum,
+                top: stack.groups.iter().skip(group + 1).all(|g| g.is_empty()),
             });
         }
         along += core.length_m.max(3.0 * dot);
@@ -152,6 +254,7 @@ pub(super) fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) 
     let nose = width * 2.0;
     out.push(Piece {
         group: stack.groups.len(), along, across: 0.0, length: nose, width, pointed: true, engines: false,
+        legs: false, fins: false, vacuum: false, top: true,
     });
     (out, along + nose)
 }
@@ -195,10 +298,10 @@ pub(super) fn paint_flames(ctx: &mut Context, all: &[(Piece, Pose)], at: f64, st
     for (k, (p, from)) in all.iter().filter(|(p, _)| p.group == low && p.engines).enumerate() {
         let k = k as u64 * 5000;
         for (color, long, count) in [(Color::Red, 5.0, 90.0), (Color::Yellow, 3.0, 70.0)] {
-            let long = p.width.max(5.0 * dot) * long * strength;
+            let long = p.plume().max(5.0 * dot) * long * strength;
             let flame: Vec<(f64, f64)> = (0..(count * strength) as u64).map(|n| {
                 let back = scatter(tick * 97 + n + k) * long;
-                let side = (scatter(tick * 89 + n + k + 500) - 0.5) * p.width * (1.0 - 0.6 * back / long);
+                let side = (scatter(tick * 89 + n + k + 500) - 0.5) * p.plume() * (1.0 - 0.6 * back / long);
                 let (x, y) = from.at(-p.bell() - back, side);
                 if ground && y < 0.0 { (x + side.signum() * -y, -y * 0.15 * scatter(n + k)) } else { (x, y) }
             }).collect();
@@ -267,17 +370,17 @@ fn paint_left_behind(ctx: &mut Context, view: &View, y: f64) {
 pub(super) fn draw_pad(frame: &mut Frame, area: Rect, playing: &Playing, now: &Moment) {
     let stack = &playing.scene.stack;
     let (_, length) = pieces(stack, 0, 0.0);
-    let view = View::fitting(area, length * 0.6, length * 1.35);
+    let view = View::fitting(area, (length * 0.6).max(widest(stack) * 1.6), length * 1.35);
     let dot = view.dot;
     let (all, length) = pieces(stack, 0, dot);
-    let half = all.iter().map(|p| p.across.abs() + p.width / 2.0).fold(0.0, f64::max);
+    let half = all.iter().map(|p| p.across.abs() + p.half_span()).fold(0.0, f64::max);
     // It strains for the first half of the ignition, then goes.
     let gone = match playing.timeline.step_at(now.then) {
         Some(i) if !matches!(playing.scene.ending, SceneEnding::Held(_)) =>
             ((playing.timeline.progress(i, now.then) - 0.5) / 0.5).max(0.0),
         _ => 0.0,
     };
-    let clear = all.iter().map(|p| if p.along == 0.0 { p.bell() } else { 0.0 }).fold(0.0, f64::max) + 2.0 * dot;
+    let clear = all.iter().map(|p| if p.along == 0.0 { p.foot() } else { 0.0 }).fold(0.0, f64::max) + 2.0 * dot;
     let pose = Pose { x: 0.0, y: clear + gone * gone * view.height * 1.25, dx: 0.0, dy: 1.0 };
     let place = |p: Piece| { let at = pose.of(&p); (p, at) };
     let standing: Vec<(Piece, Pose)> = pieces(stack, 0, dot).0.into_iter().map(place).collect();
@@ -354,7 +457,9 @@ pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: 
     let (dx, dy) = heading(now.climb);
     let (_, length) = pieces(stack, from, 0.0);
     let span = length * 1.5;
-    let view = View::fitting(area, span * dx + length * 0.3, span * dy + length * 0.3);
+    // A squat craft is wider than it is long.
+    let room = (length * 0.3).max(widest(stack) * 1.4);
+    let view = View::fitting(area, span * dx + room, span * dy + room);
     let dot = view.dot;
     let (all, length) = pieces(stack, from, dot);
     // The picture follows what flies on; what is dropped falls behind.
@@ -378,7 +483,7 @@ pub(super) fn draw_close(frame: &mut Frame, area: Rect, playing: &Playing, now: 
     // dropped a stage or lit. A stage it drops falls back just as fast,
     // and so stays standing there.
     let whole = pieces(stack, 0, dot).1;
-    let bell = placed.iter().map(|(p, _)| if p.along == 0.0 { p.bell() } else { 0.0 }).fold(0.0, f64::max);
+    let bell = placed.iter().map(|(p, _)| if p.along == 0.0 { p.foot() } else { 0.0 }).fold(0.0, f64::max);
     let left = if gone > 0 { timeline.step_starts[0] } else { timeline.step_starts.get(1).copied().unwrap_or(timeline.ending_start) * 0.5 };
     let since = (now.then - left).max(0.0);
     let ground = pose.y - bell - (whole - length) - whole * (0.05 * since + 0.22 * since * since);
@@ -468,7 +573,7 @@ mod tests {
     /// touching nothing, each group on top of the last.
     #[test]
     fn the_stack_is_put_together_in_order() {
-        let shape = |d: f64| StageShape { diameter_m: d, length_m: d * 10.0, engines: 1, pointed: false };
+        let shape = |d: f64| StageShape::plain(d, d * 10.0, 1);
         let stack = Stack { groups: vec![vec![shape(4.0), shape(2.0), shape(2.0), shape(1.0)], vec![shape(3.0)]], nose_m: Some(0.0) };
         let (all, length) = pieces(&stack, 0, 0.1);
         let across: Vec<f64> = all.iter().map(|p| p.across).collect();
@@ -484,7 +589,7 @@ mod tests {
     #[test]
     fn every_rocket_can_be_drawn() {
         let cfg = crate::balance_config::AnimationConfig::default();
-        let flat = StageShape { diameter_m: 0.0, length_m: 0.0, engines: 0, pointed: false };
+        let flat = StageShape::plain(0.0, 0.0, 0);
         for groups in [vec![], vec![vec![]], vec![vec![flat.clone()], vec![flat; 5]]] {
             for (reached, ending) in [
                 (6, SceneEnding::Good("Away".into())), (1, SceneEnding::Held("Held".into())),

@@ -389,6 +389,11 @@ pub(super) fn draw_rocket_designer_content(frame: &mut Frame, app: &App, state: 
             "  Total mass: {}",
             format_mass(total_mass),
         )));
+        lines.push(Line::from(if temp_design.is_vacuum_only() {
+            "  Built for: vacuum only (vacuum engines, no heat shield or parachutes)"
+        } else {
+            "  Built for: air and space"
+        }));
         // Initial acceleration: stage 0 firing at 1 AU with all stages
         // attached and full propellant. Captures the power derate so
         // ion designs read low.

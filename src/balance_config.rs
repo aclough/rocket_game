@@ -36,6 +36,9 @@ pub struct BodiesConfig {
     /// which is what keeps its ballistic coefficient low enough for a
     /// canopy to open before the ground.
     pub aeroshell_fineness: f64,
+    /// Length over diameter a vacuum-only vehicle's stages are drawn at,
+    /// at the volume they have: squat, like a LEM. Only for the scenes.
+    pub vacuum_drawn_fineness: f64,
     /// Bulk density of a stage's dry kit, kg/m³, for the body volume of
     /// a blunt entry stage (a capsule is mostly cabin and cargo, not
     /// tank: Apollo's command module ~370, MSL inside its aeroshell
@@ -45,7 +48,7 @@ pub struct BodiesConfig {
 
 impl Default for BodiesConfig {
     fn default() -> Self {
-        BodiesConfig { tank_fineness: 10.0, capsule_fineness: 1.0, aeroshell_fineness: 0.4, bulk_density_kg_m3: 200.0 }
+        BodiesConfig { tank_fineness: 10.0, capsule_fineness: 1.0, aeroshell_fineness: 0.4, vacuum_drawn_fineness: 0.9, bulk_density_kg_m3: 200.0 }
     }
 }
 

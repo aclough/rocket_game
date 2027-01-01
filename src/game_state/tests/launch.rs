@@ -1522,3 +1522,37 @@ fn a_stage_dropped_before_the_air_rolls_its_separation() {
     assert!(gs.player_company.landing_history.is_empty() && gs.spacecraft.is_empty(), "it never reached the air");
     assert!(matches!(gs.player_company.launch_history.last().unwrap().outcome, crate::launch::LaunchOutcome::Failure { .. }));
 }
+
+/// Vacuum engines under it and nothing to come down through air with make
+/// a vehicle vacuum only, whatever its thrust, and it is drawn squat at
+/// the volume it has; its size for everything else is what it was.
+#[test]
+fn a_vacuum_only_vehicle_is_drawn_squat() {
+    use crate::scene::Stack;
+    use crate::stage::{EntryRating, HeatShield, Recovery, RecoveryKind};
+    let bodies = crate::balance_config::BalanceConfig::default().bodies;
+    let (mut design, _) = make_three_stage_design();
+    for (group, sea_level) in [(0, true), (1, false), (2, false)] {
+        for stage in &mut design.stage_groups[group] {
+            stage.engine.propulsion = crate::engine::Propulsion::nozzle(5.0e6, if sea_level { 15.0 } else { 100.0 }, 1.2, sea_level);
+        }
+    }
+    assert!(!design.is_vacuum_only(), "a launcher, whatever its upper stages have");
+    assert!(Stack::of(&design, &bodies).groups.iter().flatten().all(|s| !s.vacuum));
+
+    design.stage_groups.remove(0);
+    assert!(design.is_vacuum_only());
+    let stack = Stack::of(&design, &bodies);
+    for (shape, stage) in stack.groups.iter().flatten().zip(design.stage_groups.iter().flatten()) {
+        let volume = |d: f64, l: f64| d * d * l;
+        let (d, l) = (stage.body_diameter_m(&bodies), stage.body_length_m(&bodies));
+        assert!(shape.vacuum && shape.diameter_m > 1.5 * d);
+        assert!((volume(shape.diameter_m, shape.length_m) / volume(d, l) - 1.0).abs() < 1e-9);
+    }
+
+    let mut shielded = design.clone();
+    shielded.stage_groups[1][0].heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+    assert!(!shielded.is_vacuum_only(), "home from Mars behind a shield");
+    design.stage_groups[1][0].recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+    assert!(!design.is_vacuum_only());
+}

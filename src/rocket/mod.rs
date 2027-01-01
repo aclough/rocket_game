@@ -207,6 +207,16 @@ impl RocketDesign {
         self.stage_groups.last().is_some_and(|g| g.iter().any(|s| s.docking_port.is_some()))
     }
 
+    /// Whether it is only for where there is no air, and another vehicle
+    /// carries it up: none of the engines it starts on has a sea-level
+    /// bell, and it has neither a heat shield nor a canopy to come down
+    /// with. Asked of the vehicle as built, so what is left of a launcher
+    /// stays a launcher. So far it only says what it looks like.
+    pub fn is_vacuum_only(&self) -> bool {
+        self.stage_groups.first().is_some_and(|g| !g.is_empty() && !g.iter().any(|s| s.engine.propulsion.is_sea_level_bell()))
+            && !self.stage_groups.iter().flatten().any(|s| s.heat_shield.is_some() || s.recovery.is_some())
+    }
+
     /// Acceleration off the pad: group 0 firing, every stage attached
     /// and full, electric engines derated by the power budget at
     /// `sun_au`, lifting the vehicle plus `payload_kg`.
