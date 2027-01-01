@@ -513,9 +513,11 @@ impl GameState {
             // The customer's cargo may already have been wrecked at a
             // touchdown on the way (`come_down`).
             let mut payload_lost: Option<String> = flight.payload_lost.clone();
-            // Arriving: the top stage releases the payload, and the
-            // flaws of that moment roll (22_FLAWS.md §3.3).
-            if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() && !staying {
+            // Arriving: the top stage releases the payload, if it has one
+            // to release here, and the flaws of that moment roll
+            // (22_FLAWS.md §3.3).
+            let releases = flight.payloads.iter().any(|p| self.is_let_go(p, flight.current_location.name()));
+            if matches!(end, FlightEnd::Arrived) && !flight.design.stage_groups.is_empty() && !staying && releases {
                 let going = if payload_lost.is_none() { self.parcels_for_here(&flight) } else { Vec::new() };
                 let stack = Stack::in_flight(&flight.design, &flight.rocket, &self.balance.bodies);
                 let roll = roll_flight_event(
@@ -1758,6 +1760,8 @@ fn tick_flight(
         if let Some((dv_cost, from, to)) = leg {
             // Leg complete — consume propellant for this leg.
             let stack = Stack::in_flight(&flight.design, &flight.rocket, &balance.bodies);
+            let gone: Vec<bool> = (0..flight.design.stage_groups.len())
+                .map(|gi| flight.rocket.attached_stages_in(&flight.design, gi).next().is_none()).collect();
             let burn_result = flight.rocket.burn_sequential(&flight.design, dv_cost, from.name());
             flight.current_location = to;
 
@@ -1810,7 +1814,9 @@ fn tick_flight(
             new_burned.sort_unstable();
             if !new_burned.is_empty() {
                 flight.flaw_rolled_groups.extend(new_burned.iter().copied());
-                let burn = launch::ascent_events(&new_burned, false);
+                // What dropped off before this burn does not separate again.
+                let mut burn = launch::ascent_events(&new_burned, false);
+                burn.retain(|e| !matches!(e, launch::FlightEvent::Separation { group } if gone[*group]));
                 if let Some(reason) = roll_on_the_way(flight, &burn, (stack, from), separated, rng, events, discoveries, scenes) {
                     flight.status = FlightStatus::Failed { reason };
                     return Some(FlightEnd::Lost);
@@ -1857,12 +1863,22 @@ fn tick_flight(
 
         // An aerobraked leg is flown by the shielded top stage alone:
         // whatever was still attached below it made the targeting burn
-        // and separates before the air (25_2_EDL_CORE.md §2.3).
-        if flight.route.get(flight.current_leg).is_some_and(|l| l.aerobraked) {
+        // and separates before the air (25_2_EDL_CORE.md §2.3), which
+        // can go wrong like any other separation.
+        if let Some(from) = flight.route.get(flight.current_leg).filter(|l| l.aerobraked).map(|l| l.from) {
             let top = flight.design.stage_groups.len().saturating_sub(1);
-            for group in flight.rocket.stage_states.iter_mut().take(top) {
-                for state in group.iter_mut() {
+            let dropped: Vec<launch::FlightEvent> = (0..top)
+                .filter(|&group| flight.rocket.attached_stages_in(&flight.design, group).next().is_some())
+                .map(|group| launch::FlightEvent::Separation { group }).collect();
+            if !dropped.is_empty() {
+                let stack = Stack::in_flight(&flight.design, &flight.rocket, &balance.bodies);
+                for state in flight.rocket.stage_states.iter_mut().take(top).flatten() {
                     state.attached = false;
+                }
+                let lost = roll_on_the_way(flight, &dropped, (stack, from), Vec::new(), rng, events, discoveries, scenes);
+                if let Some(reason) = lost {
+                    flight.status = FlightStatus::Failed { reason };
+                    return Some(FlightEnd::Lost);
                 }
             }
         }
@@ -2030,17 +2046,23 @@ impl GameState {
         }
     }
 
-    /// What an arrived flight is about to let go of where it is.
-    fn parcels_for_here(&self, flight: &Flight) -> Vec<Parcel> {
-        let here = flight.current_location.name();
-        let wanted_here = |id: ContractId| self.player_company.active_contracts.iter().any(|c| c.id == id && c.destination == here);
-        flight.payloads.iter().filter(|p| match p {
+    /// Whether a flight arriving `here` deploys this: a test mass, a
+    /// vehicle bound for here, or a customer's payload that is not for
+    /// somewhere else. Collected cargo is carried off, not deployed.
+    fn is_let_go(&self, payload: &Payload, here: &str) -> bool {
+        match payload {
             Payload::TestMass { .. } => true,
             Payload::Spacecraft { deploy_at, .. } => deploy_at.as_deref() == Some(here),
-            Payload::ContractDelivery { contract_id, .. } => wanted_here(*contract_id),
-            // Collected cargo is carried off, not deployed.
+            Payload::ContractDelivery { contract_id, .. } =>
+                !self.player_company.active_contracts.iter().any(|c| c.id == *contract_id && c.destination != here),
             Payload::Cargo { .. } => false,
-        }).filter_map(|p| Parcel::of(p, &self.balance.bodies)).collect()
+        }
+    }
+
+    /// What an arrived flight is about to let go of where it is.
+    fn parcels_for_here(&self, flight: &Flight) -> Vec<Parcel> {
+        flight.payloads.iter().filter(|p| self.is_let_go(p, flight.current_location.name()))
+            .filter_map(|p| Parcel::of(p, &self.balance.bodies)).collect()
     }
 
     /// Count one of a kind of risky thing towards its design's being

@@ -455,6 +455,23 @@ fn an_earth_return_needs_a_shield_rated_for_it() {
     assert!(matches!(&last.outcome, LandingOutcome::Crashed { reason } if reason.starts_with("burned through")), "{:?}", last.outcome);
 }
 
+/// `shelve_rocket`'s rocket with panels for the trip, and on top a
+/// capsule that comes home from orbit under a canopy.
+fn shelve_capsule(gs: &mut GameState) -> crate::manufacturing::InventoryItemId {
+    use crate::stage::{EntryRating, HeatShield, Recovery, RecoveryKind};
+    let item = shelve_rocket(gs, Vec::new());
+    let design = &mut gs.player_company.rocket_projects[0].design;
+    for stage in design.stage_groups.iter_mut().flatten() {
+        let panel = crate::power::solar_panel_for_stage_demand(stage);
+        stage.power_sources.push(panel);
+    }
+    let capsule = &mut design.stage_groups[2][0];
+    capsule.heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
+    capsule.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
+    capsule.fit_edl(10.0, &gs.balance.edl, &gs.balance.bodies);
+    item
+}
+
 /// A return contract flies out, holds, comes home and is paid on
 /// landing (25_2_EDL_CORE.md §2.4): the manifest carries the itinerary,
 /// the flight reads Holding then Returning, the capsule splashes down
@@ -464,20 +481,8 @@ fn an_earth_return_needs_a_shield_rated_for_it() {
 fn a_return_contract_pays_on_landing() {
     use crate::contract::Itinerary;
     use crate::launch::LandingOutcome;
-    use crate::stage::{EntryRating, HeatShield, Recovery, RecoveryKind};
     let mut gs = GameState::new("Test".into(), 1);
-    let item = shelve_rocket(&mut gs, Vec::new());
-    {
-        let design = &mut gs.player_company.rocket_projects[0].design;
-        for stage in design.stage_groups.iter_mut().flatten() {
-            let panel = crate::power::solar_panel_for_stage_demand(stage);
-            stage.power_sources.push(panel);
-        }
-        let capsule = &mut design.stage_groups[2][0];
-        capsule.heat_shield = Some(HeatShield { rating: EntryRating::LeoReturn, areal_density_kg_m2: 0.0, mass_kg: 0.0, rated_heat_j_m2: 0.0 });
-        capsule.recovery = Some(Recovery { kind: RecoveryKind::Parachutes, rated_mass_kg: 0.0, mass_kg: 0.0, drag_area_m2: 0.0 });
-        capsule.fit_edl(10.0, &gs.balance.edl, &gs.balance.bodies);
-    }
+    let item = shelve_capsule(&mut gs);
     let foundry = |id: u64, dwell: u32| Contract {
         id: crate::contract::ContractId(id), name: "Foundry".into(), destination: "earth_surface".into(),
         payload_kg: 10.0, payment: 12_000_000.0, deadline: GameDate::new(2005, 1, 1),
@@ -1433,4 +1438,87 @@ fn a_dead_stage_keeps_its_size_in_the_scenes() {
     }
     let dead = gs.scenes.iter().find(|s| matches!(s.kind, SceneKind::Deploy { .. })).expect("it got there").stack.groups[1][0].clone();
     assert_eq!((dead.diameter_m, dead.engines), (whole.groups[1][0].diameter_m, 0));
+}
+
+/// A craft that flies on from orbit does not separate a second time from
+/// a stage it left behind on the way up, nor lose a payload it does not
+/// have.
+#[test]
+fn what_is_gone_cannot_go_wrong_again() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::FlightEvent;
+    use crate::scene::SceneKind;
+    let mut gs = GameState::new("Test".into(), 1);
+    let item = shelve_rocket(&mut gs, Vec::new());
+    gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 100.0 }], true).expect("launched");
+    let settle = |gs: &mut GameState| for _ in 0..60 {
+        gs.advance_day();
+        if gs.active_flights.is_empty() {
+            break;
+        }
+    };
+    settle(&mut gs);
+    gs.spacecraft[0].rocket_flaws = vec![
+        certain_flaw(1, FlawPhase::Separation, 0, FlawConsequence::StageLoss),
+        certain_flaw(2, FlawPhase::PayloadDeploy, 2, FlawConsequence::PayloadLoss),
+    ];
+    gs.fly_spacecraft(0, "gto");
+    settle(&mut gs);
+    let last = gs.player_company.launch_history.last().unwrap();
+    assert_eq!(last.destination, "gto");
+    assert!(matches!(last.outcome, crate::launch::LaunchOutcome::Success), "{:?}", last.outcome);
+    assert!(last.flaws_activated.is_empty(), "{:?}", last.flaws_activated);
+    let burn = gs.scenes.iter().find(|s| matches!(s.kind, SceneKind::Burn { .. })).expect("a burn");
+    assert_eq!(burn.steps.iter().map(|s| s.event).collect::<Vec<_>>(), [
+        FlightEvent::Ignition { group: 1 }, FlightEvent::Burn { group: 1 },
+        FlightEvent::Separation { group: 1 }, FlightEvent::Ignition { group: 2 }, FlightEvent::Burn { group: 2 },
+    ]);
+}
+
+/// What is still under a capsule when it comes home separates before the
+/// air (25_2_EDL_CORE.md §2.3), once, and that can go wrong too.
+#[test]
+fn a_stage_dropped_before_the_air_rolls_its_separation() {
+    use crate::flaw::{FlawConsequence, FlawPhase};
+    use crate::launch::{FlightEvent, LandingOutcome};
+    use crate::scene::{Scene, SceneEnding, SceneKind};
+    let fly = |flaws: Vec<crate::flaw::Flaw>| -> (GameState, Vec<Scene>) {
+        let mut gs = GameState::new("Test".into(), 1);
+        let item = shelve_capsule(&mut gs);
+        gs.launch_rocket(item, "leo", vec![Payload::TestMass { mass_kg: 10.0 }], true).expect("launched");
+        let mut seen = Vec::new();
+        for home in [false, true] {
+            if home {
+                let sc = &mut gs.spacecraft[0];
+                assert!(sc.rocket.attached_stages_in(&sc.design, 1).next().is_some(), "the second stage came along");
+                sc.rocket_flaws = flaws.clone();
+                seen.clear();
+                gs.fly_spacecraft(0, "earth_surface");
+                assert_eq!(gs.active_flights.len(), 1);
+            }
+            for _ in 0..60 {
+                gs.advance_day();
+                seen.extend(gs.scenes.iter().cloned());
+                if gs.active_flights.is_empty() {
+                    break;
+                }
+            }
+        }
+        (gs, seen)
+    };
+    let separations = |seen: &[Scene]| seen.iter().filter(|s| matches!(s.kind, SceneKind::Burn { .. }))
+        .flat_map(|s| &s.steps).filter(|s| s.event == (FlightEvent::Separation { group: 1 })).count();
+
+    let (gs, seen) = fly(Vec::new());
+    assert_eq!(separations(&seen), 1);
+    let [.., drop, land] = &seen[..] else { panic!("{seen:?}") };
+    assert!(!drop.stack.groups[1].is_empty() && drop.ending == SceneEnding::Good("Stage let go".into()), "{drop:?}");
+    assert!(matches!(land.kind, SceneKind::Landing(_)) && land.stack.groups[1].is_empty(), "the capsule alone: {land:?}");
+    assert_eq!(gs.player_company.landing_history.last().unwrap().outcome, LandingOutcome::Landed);
+
+    let (gs, seen) = fly(vec![certain_flaw(1, FlawPhase::Separation, 1, FlawConsequence::StageLoss)]);
+    assert_eq!(separations(&seen), 1);
+    assert!(matches!(&seen.last().unwrap().ending, SceneEnding::Lost(_)), "{seen:?}");
+    assert!(gs.player_company.landing_history.is_empty() && gs.spacecraft.is_empty(), "it never reached the air");
+    assert!(matches!(gs.player_company.launch_history.last().unwrap().outcome, crate::launch::LaunchOutcome::Failure { .. }));
 }

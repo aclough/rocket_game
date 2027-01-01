@@ -387,6 +387,15 @@ the rocket from step 2, over the world being left; deploys are in
   dockings drew it as a speck.
 - The simulated companies come out exactly as before.
 
+**Afterwards**, three things about when flaws roll, which the scenes made plain:
+
+- A craft flying on from orbit rolled the separation of a stage it had already
+  left behind. Only what is still attached separates now.
+- Deploy flaws rolled, and could cost reputation, on a craft with nothing aboard
+  to deploy. They no longer do; a test mass counts as something.
+- What is still under a shielded stage when it aerobrakes separated without a
+  roll. It now rolls like any other separation, and is shown.
+
 ## 11. Afterwards
 
 Not part of this plan; to take up next, and in `TODO.txt`.
