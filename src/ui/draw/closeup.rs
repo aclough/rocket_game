@@ -260,7 +260,7 @@ pub(super) fn pieces(stack: &Stack, from: usize, dot: f64) -> (Vec<Piece>, f64) 
 }
 
 pub(super) fn group_color(group: usize) -> Color {
-    if group % 2 == 0 { Color::White } else { Color::Gray }
+    if group.is_multiple_of(2) { Color::White } else { Color::Gray }
 }
 
 /// The picture's size in metres, and the size of a dot: Braille has two
@@ -347,7 +347,7 @@ pub(super) fn paint_breakup(ctx: &mut Context, all: &[(Piece, Pose)], group: usi
 
 /// A flash at the engines when something breaks and it goes on.
 pub(super) fn paint_flash(ctx: &mut Context, now: &Moment, pose: Pose, dot: f64) {
-    if now.since_fault.is_some_and(|t| t < 1.2 && (t * 8.0) as u64 % 2 == 0) {
+    if now.since_fault.is_some_and(|t| t < 1.2 && ((t * 8.0) as u64).is_multiple_of(2)) {
         let (x, y) = pose.at(0.0, 5.0 * dot);
         ctx.print(x, y, Span::styled("✸", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
     }

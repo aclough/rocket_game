@@ -328,7 +328,7 @@ fn paint_climb(ctx: &mut Context, now: &Moment) {
     } else {
         let glyph = if dy > 0.92 { "▲" } else if dy > 0.35 { "◥" } else { "▶" };
         ctx.print(x, y, Span::styled(glyph, Style::default().fg(Color::White).add_modifier(Modifier::BOLD)));
-        if now.since_fault.is_some_and(|t| t < 1.2 && (t * 8.0) as u64 % 2 == 0) {
+        if now.since_fault.is_some_and(|t| t < 1.2 && ((t * 8.0) as u64).is_multiple_of(2)) {
             ctx.print(x + 3.0, y + 2.5, Span::styled("✸", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
         }
     }

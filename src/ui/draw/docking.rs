@@ -98,7 +98,7 @@ impl Meeting<'_> {
             // been thrown back.
             let jets = match thrown {
                 Some(t) => t < 0.9,
-                None => gap > 0.0 && (now.at / 0.35) as u64 % 2 == 0,
+                None => gap > 0.0 && ((now.at / 0.35) as u64).is_multiple_of(2),
             };
             if jets {
                 let forward = if thrown.is_some() { -1.0 } else { 1.0 };
