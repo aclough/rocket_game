@@ -43,7 +43,7 @@ jobs:
             target: x86_64-windows
             bin: rocket_tycoon.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
@@ -71,7 +71,7 @@ jobs:
         if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/rocket-tycoon -DestinationPath rocket-tycoon-${{ matrix.target }}.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rocket-tycoon-${{ matrix.target }}
           path: rocket-tycoon-${{ matrix.target }}.*
@@ -84,11 +84,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
